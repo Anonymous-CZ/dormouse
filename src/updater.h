@@ -49,6 +49,11 @@ bool is_newer_version(const std::string& candidate, const std::string& current);
 // （PostgREST 对 RETURNS TABLE 的返回形态依 Accept 头而定），字段缺失报错。
 bool parse_release_json(const std::string& body, ReleaseInfo& out, std::string& error);
 
+// 发布列表是否为空（trim 后恰为 "[]"）。站点有意停止托管本程序时
+// get_latest_release 返回空集，调用方应按「无更新」处理而不是报错。
+// 空串不算空列表（那是网络/解析错误，仍走错误分支）。
+bool is_empty_release_list(const std::string& body);
+
 // 相对路径 download_url（"/downloads/x.exe"）按 site_url 拼成绝对地址；
 // 已是绝对 https 地址则原样返回；http 明文或无法解析返回空串。
 std::string resolve_download_url(const std::string& download_url, const std::string& site_url);

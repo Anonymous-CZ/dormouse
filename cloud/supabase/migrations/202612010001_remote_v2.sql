@@ -1,3 +1,8 @@
+-- 睡鼠管家官方 Supabase 插件（v2 远控数据库）。
+-- 单文件自包含：create schema + 三表 + 8 个 RPC + 授权全部在本文件内，
+-- 不依赖任何站点特有对象。czblog 侧副本（202612020002_dormouse_remote_v2.sql）
+-- 以本文件内容为准；变更时请同步更新下方上游提交号。
+-- 上游提交: 0a8fcce
 begin;
 
 create schema dormouse_private;

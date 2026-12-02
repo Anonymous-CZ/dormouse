@@ -135,6 +135,13 @@ std::string resolve_download_url(const std::string& download_url, const std::str
   return base + download_url;
 }
 
+bool is_empty_release_list(const std::string& body) {
+  const size_t b = body.find_first_not_of(" \t\r\n");
+  if (b == std::string::npos) return false;  // 空串不是空列表（网络/解析错误）
+  const size_t e = body.find_last_not_of(" \t\r\n");
+  return body.substr(b, e - b + 1) == "[]";
+}
+
 // ---- 模块开关 ----
 
 bool enabled() {
@@ -236,12 +243,17 @@ void perform_check() {
   ReleaseInfo rel;
   if (!http_client::get_latest_release(body, err)) {
     oc.error = err;
+  } else if (is_empty_release_list(body)) {
+    // 服务端无记录（站点有意停止托管本程序）：按「已是最新版本」处理。
+    // 手动检查的提示语落在「已是最新版本」，而不是「检查更新失败：empty release list」。
   } else if (!parse_release_json(body, rel, err)) {
     oc.error = err;
   } else {
     rel.url = resolve_download_url(rel.url, HIBERNATE_CTL_SITE_URL);
     if (rel.url.empty()) {
-      oc.error = "release download_url is not a usable https address";
+      // 记录存在但下载地址不可用（站点护栏下该通道只下发合法 https 记录，
+      // 地址缺失或相对路径且未配置站点 Origin）：同样按「无更新」处理 ——
+      // 宁可漏提示，不可把站点有意停更报成「检查更新失败」。
     } else {
       oc.found_newer = is_newer_version(rel.version, HIBERNATE_CTL_VERSION);
       oc.release = rel;

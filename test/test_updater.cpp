@@ -162,6 +162,19 @@ void test_parse_release_json_rejects() {
   CHECK(!updater::parse_release_json("42", info, error), "标量 JSON 拒绝");
 }
 
+// ── 空发布列表（站点停止托管时的「无更新」语义） ──
+
+void test_is_empty_release_list() {
+  CHECK(updater::is_empty_release_list("[]"), "裸空数组");
+  CHECK(updater::is_empty_release_list("  []  "), "带前后空白的空数组");
+  CHECK(updater::is_empty_release_list("\r\n\t[]\n"), "混合空白 + 空数组");
+  CHECK(!updater::is_empty_release_list(""), "空串不算空列表（网络/解析错误）");
+  CHECK(!updater::is_empty_release_list("  "), "纯空白不算空列表");
+  CHECK(!updater::is_empty_release_list("[{\"version\":\"3.4.0\"}]"), "非空数组");
+  CHECK(!updater::is_empty_release_list("{\"version\":\"3.4.0\"}"), "对象形态");
+  CHECK(!updater::is_empty_release_list("not json"), "非法 JSON");
+}
+
 // ── 下载地址拼接 ──
 
 void test_resolve_download_url() {
@@ -198,6 +211,7 @@ int main() {
   test_parse_release_json_object();
   test_parse_release_json_array();
   test_parse_release_json_rejects();
+  test_is_empty_release_list();
   test_resolve_download_url();
   if (g_fail == 0) {
     std::printf("\n全部升级推送测试通过\n");

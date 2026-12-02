@@ -19,3 +19,7 @@
 ## v1 协议（czblog 旧站）参考
 
 czblog 旧站适配（`register_device` 注册指纹 → `pull_device_commands` 拉取 → `ack_device_command` 回执）在 czblog 仓库实现。旧站 RPC 的服务端契约（25 条命令、字段限制、限流）已记录在[远控协议](remote-protocol.md) 的「旧站调用链」一节，适配时以该文档与旧站迁移 SQL 为准。dormouse 仓库不保留 v1 的客户端死代码，接入方在自己的仓库里按上述行为契约补回相应 RPC 调用。
+
+## czblog 对接状态（2026-12-02）
+
+czblog 不再实现 v1 C++ 适配器，改为在站点侧并行接入 v2：v2 迁移（`cloud/supabase/migrations/202612010001_remote_v2.sql`）原样复制为 czblog 迁移，站点新增 `/hibernate/pairing` 页面，老客户端自动升级停更、Rust 版下线。v1 老客户端与 v2 新客户端各自保留，互不影响。后续维护者不必再按旧描述寻找 czblog 的适配器代码；第三方后端仍按本页「适配器需要实现的行为」接入。

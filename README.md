@@ -16,6 +16,20 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
 **程序默认离线**（远控后端 `none`），以上命令不含任何云端代码。要启用远控，按[插件说明](cloud/README.md)以 `-DHIBERNATE_CTL_REMOTE_BACKEND=supabase` 构建并配置实例地址与密钥，再通过网页配对。本机配对需要确认一次，之后网页只能对已授权设备使用当前支持的音量命令。唤醒定时器效果受机器固件和 Windows 电源策略影响。
 
-## 发行状态与许可
+## 发行资产布局
 
-尚无公开 Release，也未确认根许可证，请勿将当前本地 ZIP 视作正式发行版。第三方组件的来源记录见[第三方声明](THIRD_PARTY_NOTICES.md)（应用图标与界面图形均为本项目自绘素材）。远控边界、状态和旧设备迁移方案见[远控协议](docs/remote-protocol.md)。
+每个版本 tag（`v<三段版本号>`，与程序版本一致）触发的发布流水线产出：
+
+| 资产 | 内容 | 用途 |
+|---|---|---|
+| `dormouse-<v>-windows-x64.zip` + `.sha256` | 纯离线版（默认构建） | 手动下载解压运行 |
+| `dormouse-<v>-windows-x64-paired.zip` + `.sha256` | 远控版（编译期写入 czblog Supabase 实例） | 需要网页远控的用户 |
+| `hibernate-ctl.exe` | 裸 EXE（固定名，不带版本后缀） | 内置自动升级通道：客户端把下载文件直接改名自替换，因此升级通道**必须**指向 EXE 而非 zip |
+
+**发布后必须点 Publish release**（流水线创建的是 draft）——draft 资产对匿名用户 404，依赖本仓库资产的站点登记流水线也会拒绝登记。
+
+paired 包的实例地址是编译期常量（`HIBERNATE_CTL_SUPABASE_URL` / `KEY`），只面向 czblog 实例；如需连其他后端，按[插件说明](cloud/README.md)自行构建。
+
+## 许可
+
+本项目采用 [MIT 许可证](LICENSE)。第三方组件的来源记录见[第三方声明](THIRD_PARTY_NOTICES.md)（应用图标与界面图形均为本项目自绘素材）。远控边界、状态和旧设备迁移方案见[远控协议](docs/remote-protocol.md)。

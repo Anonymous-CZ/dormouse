@@ -17,6 +17,22 @@ jobs:
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Build paired variant (czblog Supabase remote)
+        shell: pwsh
+        run: |
+          # paired 变体把 czblog 实例地址编译期写死：缺 secret 时宁可整个发布失败，
+          # 也不能悄悄发出一个连不上后端的「paired」包。
+          if (-not $env:CZBLOG_SUPABASE_URL -or -not $env:CZBLOG_SUPABASE_KEY) {
+            throw 'CZBLOG_SUPABASE_URL / CZBLOG_SUPABASE_KEY secrets are required for the paired variant.'
+          }
+          cmake -S . -B build-paired -A x64 -DHIBERNATE_CTL_REMOTE_BACKEND=supabase `
+            "-DHIBERNATE_CTL_SUPABASE_URL=$env:CZBLOG_SUPABASE_URL" `
+            "-DHIBERNATE_CTL_SUPABASE_KEY=$env:CZBLOG_SUPABASE_KEY"
+          cmake --build build-paired --config Release --parallel --target hibernate_ctl
+          if ($LASTEXITCODE -ne 0) { throw 'paired variant build failed' }
+        env:
+          CZBLOG_SUPABASE_URL: ${{ secrets.CZBLOG_SUPABASE_URL }}
+          CZBLOG_SUPABASE_KEY: ${{ secrets.CZBLOG_SUPABASE_KEY }}
       - name: Verify version and assemble distribution
         shell: pwsh
         run: |
@@ -25,13 +41,27 @@ jobs:
           $version = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)"
           if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Tag does not match executable version $version" }
           if (-not (Test-Path LICENSE)) { throw 'A project license is required before packaging.' }
+
+          # 离线包：默认构建（REMOTE_BACKEND=none），纯本地功能。
           New-Item -ItemType Directory package | Out-Null
           Copy-Item $exe.FullName, 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md' -Destination package -ErrorAction Stop
           $zip = "dormouse-$version-windows-x64.zip"
           Compress-Archive -Path package/* -DestinationPath $zip
-          $digest = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$digest  $zip" | Set-Content -Encoding ascii "$zip.sha256"
-          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" --verify-tag --draft --generate-notes
+
+          # paired 包：czblog Supabase 实例编译期写入，含网页远控（仅 volume_set）。
+          New-Item -ItemType Directory package-paired | Out-Null
+          Copy-Item build-paired/bin/Release/hibernate-ctl.exe, 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md' -Destination package-paired -ErrorAction Stop
+          $pairedZip = "dormouse-$version-windows-x64-paired.zip"
+          Compress-Archive -Path package-paired/* -DestinationPath $pairedZip
+
+          foreach ($z in @($zip, $pairedZip)) {
+            $digest = (Get-FileHash $z -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$digest  $(Split-Path $z -Leaf)" | Set-Content -Encoding ascii "$z.sha256"
+          }
+
+          # 裸 exe：updater 把下载文件直接改名自替换，zip 会导致自毁 ——
+          # 自动升级通道必须指向这个不带版本后缀的固定名资产。
+          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" $pairedZip "$pairedZip.sha256" $exe.FullName --verify-tag --draft --generate-notes
           exit $LASTEXITCODE
         env:
           GH_TOKEN: ${{ github.token }}
