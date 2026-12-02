@@ -32,7 +32,9 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: cloud/supabase
+        # Supabase CLI 约定：在项目目录运行，找其下 supabase/config.toml 与
+        # supabase/migrations/ —— 布局为 cloud/supabase/*，故工作目录是 cloud/。
+        working-directory: cloud
     steps:
       - uses: actions/checkout@v4
       - uses: supabase/setup-cli@v1
@@ -40,7 +42,7 @@ jobs:
           version: 2.75.0
       - run: supabase start
       - run: supabase test db
-      - run: node tests/owner-device-flow.mjs
+      - run: node supabase/tests/owner-device-flow.mjs
       - name: Stop local Supabase
         if: always()
         run: supabase stop --no-backup
