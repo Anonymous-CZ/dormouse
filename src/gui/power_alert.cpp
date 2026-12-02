@@ -313,7 +313,7 @@ void ensure_window() {
   // WS_EX_NOACTIVATE 绝不抢焦点（关键字在别的软件里时不能打断输入）；
   // WS_EX_TOOLWINDOW 不进任务栏与 Alt+Tab（它是个瞬态提醒，不是应用窗口）。
   g.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, kClass,
-                           L"hibernate-ctl 提醒", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
+                           L"睡鼠管家 提醒", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr,
                            wc.hInstance, nullptr);
 }
 

@@ -115,7 +115,7 @@ bool parse_endpoint(const std::string& url, Endpoint& out) {
 class WinHttpSession {
  public:
   explicit WinHttpSession(const Endpoint& ep) : ep_(ep) {
-    session_ = WinHttpOpen(L"hibernate-ctl/" HIBERNATE_CTL_VERSION,
+    session_ = WinHttpOpen(L"dormouse/" HIBERNATE_CTL_VERSION,
                            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                            WINHTTP_NO_PROXY_BYPASS, 0);
     if (session_ == nullptr) {
@@ -281,117 +281,6 @@ bool device_rpc(const std::string& name, const nlohmann::json& body, nlohmann::j
   return !response.is_discarded();
 }
 
-DeviceCloudStatus register_device(const std::string& normalized_code,
-                                  const std::string& machine_id_hash,
-                                  const std::string& machine_id_digest,
-                                  const std::string& device_name,
-                                  const std::string& version) {
-  DeviceCloudStatus st;
-  nlohmann::json body;
-  body["p_code"] = normalized_code;
-  body["p_machine_id_hash"] = machine_id_hash;
-  body["p_machine_id_digest"] = machine_id_digest;
-  body["p_device_name"] = device_name;
-  body["p_version"] = version;
-  std::string out;
-  if (!post_rpc_json("register_device", body, out, &st.error)) {
-    return st;
-  }
-  if (out.empty()) {
-    st.ok = true;
-    return st;
-  }
-  try {
-    nlohmann::json resp = nlohmann::json::parse(out);
-    if (resp.is_object() && resp.contains("status")) {
-      st.status = resp.at("status").get<std::string>();
-      st.ok = true;
-    }
-  } catch (const std::exception& error) {
-    st.error = error.what();
-  }
-  return st;
-}
-
-void report_device_status(const std::string& normalized_code,
-                          const std::string& machine_id_hash,
-                          const nlohmann::json& status_snapshot,
-                          const std::string& version) {
-  nlohmann::json body;
-  body["p_code"] = normalized_code;
-  body["p_machine_id_hash"] = machine_id_hash;
-  body["p_status"] = status_snapshot;
-  body["p_version"] = version;
-  post_rpc_silent("report_device_status", body);
-}
-
-void report_device_metrics(const std::string& normalized_code,
-                           const std::string& machine_id_hash,
-                           const nlohmann::json& samples) {
-  if (!samples.is_array() || samples.empty()) return;
-  // 与服务端上限对齐（300 条 = 5 分钟）。超了会被整批拒绝，
-  // 因此在这里先截断而不是把错误留给服务端 —— 那样会连好数据一起丢。
-  if (samples.size() > 300) {
-    nlohmann::json trimmed = nlohmann::json::array();
-    for (size_t i = 0; i < 300; ++i) trimmed.push_back(samples[i]);
-    nlohmann::json body;
-    body["p_code"] = normalized_code;
-    body["p_machine_id_hash"] = machine_id_hash;
-    body["p_samples"] = trimmed;
-    post_rpc_silent("report_device_metrics", body);
-    return;
-  }
-  nlohmann::json body;
-  body["p_code"] = normalized_code;
-  body["p_machine_id_hash"] = machine_id_hash;
-  body["p_samples"] = samples;
-  post_rpc_silent("report_device_metrics", body);
-}
-
-std::vector<RemoteCommand> pull_device_commands(const std::string& normalized_code,
-                                                const std::string& machine_id_hash) {
-  std::vector<RemoteCommand> cmds;
-  nlohmann::json body;
-  body["p_code"] = normalized_code;
-  body["p_machine_id_hash"] = machine_id_hash;
-  std::string out;
-  if (!post_rpc_json("pull_device_commands", body, out)) {
-    return cmds;
-  }
-  try {
-    nlohmann::json resp = nlohmann::json::parse(out);
-    if (resp.is_array()) {
-      for (const auto& item : resp) {
-        RemoteCommand cmd;
-        cmd.id = item.value("id", "");
-        cmd.command = item.value("command", "");
-        if (item.contains("payload")) {
-          cmd.payload = item["payload"];
-        } else {
-          cmd.payload = nlohmann::json::object();
-        }
-        if (!cmd.id.empty() && !cmd.command.empty()) {
-          cmds.push_back(std::move(cmd));
-        }
-      }
-    }
-  } catch (const std::exception&) {
-  }
-  return cmds;
-}
-
-void ack_device_command(const std::string& normalized_code,
-                        const std::string& machine_id_hash,
-                        const std::string& command_id,
-                        const nlohmann::json& result) {
-  nlohmann::json body;
-  body["p_code"] = normalized_code;
-  body["p_machine_id_hash"] = machine_id_hash;
-  body["p_command_id"] = command_id;
-  body["p_result"] = result;
-  post_rpc_silent("ack_device_command", body);
-}
-
 // ---- 升级推送 ----
 
 bool get_latest_release(std::string& out_body, std::string& out_error) {
@@ -445,7 +334,7 @@ bool https_download(const std::string& url, const std::wstring& dest_path,
   };
 
   ScopedWinHttp h;
-  h.session = WinHttpOpen(L"hibernate-ctl/" HIBERNATE_CTL_VERSION,
+  h.session = WinHttpOpen(L"dormouse/" HIBERNATE_CTL_VERSION,
                           WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                           WINHTTP_NO_PROXY_BYPASS, 0);
   // 下载大对象：连接/发送沿用 5s；收包放宽到 15s（慢镜像不误杀）。取消检查在

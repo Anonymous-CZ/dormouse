@@ -13,7 +13,7 @@
 
 ## 独立服务 v2 接口约定
 
-下表依据独立仓库的 `supabase/migrations/202612010001_remote_v2.sql`。旧站的 25 条命令用于迁移核对。v2 首个授权能力为 `volume_set`，设备在本机确认后显式声明该能力。文档核对时尚未取得真实设备端到端验证结果。
+下表依据独立仓库的 `cloud/supabase/migrations/202612010001_remote_v2.sql`。旧站的 25 条命令用于迁移核对。v2 首个授权能力为 `volume_set`，设备在本机确认后显式声明该能力。文档核对时尚未取得真实设备端到端验证结果。
 
 | 调用方 | RPC 与参数 | 返回值 / 约定 |
 |---|---|---|
@@ -37,7 +37,7 @@
 
 网页用户登录后，通过 `send_device_command(p_device_id, p_command, p_payload)` 入队，并用 `list_device_commands` 读取队列及回执。客户端以设备身份调用 `register_device`、`report_device_status`、`pull_device_commands`、`ack_device_command`。`src/api/devices.ts` 第 198–225 行声明 25 个命令。SQL 表约束和入队函数的白名单均包含这 25 个命令，C++ 分派器有其中 24 个处理分支。
 
-SQL 基线为 `supabase/migrations/20261102080606_input_lock_command.sql`。第 97–100 行统一要求 JSON 对象，规范化 JSONB 文本长度最多 2048 个字符。第 301–346 行按命令限制可用字段、检查属主及已认领状态、拒绝同设备 5 秒内重复的命令和相同负载、限制每台设备待处理数为 10，并按 IP 限制每秒一条。调用权限授予 `authenticated`。表中的“通用”表示该迁移仅使用通用对象检查，具体字段仍由客户端解析。
+SQL 基线为 czblog 旧站的 `20261102080606_input_lock_command.sql`（该迁移属旧站，不在本仓库 `cloud/supabase/` 内）。第 97–100 行统一要求 JSON 对象，规范化 JSONB 文本长度最多 2048 个字符。第 301–346 行按命令限制可用字段、检查属主及已认领状态、拒绝同设备 5 秒内重复的命令和相同负载、限制每台设备待处理数为 10，并按 IP 限制每秒一条。调用权限授予 `authenticated`。表中的“通用”表示该迁移仅使用通用对象检查，具体字段仍由客户端解析。
 
 ### 逐命令对照
 

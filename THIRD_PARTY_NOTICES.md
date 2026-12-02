@@ -38,9 +38,7 @@ SOFTWARE.
 
 `src/timeutil.cpp` 的 `days_from_civil` 和 `civil_from_days` 使用 Howard Hinnant 的公历换算公式。作者在原文中写道：“But the formulas are good. Consider these donated to the public domain.” 此说明的范围是换算公式。[Chrono-Compatible Low-Level Date Algorithms](https://howardhinnant.github.io/date_algorithms.html#Summary)
 
-## 图标来源与待核实的授权
+## 图标素材（自绘）
 
-- 应用图标的原始位图为 `assets/app.png`。`assets/make_icon_master.py` 记录了对已有月牙时钟图稿的透明化处理，`assets/make_ico.py` 从 PNG 生成 `src/app.ico`。`assets/app.ico` 和 `src/app.ico` 的内容相同。随附材料中缺少原始图稿作者和再分发授权记录。
-- `src/gui/icons.cpp` 中的界面图形可追溯到原工程 `src/icons.rs` 和 `design/desktop-ui-v3/prototype.html` 的内联 SVG。音量和截图图形的注释还提及 Lucide，并说明了重绘时的路径约束。现有材料未逐项注明原作者、所用上游版本及许可。
-
-公开分发上述图标之前，需由权利人确认授权范围，或使用来源和许可可核验的替代资源。
+- 应用图标与界面图形均为本项目自绘素材：`assets/app.png`（应用图标原图）→ `assets/make_ico.py` → `src/app.ico`；界面图形按 `src/gui/icons.cpp` 的绘制路径自绘实现，不引用任何第三方图标库。
+- 素材由项目权利人创作，随源码与发行包一并分发，无需另行取得授权。

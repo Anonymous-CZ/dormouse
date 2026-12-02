@@ -88,7 +88,7 @@ inline void ensure_console() {}
 
 void print_help() {
   std::printf(
-      "hibernate-ctl v%s —— 轻量级 Windows 定时休眠控制服务\n"
+      "睡鼠管家 v%s —— Windows 电源与定时计划管家\n"
       "\n"
       "用法: hibernate-ctl.exe [选项]\n"
       "\n"
@@ -179,12 +179,12 @@ bool acquire_single_instance() {
     ::CloseHandle(snap);
   }
 
-  std::wstring msg = L"hibernate-ctl 已经在运行：\n\n";
+  std::wstring msg = L"睡鼠管家已经在运行：\n\n";
   msg += list.empty() ? L"    （未能读取到进程路径）" : list;
   msg += L"\n\n全局热键与截图用的是进程级钩子和系统级热键，两个实例会各自装钩、互抢按键 ——\n"
          L"表现为「热键时灵时不灵」「截图重复弹出」。\n\n"
          L"请先关闭上面那个进程再启动本程序（若是开机自启的旧副本，请替换或移除该项）。";
-  ::MessageBoxW(nullptr, msg.c_str(), L"hibernate-ctl 已在运行", MB_OK | MB_ICONINFORMATION);
+  ::MessageBoxW(nullptr, msg.c_str(), L"睡鼠管家已在运行", MB_OK | MB_ICONINFORMATION);
   return false;
 }
 
@@ -224,7 +224,7 @@ int run_cli(int argc, char** argv) {
     }
     if (arg == "--version" || arg == "-v") {
       ensure_console();
-      std::printf("hibernate-ctl %s\n", HIBERNATE_CTL_VERSION);
+      std::printf("睡鼠管家 %s\n", HIBERNATE_CTL_VERSION);
       return 0;
     }
     if (arg == "--tray") {

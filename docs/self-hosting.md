@@ -4,19 +4,19 @@
 
 ## 准备测试实例
 
-先在空实例应用 `supabase/migrations/`，按文件名升序执行。使用独立的测试账号与 Windows 测试账户。关闭公开注册，通过 Supabase Auth 的邀请功能创建两个用户。配置邀请回调使用该实例控制台的 HTTPS 地址。浏览器和 Windows 客户端只能使用允许公开的项目密钥，管理密钥留在服务端。
+先在空实例应用 `cloud/supabase/migrations/`，按文件名升序执行。使用独立的测试账号与 Windows 测试账户。关闭公开注册，通过 Supabase Auth 的邀请功能创建两个用户。配置邀请回调使用该实例控制台的 HTTPS 地址。浏览器和 Windows 客户端只能使用允许公开的项目密钥，管理密钥留在服务端。
 
 本地数据库开发环境需要 Docker 和 Supabase CLI。在仓库根目录运行 `supabase start` 和 `supabase test db`。设备联调使用带有效 HTTPS 证书的测试实例。Windows 客户端从编译期配置读取实例，切换实例需要重新构建、关闭旧配对，再用新实例配对。
 
 在 PowerShell 会话设置 `$env:VITE_SUPABASE_URL` 和 `$env:VITE_SUPABASE_KEY` 为该实例 HTTPS URL 和公开项目密钥，然后运行：
 
 ```powershell
-npm --prefix web ci
-npm --prefix web run build
-npm --prefix web run dev
+npm --prefix cloud/web ci
+npm --prefix cloud/web run build
+npm --prefix cloud/web run dev
 ```
 
-开发时打开终端显示的本地地址。部署静态控制台时，将 `web/dist/` 发布在自己的 HTTPS 站点。使用同一个实例为设备构建专用版本：
+开发时打开终端显示的本地地址。部署静态控制台时，将 `cloud/web/dist/` 发布在自己的 HTTPS 站点。使用同一个实例为设备构建专用版本：
 
 ```powershell
 cmake -S . -B build-paired -A x64 "-DHIBERNATE_CTL_SUPABASE_URL=$env:VITE_SUPABASE_URL" "-DHIBERNATE_CTL_SUPABASE_KEY=$env:VITE_SUPABASE_KEY"

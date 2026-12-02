@@ -24,6 +24,17 @@ set(HIBERNATE_CTL_SUPABASE_KEY "" CACHE STRING
 set(HIBERNATE_CTL_SITE_URL "" CACHE STRING
     "可选站点 Origin，用于解析相对 download_url")
 
+# 远控后端（可选插件）：none = 默认纯离线构建（不编译任何云端代码）；
+# supabase = 官方 v2 插件（配套 cloud/supabase 迁移与 cloud/web 控制台）。
+# 外部 v1 协议后端（如 czblog 旧站适配）由各自仓库实现，契约见 docs/remote-backends.md。
+set(HIBERNATE_CTL_REMOTE_BACKEND "none" CACHE STRING
+    "远控后端：none（默认，纯离线）或 supabase（官方 v2 插件）")
+set_property(CACHE HIBERNATE_CTL_REMOTE_BACKEND PROPERTY STRINGS none supabase)
+if(NOT HIBERNATE_CTL_REMOTE_BACKEND STREQUAL "none" AND
+   NOT HIBERNATE_CTL_REMOTE_BACKEND STREQUAL "supabase")
+  message(FATAL_ERROR "HIBERNATE_CTL_REMOTE_BACKEND 只能是 none 或 supabase：${HIBERNATE_CTL_REMOTE_BACKEND}")
+endif()
+
 set(HIBERNATE_CTL_SOURCES
   src/main.cpp
   # 定时亮度计划（3.22.0）：纯逻辑存储（JSON / 下一次到点 / 触发记账）
@@ -58,7 +69,6 @@ set(HIBERNATE_CTL_SOURCES
   src/screenshot/image_io.cpp
   # Win32 GUI
   src/gui/bright_schedule_host.cpp
-  src/gui/cloud_link.cpp
   src/gui/commands.cpp
   src/gui/display_host.cpp
   src/gui/edit_fields.cpp
@@ -102,6 +112,13 @@ set(HIBERNATE_CTL_SOURCES
   src/gui/app_icon.cpp
   src/gui/process_integrity.cpp
 )
+
+# 远控实现按后端开关二选一：官方 v2 插件（cloud_link.cpp）或纯离线的空实现（stub）。
+if(HIBERNATE_CTL_REMOTE_BACKEND STREQUAL "supabase")
+  list(APPEND HIBERNATE_CTL_SOURCES src/gui/cloud_link.cpp)
+else()
+  list(APPEND HIBERNATE_CTL_SOURCES src/gui/cloud_link_stubs.cpp)
+endif()
 
 # ---- PE 资源版本号：单一真源是 src/version.h ---------------------------------
 # app.rc 不再手写版本号（历史 bug：手写的 "3.5.0" 没跟着 version.h 走，发布出去的
@@ -233,6 +250,12 @@ add_executable(hibernate_ctl
   src/app.manifest
   "${CMAKE_CURRENT_BINARY_DIR}/app.rc"
 )
+
+# HIBERNATE_CTL_REMOTE：云控代码是否编译进二进制（none 后端为纯离线构建，
+# cloud_link.cpp 不参与编译，stub 提供同名空实现）。
+if(HIBERNATE_CTL_REMOTE_BACKEND STREQUAL "supabase")
+  target_compile_definitions(hibernate_ctl PRIVATE HIBERNATE_CTL_REMOTE=1)
+endif()
 
 # 图标单一真源：assets/app.png -> assets/make_ico.py -> src/app.ico。
 # 仅在 PNG 或脚本更新时重生成；找不到 Python+Pillow 时跳过，让预生成的

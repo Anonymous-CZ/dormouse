@@ -120,12 +120,16 @@
 //        恒置顶后贴图消失」（贴图改为先关覆盖层再建窗口）；声音锁「压低后不回升」（会话基准
 //        音量改为跨会话重建记忆）。各项成因与约束见对应模块头注释（pin_window.h 的 z 序一节、
 //        sound_lock.h 的「基准音量」一节），这里不再复述。
+// 3.25.0 拆分为独立开源仓库：远控改为可选插件（cloud/ 官方 Supabase 方案），新增远控后端
+//        编译开关（默认 none 纯离线）；软件更名「睡鼠管家」，EXE 文件名保持 hibernate-ctl.exe
+//        （单实例锁与自动更新兼容）。外部 v1 协议后端（如 czblog 旧站适配）由各自仓库实现，
+//        契约见 docs/remote-backends.md。
 #pragma once
 
-#define HIBERNATE_CTL_VERSION "3.24.0"
+#define HIBERNATE_CTL_VERSION "3.25.0"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
-#define HIBERNATE_CTL_NAME "hibernate-ctl"
+#define HIBERNATE_CTL_NAME "dormouse"
 
 // 默认监听地址（与 Rust 版 DEFAULT_LISTEN 保持一致）
 

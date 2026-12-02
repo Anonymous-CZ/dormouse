@@ -2062,7 +2062,7 @@ int run(GuiContext ctx) {
   const int x = (sw - win_cx) / 2;
   const int y = (sh - win_cy) / 2;
 
-  HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"hibernate-ctl · 电源计划",
+  HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"睡鼠管家 · 电源计划",
                               WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, win_cx,
                               win_cy, nullptr, nullptr, wc.hInstance, nullptr);
   if (!hwnd) {

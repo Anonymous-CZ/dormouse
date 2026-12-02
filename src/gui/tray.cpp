@@ -214,7 +214,7 @@ bool add_tray_icon() {
   g_state.nid.uCallbackMessage = WM_TRAY_ICON;
   g_state.nid.hIcon = g_state.icon;
   g_state.nid.guidItem = GUID{};  // 见下方注释：刻意留空（v1 标识）
-  lstrcpynW(g_state.nid.szTip, L"hibernate-ctl", 128);
+  lstrcpynW(g_state.nid.szTip, L"睡鼠管家", 128);
 
   // ── 注册（带重试）──
   // GetLastError 每次调用前都清零：否则读到的是**上一次 API 调用**留下的值（正是这一点

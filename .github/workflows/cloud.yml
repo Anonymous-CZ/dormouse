@@ -1,0 +1,43 @@
+# 官方 Supabase 插件（cloud/）的可选 CI：只有改动 cloud/ 时才跑。
+# 默认 CI（ci.yml）只验证 C++ 客户端，纯离线构建不依赖本工作流。
+name: Cloud plugin
+on:
+  push:
+    paths:
+      - 'cloud/**'
+      - '.github/workflows/cloud.yml'
+  pull_request:
+    paths:
+      - 'cloud/**'
+      - '.github/workflows/cloud.yml'
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: cloud/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: cloud/web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+  database:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - run: supabase start
+      - run: supabase test db
+      - run: node cloud/supabase/tests/owner-device-flow.mjs
+      - name: Stop local Supabase
+        if: always()
+        run: supabase stop --no-backup

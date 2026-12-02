@@ -216,7 +216,7 @@ void ensure_window() {
   // WS_EX_TRANSPARENT   点击穿透 —— 它只活 1.4 秒，不该吃掉右下角底下的点击。
   g.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE |
                                WS_EX_LAYERED | WS_EX_TRANSPARENT,
-                           kClass, L"hibernate-ctl 数值提示", WS_POPUP, 0, 0, 1, 1, nullptr,
+                           kClass, L"睡鼠管家 数值提示", WS_POPUP, 0, 0, 1, 1, nullptr,
                            nullptr, wc.hInstance, nullptr);
   if (g.hwnd) SetLayeredWindowAttributes(g.hwnd, 0, 255, LWA_ALPHA);
 }

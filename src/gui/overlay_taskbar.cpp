@@ -496,7 +496,7 @@ void ensure_window() {
   // WS_EX_LAYERED      整窗 alpha（配合下方 SetLayeredWindowAttributes）
   // 刻意**不加** WS_EX_TRANSPARENT：展开时要能接收右键，点击穿透会吃掉它。
   g.hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED,
-                           kClass, L"hibernate-ctl 资源占用", WS_POPUP, 0, 0, 1, 1, nullptr,
+                           kClass, L"睡鼠管家 资源占用", WS_POPUP, 0, 0, 1, 1, nullptr,
                            nullptr, wc.hInstance, nullptr);
 }
 
