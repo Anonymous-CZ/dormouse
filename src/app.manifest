@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"
+          xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
+  <assemblyIdentity type="win32" name="czblog.hibernate-ctl" version="1.0.0.0"
+                    processorArchitecture="*"/>
+
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 / Windows 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <!-- Windows 8.1 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+    </application>
+  </compatibility>
+
+  <!-- comctl32 v6 视觉样式（3.9.7 起）。保留它的理由与当初不同了：3.9.7 加它是为了让
+       原生 DTP 时间选择器不那么像 Win95 立体控件，而那个控件已在 3.15.0 退役
+       （钟点改由自绘面板选，见 version.h 3.15.0）。现在它只是让系统绘制的部件
+       （滚动条、右键菜单等）与系统主题保持一致，不再有"某个控件依赖它"的强绑定。
+       注意：我们的 EDIT 无 WS_BORDER/WS_EX_CLIENTEDGE，底色/文字色走 WM_CTLCOLOREDIT，
+       因此有没有这段依赖，输入框外观都一样。 -->
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"
+                        version="6.0.0.0" processorArchitecture="*"
+                        publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+
+  <asmv3:application>
+    <asmv3:windowsSettings>
+      <!-- PerMonitorV2：非客户区（标题栏、边框、系统菜单）由系统按新 DPI 自动缩放，
+           客户区由我们自己处理 WM_DPICHANGED 缩放。没有它，4K 下整个窗口会被 DWM
+           位图拉伸成模糊的一团，这正是本次要修的问题。 -->
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+      <!-- Win10 1607 之前的回退：降级为 Per-Monitor（非客户区不自动缩放） -->
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+    </asmv3:windowsSettings>
+  </asmv3:application>
+</assembly>

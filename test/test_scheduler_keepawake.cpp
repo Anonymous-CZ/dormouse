@@ -1,0 +1,106 @@
+// 单元测试：RTC 唤醒到点 → 调度 tick → 保持清醒窗口 这条端到端链路（真实 waitable timer）。
+//
+// 为什么需要它：src/wake_keepawake.h 的单测只覆盖状态机（纯逻辑），test_power_win 只覆盖
+// 电源层两个调用；中间那段「调度 tick 里怎么判 fired、什么时候起窗口」的粘合代码没有任何
+// 断言兜着，而它的两种退化都很难在真机上被发现：
+//   - 判定放在「回收到期 RTC 句柄」之后 → 句柄已释放，窗口永不启动（功能等于没做）；
+//   - 时长为 0 时仍启动窗口 → 用户关不掉，机器一直不自动睡。
+// 这里用真实的 waitable timer（1 秒后到期）在进程内跑完整条链路。
+//
+// 不覆盖：真实的「休眠 → RTC 唤醒」循环（需要真机睡眠，命令行见
+// `powercfg /lastwake` 与 --debug-keep-awake），以及窗口到期后的 Stop 转换
+// （最短窗口是 1 分钟，不适合放进测试套件；Stop 的判定与副作用分别由
+// test_wake_keepawake、test_power_win 覆盖）。
+#include <chrono>
+#include <cstdio>
+#include <exception>
+#include <thread>
+
+#include "power.h"
+#include "scheduler.h"
+#include "wake_keepawake.h"
+
+namespace {
+
+int g_fail = 0;
+
+#define CHECK(cond, name)                                                     \
+  do {                                                                        \
+    if (cond) {                                                               \
+      std::printf("[PASS] %s\n", name);                                       \
+    } else {                                                                  \
+      std::printf("[FAIL] %s\n", name);                                       \
+      ++g_fail;                                                               \
+    }                                                                         \
+  } while (0)
+
+// 推进调度器最多 max_ms 毫秒（每 50ms 一拍，与 main.cpp 的 500ms 节拍同语义但更快）。
+void pump(scheduler::SchedulerApp& app, int max_ms) {
+  for (int waited = 0; waited < max_ms; waited += 50) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    app.tick();
+  }
+}
+
+}  // namespace
+
+int main() {
+  scheduler::SchedulerApp app("", "");
+
+  // ── A：时长为 0（关闭）时，即使 RTC 到点也不得启动窗口 ──
+  wake_keepawake::set_default_minutes(0);
+  try {
+    app.create_schedule(scheduler::Action::Wake, power::now_epoch_ms() + 1000, "test-off");
+  } catch (const std::exception& e) {
+    std::printf("[SKIP] 无法布防 RTC 唤醒定时器：%s\n", e.what());
+    return 0;
+  }
+  pump(app, 2500);  // 覆盖定时器到期（1s）之后的若干拍
+  CHECK(!app.keep_awake_until_ms().has_value(), "时长为 0 时到点也不启动保持清醒");
+
+  // ── B：时长 > 0 时，RTC 到点即启动窗口 ──
+  wake_keepawake::set_default_minutes(1);
+  try {
+    app.create_schedule(scheduler::Action::Wake, power::now_epoch_ms() + 1000, "test-on");
+  } catch (const std::exception& e) {
+    std::printf("[SKIP] 无法重新布防 RTC 唤醒定时器：%s\n", e.what());
+    return 0;
+  }
+
+  // 到点前不得启动：多拍的 tick 也不能提前起窗口
+  app.tick();
+  CHECK(!app.keep_awake_until_ms().has_value(), "RTC 到点前不启动保持清醒");
+
+  bool started = false;
+  for (int waited = 0; waited < 3000 && !started; waited += 50) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    app.tick();
+    started = app.keep_awake_until_ms().has_value();
+  }
+  CHECK(started, "RTC 到点后启动保持清醒（句柄回收之前判定）");
+
+  if (started) {
+    const int64_t now = power::now_epoch_ms();
+    const int64_t until = *app.keep_awake_until_ms();
+    CHECK(until > now, "窗口结束时刻在未来");
+    // 起点是「启动那一刻」而不是「定时器到期那一刻」，因此最多比 now 晚 60 秒 + 一拍
+    CHECK(until <= now + 62000, "窗口长度约等于配置的 1 分钟");
+    // 重复 tick 不得延长窗口（每拍重算结束时刻 = 机器永远不睡）
+    pump(app, 500);
+    CHECK(app.keep_awake_until_ms().has_value() &&
+              *app.keep_awake_until_ms() == until,
+          "窗口内重复 tick 不延长结束时刻");
+  }
+
+  // 收尾：清除请求（本测试在主线程开，必须在主线程关）+ 撤销唤醒定时器
+  power::set_keep_awake(false);
+  app.cancel_wake();
+  wake_keepawake::set_default_minutes(wake_keepawake::kDefaultMinutes);
+
+  if (g_fail == 0) {
+    std::printf("\n全部唤醒后保持清醒端到端测试通过\n");
+    return 0;
+  }
+  std::printf("\n%d 项唤醒后保持清醒端到端测试失败\n", g_fail);
+  return 1;
+}

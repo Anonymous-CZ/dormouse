@@ -1,0 +1,15 @@
+.codebuddy/
+.git-local/
+build*/
+.vs/
+CMakeUserPresets.json
+*.user
+.env
+.env.*
+*.exe
+*.pdb
+device.json
+node_modules/
+dist/
+supabase/.branches/
+supabase/.temp/

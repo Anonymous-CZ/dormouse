@@ -1,0 +1,56 @@
+import { createClient } from '@supabase/supabase-js'
+const url = import.meta.env.VITE_SUPABASE_URL
+const key = import.meta.env.VITE_SUPABASE_KEY
+export const client = url && key ? createClient(url, key) : null
+
+export interface Device {
+  device_id: string
+  label: string
+  paired_at: string
+  revoked_at: string | null
+  capabilities?: string[] | null
+}
+export type CommandStatus = 'queued' | 'delivered' | 'succeeded' | 'failed' | 'expired' | 'cancelled' | 'unknown'
+export interface Command {
+  command_id: string
+  request_id: string
+  command: string
+  payload: { level?: number }
+  status: CommandStatus
+  created_at: string
+  expires_at: string
+}
+export interface Pairing { pairing_token: string; expires_at: string }
+export interface Intent { requestId: string; level: number }
+
+async function rpc<T>(name: string, args: Record<string, unknown> = {}): Promise<T> {
+  if (!client) throw new Error('尚未配置 Supabase 服务')
+  const { data, error } = await client.rpc(name, args)
+  if (error) throw new Error(error.message)
+  return data as T
+}
+export const devices = () => rpc<Device[]>('list_devices_v2')
+export const history = (id: string) => rpc<Command[]>('list_commands_v2', { p_device_id: id })
+export const pair = (label: string) => rpc<Pairing>('create_pairing_v2', { p_label: label })
+export const revoke = (id: string) => rpc<boolean>('revoke_device_v2', { p_device_id: id })
+export const supportsVolume = (device: Device) => !device.revoked_at && Array.isArray(device.capabilities) && device.capabilities.includes('volume_set')
+export function sendVolume(id: string, intent: Intent) {
+  if (!Number.isInteger(intent.level) || intent.level < 0 || intent.level > 100) throw new Error('音量必须为 0–100 的整数')
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: intent.requestId, p_command: 'volume_set', p_payload: { level: intent.level },
+  })
+}
+
+export function intentKey(user: string, device: string) {
+  return `dormouse:${url}:${user}:${device}:volume_set`
+}
+export function readIntent(key: string): Intent | null {
+  const raw = sessionStorage.getItem(key)
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Intent
+    if (typeof parsed?.requestId === 'string' && Number.isInteger(parsed.level) && parsed.level >= 0 && parsed.level <= 100) return parsed
+  } catch { /* Discard an incomplete local record. */ }
+  sessionStorage.removeItem(key)
+  return null
+}

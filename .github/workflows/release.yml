@@ -1,0 +1,37 @@
+name: Release candidate
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+  package:
+    needs: verify
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -A x64
+      - run: cmake --build build --config Release --parallel
+      - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      - name: Verify version and assemble distribution
+        shell: pwsh
+        run: |
+          $exe = Get-Item build/bin/Release/hibernate-ctl.exe
+          $v = $exe.VersionInfo
+          $version = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)"
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw "Tag does not match executable version $version" }
+          if (-not (Test-Path LICENSE)) { throw 'A project license is required before packaging.' }
+          New-Item -ItemType Directory package | Out-Null
+          Copy-Item $exe.FullName, 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md' -Destination package -ErrorAction Stop
+          $zip = "dormouse-$version-windows-x64.zip"
+          Compress-Archive -Path package/* -DestinationPath $zip
+          $digest = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$digest  $zip" | Set-Content -Encoding ascii "$zip.sha256"
+          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" --verify-tag --draft --generate-notes
+          exit $LASTEXITCODE
+        env:
+          GH_TOKEN: ${{ github.token }}

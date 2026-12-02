@@ -1,0 +1,83 @@
+// 截图覆盖层（3.23.0）：全屏选区 + 标注编辑 + 工具栏。
+//
+// 实现路线是「**先抓后画**」（见 screenshot/capture.h 的说明）：抓屏发生在窗口显示之前，
+// 因此覆盖层永远不会出现在自己的截图里，也不需要 sniplite 那套 1×1 poke 窗口 +
+// DeferWindowPos 的技巧。窗口本身就是一块覆盖整个虚屏的 WS_POPUP，
+// 每次 WM_PAINT 把「原图 + 暗幕 + 选区 + 标注 + 工具栏」重画进后备位图再 BitBlt。
+//
+// 生命周期（与 GdiplusShutdown 的顺序是硬约束）：
+//   begin() → （用户交互）→ 结束 → teardown()
+// teardown() 由 window.cpp 的退出清理序列在 GdiplusShutdown 之前调用。
+#pragma once
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+
+#include <windows.h>
+
+#include <cstdint>
+#include <string>
+
+#include "gui/screenshot_naming.h"
+
+namespace gui::screenshot_overlay {
+
+// 截图的可配置项快照（由截图页在发起截图时传入；覆盖层自己不读 config.toml）。
+struct Options {
+  std::string backend = "auto";  // "auto" | "gdi" | "dxgi"
+  int detect_level = 1;          // 0 整窗 / 1 控件 / 2 UIA（取值同 snap::Level）
+  int theme = 0;                 // 0 跟随系统 / 1 亮 / 2 暗（工具栏与提示）
+  bool exit_ask = true;          // 有选区/标注时退出需确认
+  std::wstring save_dir;         // 空 = 系统「图片」目录
+  int name_template = 0;         // 0..6（见 screenshot_naming.h）
+  screenshot_naming::Format format = screenshot_naming::Format::Png;
+  int jpeg_quality = 90;
+  bool also_save = false;        // 复制到剪贴板时同时落盘
+  uint32_t color = 0xFFFF3B30;   // 默认标注色（ARGB）
+  int thickness = 3;             // 默认线宽
+  bool pin_top = true;           // 贴图恒置顶
+  bool pin_border = true;        // 贴图悬停时画高亮边框
+};
+
+// 发起一次截图。失败返回 false 并填真因（枚举不到显示器 / 建不出 DIB / 窗口创建失败）。
+// **必须从 UI 线程调用**（会建窗口、抓屏走 GDI）。
+bool begin(const Options& opt, std::string& error);
+
+bool active();
+HWND hwnd();
+
+// 覆盖层结束时的回调（Toast 文案由覆盖层给，主窗口负责显示）。
+// 用函数指针而不是 std::function：覆盖层是纯 C 风格 Win32 模块，
+// 回调只在 UI 线程触发，不需要捕获生命周期。
+using FinishCallback = void (*)(void* ctx, const std::string& message, bool error_like);
+void set_finish_callback(FinishCallback cb, void* ctx);
+
+// 最近一次抓屏的诊断信息（截图页展示「实际后端 / 回退真因 / 耗时」）。
+struct Diagnostics {
+  std::string backend_used;  // "gdi" | "dxgi"
+  std::string note;          // 回退或部分失败的真因（空 = 一切正常）
+  int64_t grab_ms = 0;
+  int monitor_count = 0;
+  bool gaps = false;
+  // 覆盖层是否成功抢到前台（3.23.3）。前台是提权窗口时会为 false —— 那时窗口虽然显示，
+  // 键盘却不在我们这里，需要用户点一下；screenshot.log 里也记了这一项，便于对账。
+  bool activated = false;
+};
+const Diagnostics& diagnostics();
+
+// 立刻取消（进程退出时用；不等确认）。
+void teardown();
+
+// 调试：把工具栏全部图标画成一行（供 `--debug-glyphs=PATH` 离屏验收）。
+//
+// 为什么需要它：工具栏只在「已拖出选区、进入编辑阶段」时出现，而那一步在自动化里做不到
+// （要模拟鼠标拖拽且覆盖层是全屏置顶窗口）。图标画错时用户只能靠肉眼截图反馈，
+// 而这里几秒钟就能出一张对照图 —— 图标回归的门槛因此从「手动截图」降到「跑一条命令」。
+// gfx 是 Gdiplus::Graphics*（头文件不引 gdiplus，保持与本工程其它模块一致的前置声明风格）。
+void debug_render_glyphs(void* gfx, float x, float y, float cell);
+
+}  // namespace gui::screenshot_overlay
