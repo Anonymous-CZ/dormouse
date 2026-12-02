@@ -6,7 +6,7 @@
 
 先在空实例应用 `cloud/supabase/migrations/`，按文件名升序执行。使用独立的测试账号与 Windows 测试账户。关闭公开注册，通过 Supabase Auth 的邀请功能创建两个用户。配置邀请回调使用该实例控制台的 HTTPS 地址。浏览器和 Windows 客户端只能使用允许公开的项目密钥，管理密钥留在服务端。
 
-本地数据库开发环境需要 Docker 和 Supabase CLI。在仓库根目录运行 `supabase start` 和 `supabase test db`。设备联调使用带有效 HTTPS 证书的测试实例。Windows 客户端从编译期配置读取实例，切换实例需要重新构建、关闭旧配对，再用新实例配对。
+本地数据库开发环境需要 Docker 和 Supabase CLI。配置与迁移在 `cloud/supabase/`，在该目录运行 `supabase start` 和 `supabase test db`（CLI 在当前目录的 `supabase/` 下找 config.toml 与 migrations/）。设备联调使用带有效 HTTPS 证书的测试实例。Windows 客户端从编译期配置读取实例，切换实例需要重新构建、关闭旧配对，再用新实例配对。
 
 在 PowerShell 会话设置 `$env:VITE_SUPABASE_URL` 和 `$env:VITE_SUPABASE_KEY` 为该实例 HTTPS URL 和公开项目密钥，然后运行：
 
