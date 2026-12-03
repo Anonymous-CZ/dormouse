@@ -124,9 +124,12 @@
 //        编译开关（默认 none 纯离线）；软件更名「睡鼠管家」，EXE 文件名保持 hibernate-ctl.exe
 //        （单实例锁与自动更新兼容）。外部 v1 协议后端（如 czblog 旧站适配）由各自仓库实现，
 //        契约见 docs/remote-backends.md。
+// 3.25.2 发行资产补 paired 裸 EXE（hibernate-ctl-paired.exe）：内置自动升级通道改由远控构建
+//        承接，paired 版重新可升级（此前 Release 里唯一的裸 EXE 是离线构建，不含升级模块）。
+//        发布流水线改为构建后立刻校验 tag 与版本号，避免「忘了改本文件却打了 tag」跑到打包才失败。
 #pragma once
 
-#define HIBERNATE_CTL_VERSION "3.25.0"
+#define HIBERNATE_CTL_VERSION "3.25.2"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define HIBERNATE_CTL_NAME "dormouse"

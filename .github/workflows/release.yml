@@ -17,6 +17,17 @@ jobs:
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release --parallel
       - run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+      # 版本号校验前移：忘改 src/version.h 却打了 tag 时，早失败一次（几秒）比跑到打包末尾
+      # 才失败（十分钟、且 paired 构建已经白跑）便宜得多。报错里直接给修法。
+      - name: Verify tag matches src/version.h
+        shell: pwsh
+        run: |
+          $exe = Get-Item build/bin/Release/hibernate-ctl.exe
+          $v = $exe.VersionInfo
+          $version = "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)"
+          if ($env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Tag $($env:GITHUB_REF_NAME) 与二进制版本 $version 不一致：该 tag 指向的提交里 src/version.h 的 HIBERNATE_CTL_VERSION 仍是 $version。先把它改成 $($env:GITHUB_REF_NAME.TrimStart('v'))，提交后删除该 tag 重新打。"
+          }
       - name: Build paired variant (czblog Supabase remote)
         shell: pwsh
         run: |
@@ -37,7 +48,7 @@ jobs:
           $pv = $pexe.VersionInfo
           $pversion = "$($pv.FileMajorPart).$($pv.FileMinorPart).$($pv.FileBuildPart)"
           if ($env:GITHUB_REF_NAME -cne "v$pversion") {
-            throw "Tag does not match paired executable version $pversion"
+            throw "Tag $($env:GITHUB_REF_NAME) 与 paired 产物版本 $pversion 不一致：src/version.h 的 HIBERNATE_CTL_VERSION 与 tag 不同步"
           }
 
           # 端点与密钥必须以字符串字面量编进 PE（updater::enabled() 判的就是这两个宏是否
