@@ -30,6 +30,26 @@ jobs:
             "-DHIBERNATE_CTL_SUPABASE_KEY=$env:CZBLOG_SUPABASE_KEY"
           cmake --build build-paired --config Release --parallel --target hibernate_ctl
           if ($LASTEXITCODE -ne 0) { throw 'paired variant build failed' }
+
+          # paired 裸 EXE 走自动升级通道，版本号必须与 tag 一致（否则客户端拿到的
+          # 「新版本」装上后版本号没变，下次检查又会提示升级，形成升级死循环）。
+          $pexe = Get-Item build-paired/bin/Release/hibernate-ctl.exe
+          $pv = $pexe.VersionInfo
+          $pversion = "$($pv.FileMajorPart).$($pv.FileMinorPart).$($pv.FileBuildPart)"
+          if ($env:GITHUB_REF_NAME -cne "v$pversion") {
+            throw "Tag does not match paired executable version $pversion"
+          }
+
+          # 端点与密钥必须以字符串字面量编进 PE（updater::enabled() 判的就是这两个宏是否
+          # 非空）。宏没进去时产物看起来一切正常，但 paired 用户升级后会同时丢掉网页远控
+          # 和「检查更新」，比不升级更糟 —— 所以这里直接在二进制里找一遍。
+          # 用 Latin1 读：字节与字符 1:1，ASCII 子串查找不受编码影响（-Raw + UTF8 会改写）。
+          $url = $env:CZBLOG_SUPABASE_URL.Trim()
+          $key = $env:CZBLOG_SUPABASE_KEY.Trim()
+          $blob = [System.IO.File]::ReadAllText($pexe.FullName, [System.Text.Encoding]::Latin1)
+          if (-not $blob.Contains($url) -or -not $blob.Contains($key)) {
+            throw 'paired 产物里找不到 Supabase 端点/密钥字面量：后端没有编进二进制（检查 CZBLOG_SUPABASE_URL / CZBLOG_SUPABASE_KEY）'
+          }
         env:
           CZBLOG_SUPABASE_URL: ${{ secrets.CZBLOG_SUPABASE_URL }}
           CZBLOG_SUPABASE_KEY: ${{ secrets.CZBLOG_SUPABASE_KEY }}
@@ -59,9 +79,15 @@ jobs:
             "$digest  $(Split-Path $z -Leaf)" | Set-Content -Encoding ascii "$z.sha256"
           }
 
-          # 裸 exe：updater 把下载文件直接改名自替换，zip 会导致自毁 ——
-          # 自动升级通道必须指向这个不带版本后缀的固定名资产。
-          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" $pairedZip "$pairedZip.sha256" $exe.FullName --verify-tag --draft --generate-notes
+          # 两个裸 exe（updater 把下载文件直接改名自替换，zip 会导致自毁，因此升级通道
+          # 只能指向 exe）。必须区分构建变体：
+          #   hibernate-ctl.exe        —— 离线构建，updater 模块在编译期就不存在
+          #                               （HIBERNATE_CTL_SUPABASE_URL 为空），
+          #                               把它挂上升级通道等于让 paired 用户失去远控；
+          #   hibernate-ctl-paired.exe —— 远控构建，与 -paired.zip 内容一致，
+          #                               站点发布记录（download_url）应指向它。
+          Copy-Item build-paired/bin/Release/hibernate-ctl.exe 'hibernate-ctl-paired.exe' -ErrorAction Stop
+          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" $pairedZip "$pairedZip.sha256" $exe.FullName 'hibernate-ctl-paired.exe' --verify-tag --draft --generate-notes
           exit $LASTEXITCODE
         env:
           GH_TOKEN: ${{ github.token }}

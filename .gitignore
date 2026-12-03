@@ -1,6 +1,7 @@
 .codebuddy/
 .git-local/
 build*/
+release-assets/
 .vs/
 CMakeUserPresets.json
 *.user

@@ -24,11 +24,14 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 |---|---|---|
 | `dormouse-<v>-windows-x64.zip` + `.sha256` | 纯离线版（默认构建） | 手动下载解压运行 |
 | `dormouse-<v>-windows-x64-paired.zip` + `.sha256` | 远控版（编译期写入 czblog Supabase 实例） | 需要网页远控的用户 |
-| `hibernate-ctl.exe` | 裸 EXE（固定名，不带版本后缀） | 内置自动升级通道：客户端把下载文件直接改名自替换，因此升级通道**必须**指向 EXE 而非 zip |
+| `hibernate-ctl.exe` | 裸 EXE（固定名，不带版本后缀，**离线构建**） | 仅手动取用。该构建不含升级模块（`HIBERNATE_CTL_SUPABASE_URL` 为空，`updater::enabled()` 为 false），**不能**当自动升级通道 |
+| `hibernate-ctl-paired.exe` | 裸 EXE（远控构建，与 `-paired.zip` 内的 exe 相同） | 内置自动升级通道：客户端把下载文件直接改名自替换，因此发布记录的 `download_url` 必须指向这个 EXE 而非 zip |
 
 **发布后必须点 Publish release**（流水线创建的是 draft）——draft 资产对匿名用户 404，依赖本仓库资产的站点登记流水线也会拒绝登记。
 
 paired 包的实例地址是编译期常量（`HIBERNATE_CTL_SUPABASE_URL` / `KEY`），只面向 czblog 实例；如需连其他后端，按[插件说明](cloud/README.md)自行构建。
+
+**自动升级通道路由**：发布记录（`get_latest_release`）只下发「`https://` 且不以 `.zip` 结尾」的 `download_url`，因此登记时必须填 `hibernate-ctl-paired.exe` 的 Release 直链（czblog 侧为发版登记工作流的 `legacy_download_url` 输入）。离线版客户端没有升级模块，本来就不会走这条通道；paired 客户端只会查询自己编译期那份实例的发布记录，不存在被其它实例「劫持升级」的路径。留空 `download_url` 即等于关闭内置自动升级（当前默认状态）。
 
 ## 许可
 
