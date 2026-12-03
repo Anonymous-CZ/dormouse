@@ -13,7 +13,7 @@
 
 ## 独立服务 v2 接口约定
 
-下表依据独立仓库的 `cloud/supabase/migrations/202612010001_remote_v2.sql`。旧站的 25 条命令用于迁移核对。v2 首个授权能力为 `volume_set`，设备在本机确认后显式声明该能力。文档核对时尚未取得真实设备端到端验证结果。
+下表依据独立仓库的 `cloud/supabase/migrations/202612010001_remote_v2.sql` 与追加迁移。旧站的 25 条命令用于迁移核对。v2 首发授权能力为 `volume_set`，3.26 起放宽到音量族三条（`volume_set` / `volume_step` / `volume_mute`），其余能力按版本分批放开（见 `docs/czblog-remote-sync.md`）。文档核对时尚未取得真实设备端到端验证结果。
 
 | 调用方 | RPC 与参数 | 返回值 / 约定 |
 |---|---|---|
@@ -23,8 +23,8 @@
 | 已登录属主 | `revoke_device_v2(p_device_id)` | 布尔值 |
 | 已登录属主 | `send_command_v2(p_device_id, p_request_id, p_command, p_payload)` | `{command_id, status}` |
 | 设备 | `poll_command_v2(p_device_id, p_device_token, p_capabilities)` | 无命令时返回 `null`；有命令时返回 `{command_id, command, payload, expires_at}`。能力参数默认 `NULL`，设备可显式传空数组关闭能力 |
-| 设备 | `ack_command_v2(p_device_id, p_device_token, p_command_id, p_status)` | `{command_id, status}`；接受 `succeeded`、`failed`、`unknown`、`expired`。重复提交相同结果返回已存状态 |
-| 已登录属主 | `list_commands_v2(p_device_id)` | 返回命令数组，每项包含 `command_id, request_id, command, payload, status, created_at, expires_at` |
+| 设备 | `ack_command_v2(p_device_id, p_device_token, p_command_id, p_status[, p_result])` | `{command_id, status, result}`；接受 `succeeded`、`failed`、`unknown`、`expired`。`p_result` 可选（默认空，3.25 客户端不传仍能回执），小对象 ≤4KB |
+| 已登录属主 | `list_commands_v2(p_device_id)` | 返回命令数组，每项包含 `command_id, request_id, command, payload, status, result, created_at, expires_at` |
 
 ### 入队、交付与回执
 

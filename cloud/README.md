@@ -5,7 +5,7 @@
 ## 组成
 
 - `cloud/supabase/`：自包含的 v2 数据库（RLS 隔离的配对/设备/命令表 + 8 个 RPC），`supabase start` / `supabase test db` 可直接验证。
-- `cloud/web/`：属主控制台（登录 → 设备列表 → 一次性配对码 → 音量命令 → 撤销），构建期注入 `VITE_SUPABASE_URL` / `VITE_SUPABASE_KEY`。
+- `cloud/web/`：属主控制台（登录 → 设备列表 → 一次性配对码 → 音量族命令 → 撤销），构建期注入 `VITE_SUPABASE_URL` / `VITE_SUPABASE_KEY`。
 
 ## 启用方式
 

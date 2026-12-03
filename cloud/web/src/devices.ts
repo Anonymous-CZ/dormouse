@@ -15,8 +15,9 @@ export interface Command {
   command_id: string
   request_id: string
   command: string
-  payload: { level?: number }
+  payload: Record<string, unknown>
   status: CommandStatus
+  result?: Record<string, unknown> | null
   created_at: string
   expires_at: string
 }
@@ -38,6 +39,17 @@ export function sendVolume(id: string, intent: Intent) {
   if (!Number.isInteger(intent.level) || intent.level < 0 || intent.level > 100) throw new Error('音量必须为 0–100 的整数')
   return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
     p_device_id: id, p_request_id: intent.requestId, p_command: 'volume_set', p_payload: { level: intent.level },
+  })
+}
+export function sendVolumeStep(id: string, requestId: string, delta: number) {
+  if (!Number.isInteger(delta) || delta < -100 || delta > 100) throw new Error('步进必须为 -100–100 的整数')
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'volume_step', p_payload: { delta },
+  })
+}
+export function sendVolumeMute(id: string, requestId: string, mute?: boolean) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'volume_mute', p_payload: mute === undefined ? {} : { mute },
   })
 }
 

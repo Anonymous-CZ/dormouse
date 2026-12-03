@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions, pg_catalog;
-select plan(51);
+select plan(60);
 
 -- Fixed users and transaction-local settings keep the fixture independent of existing data.
 insert into auth.users(id) values ('4a000000-0000-4000-8000-000000000001'), ('4a000000-0000-4000-8000-000000000002');
@@ -38,6 +38,15 @@ select throws_ok($$select public.send_command_v2(current_setting('test.device'):
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":"10"}')$$,'22023','invalid payload','number cannot be string');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":0.5}')$$,'22023','invalid level','fraction rejected');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":101}')$$,'22023','invalid level','out-of-range level rejected');
+-- 音量族：volume_step 与 volume_mute 也放行，白名单外仍非法。先把能力放宽到音量三条。
+set local role anon;
+select is(public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),array['volume_set','volume_step','volume_mute']),null::jsonb,'volume family accepted by check_caps');
+reset role;
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_step','{"delta":5,"extra":1}')$$,'22023','invalid payload','step rejects extra fields');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_step','{"delta":101}')$$,'22023','invalid delta','step out of range rejected');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_step','{"delta":0.5}')$$,'22023','invalid delta','fraction delta rejected');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_mute','{"mute":"true"}')$$,'22023','invalid mute','mute must be boolean');
+select is(public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_mute','{}')->>'status','queued','mute without field enqueues');
 do $$declare c jsonb := public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":0}'); begin
   perform set_config('test.cmd',c->>'command_id',true);
 end$$;
@@ -61,10 +70,16 @@ reset role;
 update dormouse_private.commands set expires_at = clock_timestamp() - interval '1 second' where id = current_setting('test.cmd')::uuid;
 select dormouse_private.expire_commands(current_setting('test.device')::uuid);
 select is((select status from dormouse_private.commands where id=current_setting('test.cmd')::uuid),'unknown','delivery without receipt has unknown outcome');
+-- 回执结果落库并在历史里回读；3.25 不传结果仍兼容。
+set local role anon;
+select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'succeeded','{"reason":"applied"}')->>'result','{"reason":"applied"}'::jsonb::text,'result stored on receipt');
+select is((select result from dormouse_private.commands where id=current_setting('test.cmd')::uuid),'{"reason":"applied"}'::jsonb,'result persisted');
+set local role authenticated;
+select is((select item->>'result' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.cmd')),'{"reason":"applied"}'::jsonb::text,'history returns result');
 set local role anon;
 select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'succeeded')->>'status','succeeded','successful receipt recorded');
 select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'succeeded')->>'status','succeeded','duplicate receipt is idempotent');
-select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'failed'),jsonb_build_object('command_id',current_setting('test.cmd'),'status','succeeded'),'conflicting receipt returns recorded terminal result');
+select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'failed'),jsonb_build_object('command_id',current_setting('test.cmd'),'status','succeeded','result',null::jsonb),'conflicting receipt returns recorded terminal result');
 select is(public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token')),null::jsonb,'acknowledged command leaves queue');
 set local request.jwt.claim.sub = '4a000000-0000-4000-8000-000000000001';
 set local role authenticated;

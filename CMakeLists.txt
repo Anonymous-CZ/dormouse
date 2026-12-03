@@ -684,6 +684,22 @@ else()
   target_compile_options(test_display_intent PRIVATE -O2 -Wall -static)
 endif()
 
+# 远控命令解析与回执分发单测：remote_dispatch.h 不依赖 windows.h。
+# 钉死「越界/未知命令回执 failed 而非 succeeded、进程中断后只补回执不重复执行」。
+add_executable(test_remote_dispatch
+  test/test_remote_dispatch.cpp
+)
+target_include_directories(test_remote_dispatch PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+)
+if(MSVC)
+  target_compile_options(test_remote_dispatch PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_remote_dispatch PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_remote_dispatch PRIVATE -O2 -Wall -static)
+endif()
+
 # 快捷面板行布局单测：quick_panel_math.h 不依赖 windows.h / GDI+ / widgets.h。
 # 钉死「行数随屏数增长并封顶、高度单调、滑块热区非负且不与屏名/读数重叠」——
 # 面板是第二个窗口，几何错误在离屏截图（--screenshot）里根本拍不到，只能靠断言兜住。
@@ -1167,6 +1183,7 @@ if(BUILD_TESTING)
   add_test(NAME test_display_math COMMAND test_display_math)
   add_test(NAME test_display_merge COMMAND test_display_merge)
   add_test(NAME test_display_intent COMMAND test_display_intent)
+  add_test(NAME test_remote_dispatch COMMAND test_remote_dispatch)
   add_test(NAME test_display_page_math COMMAND test_display_page_math)
   add_test(NAME test_edid_math COMMAND test_edid_math)
   add_test(NAME test_monitor_info_math COMMAND test_monitor_info_math)

@@ -127,9 +127,11 @@
 // 3.25.2 发行资产补 paired 裸 EXE（hibernate-ctl-paired.exe）：内置自动升级通道改由远控构建
 //        承接，paired 版重新可升级（此前 Release 里唯一的裸 EXE 是离线构建，不含升级模块）。
 //        发布流水线改为构建后立刻校验 tag 与版本号，避免「忘了改本文件却打了 tag」跑到打包才失败。
+// 3.26.0 paired 远控恢复音量族三条（volume_set 之外补 volume_step / volume_mute），回执带结果字段。
+//        已配对设备升级后自动获得音量族三条，其余能力仍须本机单独打开。
 #pragma once
 
-#define HIBERNATE_CTL_VERSION "3.25.2"
+#define HIBERNATE_CTL_VERSION "3.26.0"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define HIBERNATE_CTL_NAME "dormouse"

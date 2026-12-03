@@ -1,0 +1,126 @@
+// 远控命令解析与回执分发（纯逻辑，不 include <windows.h>，可独立链接回归）。
+//
+// 为什么单独成头：命令文本 → 结构化动作 → 回执状态这条链路上，错误在离屏截图和
+// 无硬件机器上根本看不出来（音量越界被当成成功、未知命令回执成 succeeded），只能靠
+// 断言兜住。执行侧（volume:: / display:: 等）依赖 windows，全部留在 cloud_link.cpp。
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+#include "nlohmann/json.hpp"
+
+namespace gui::remote {
+
+using Json = nlohmann::json;
+
+enum class Action { VolumeSet, VolumeStep, VolumeMute, Unknown };
+
+struct Parsed {
+  bool ok = false;          // 负载合法、可执行
+  Action action = Action::Unknown;
+  int level = 0;            // volume_set
+  int delta = 0;            // volume_step
+  bool mute_set = false;    // volume_mute 带 mute 字段
+  bool mute = false;        // volume_mute 的目标状态
+  std::string error;        // 非法时的简短原因（进回执结果）
+};
+
+// 解析一条已拉取的命令。纯函数：只校验形状与取值，不碰系统。
+inline Parsed parse(const Json& command) {
+  Parsed out;
+  if (!command.is_object() || !command.contains("command") || !command.contains("payload")) {
+    out.error = "malformed";
+    return out;
+  }
+  const auto& name = command.at("command");
+  const auto& payload = command.at("payload");
+  if (!name.is_string() || !payload.is_object()) {
+    out.error = "malformed";
+    return out;
+  }
+  const std::string cmd = name.get<std::string>();
+  if (cmd == "volume_set") {
+    if (payload.size() != 1 || !payload.contains("level")) { out.error = "payload"; return out; }
+    const auto& level = payload.at("level");
+    if (!level.is_number_integer() || level < 0 || level > 100) { out.error = "level"; return out; }
+    out.ok = true; out.action = Action::VolumeSet; out.level = level.get<int>();
+  } else if (cmd == "volume_step") {
+    if (payload.size() != 1 || !payload.contains("delta")) { out.error = "payload"; return out; }
+    const auto& delta = payload.at("delta");
+    if (!delta.is_number_integer() || delta < -100 || delta > 100) { out.error = "delta"; return out; }
+    out.ok = true; out.action = Action::VolumeStep; out.delta = delta.get<int>();
+  } else if (cmd == "volume_mute") {
+    if (payload.size() > 1 || (!payload.contains("mute") && payload.size() != 0)) { out.error = "payload"; return out; }
+    out.ok = true; out.action = Action::VolumeMute;
+    if (payload.contains("mute")) {
+      const auto& mute = payload.at("mute");
+      if (!mute.is_boolean()) { out.ok = false; out.error = "mute"; return out; }
+      out.mute_set = true; out.mute = mute.get<bool>();
+    }
+  } else {
+    out.error = "unknown_command";
+  }
+  return out;
+}
+
+// 执行结果 → 回执状态。倒计时已开始 / 已受理都算 succeeded；找不到资源算 failed；
+// 超时算 expired；进程中断后只补 unknown。
+enum class Exec { Ok, Failed };
+inline const char* receipt_status(Exec exec, bool expired) {
+  if (expired) return "expired";
+  return exec == Exec::Ok ? "succeeded" : "failed";
+}
+
+// 回执结果（小对象，进 ack_command_v2 的 p_result 与 list_commands_v2 历史）。
+// 失败时带简短原因，成功时带执行回读（如新音量、显示器列表），未知时空。
+inline Json result_payload(Exec exec, const std::string& detail = {}) {
+  Json r = Json::object();
+  if (exec == Exec::Failed) r["reason"] = detail.empty() ? "failed" : detail;
+  return r;
+}
+
+// 通用交付状态机：先落盘 unknown，再执行，再落盘终态。进程中断后同一命令只补回执。
+//   session   会话（含 receipts），就地更新
+//   save      持久化整个 session，失败返回 false（调用方报「回执写入失败」）
+//   exec      执行动作，返回 true=成功 false=失败；expired 判定由调用方在 exec 前算好
+inline bool process_delivery(Json& session, const Json& command, const std::string& id,
+                              int64_t expires, const std::function<int64_t()>& now,
+                              const std::function<bool(const Json&)>& save,
+                              const std::function<bool(const Parsed&)>& exec) {
+  if (!command.is_object()) return false;
+  auto next = session;
+  auto& receipts = next.at("receipts");
+  auto commit = [&]() {
+    if (!save(next)) return false;
+    session = next;
+    return true;
+  };
+  if (receipts.contains(id)) {
+    receipts[id]["sent"] = false;
+    return commit();
+  }
+  const int64_t received = now();
+  for (auto it = receipts.begin(); it != receipts.end();) {
+    if (it.value().at("sent") == true && it.value().at("expires") <= received) it = receipts.erase(it);
+    else ++it;
+  }
+  if (receipts.size() >= 4096) return false;
+  auto& receipt = receipts[id];
+  receipt = {{"status", "failed"}, {"sent", false}, {"expires", expires}};
+  if (expires <= received) { receipt["status"] = "expired"; return commit(); }
+  const Parsed parsed = parse(command);
+  if (!parsed.ok) { receipt["status"] = "failed"; receipt["result"] = result_payload(Exec::Failed, parsed.error); return commit(); }
+  receipt["status"] = "unknown";
+  if (!commit()) return false;
+  if (expires <= now()) receipt["status"] = "expired";
+  else {
+    const bool ok = exec(parsed);
+    receipt["status"] = receipt_status(ok ? Exec::Ok : Exec::Failed, false);
+    if (!ok) receipt["result"] = result_payload(Exec::Failed, parsed.error);
+  }
+  return commit();
+}
+
+}  // namespace gui::remote

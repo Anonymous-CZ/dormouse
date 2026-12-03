@@ -1,0 +1,149 @@
+// 单元测试：远控命令解析与回执分发（gui/remote_dispatch.h）。
+//
+// 为什么单独钉死：这条链路的错误在离屏截图和无硬件机器上根本看不出来 ——
+// 音量越界（0.5、101）被当成合法、未知命令回执成 succeeded、进程中断后重复执行，
+// 都只能靠断言兜住。这里覆盖合法负载、越界/未知命令、回执状态映射与中断补发。
+#include <cstdio>
+#include <string>
+
+#include "gui/remote_dispatch.h"
+
+namespace {
+
+int g_fail = 0;
+
+#define CHECK(cond, name)                                                     \
+  do {                                                                        \
+    if (cond) {                                                               \
+      std::printf("[PASS] %s\n", name);                                       \
+    } else {                                                                  \
+      std::printf("[FAIL] %s\n", name);                                       \
+      ++g_fail;                                                                \
+    }                                                                         \
+  } while (0)
+
+using gui::remote::Action;
+using gui::remote::Exec;
+using gui::remote::Json;
+using gui::remote::Parsed;
+using gui::remote::parse;
+using gui::remote::process_delivery;
+using gui::remote::receipt_status;
+using gui::remote::result_payload;
+
+Json cmd(const char* name, const Json& payload) {
+  return Json::object({{"command", name}, {"payload", payload}});
+}
+
+void test_parse() {
+  CHECK(parse(cmd("volume_set", {{"level", 50}})).ok, "volume_set 合法");
+  CHECK(parse(cmd("volume_set", {{"level", 0}})).level == 0, "volume_set 0");
+  CHECK(parse(cmd("volume_set", {{"level", 100}})).level == 100, "volume_set 100");
+  CHECK(!parse(cmd("volume_set", {{"level", 101}})).ok, "volume_set 越界");
+  CHECK(!parse(cmd("volume_set", {{"level", -1}})).ok, "volume_set 负数");
+  CHECK(!parse(cmd("volume_set", {{"level", 0.5}})).ok, "volume_set 小数");
+  CHECK(!parse(cmd("volume_set", {{"level", 10}, {"extra", 1}})).ok, "volume_set 多余字段");
+  CHECK(!parse(cmd("volume_set", {{"level", "10"}})).ok, "volume_set 字符串");
+  CHECK(!parse(cmd("volume_set", {})).ok, "volume_set 缺字段");
+
+  CHECK(parse(cmd("volume_step", {{"delta", 5}})).ok, "volume_step 合法");
+  CHECK(parse(cmd("volume_step", {{"delta", -100}})).delta == -100, "volume_step -100");
+  CHECK(parse(cmd("volume_step", {{"delta", 100}})).delta == 100, "volume_step 100");
+  CHECK(!parse(cmd("volume_step", {{"delta", 101}})).ok, "volume_step 越界");
+  CHECK(!parse(cmd("volume_step", {{"delta", 0.5}})).ok, "volume_step 小数");
+  CHECK(!parse(cmd("volume_step", {})).ok, "volume_step 缺 delta");
+
+  CHECK(parse(cmd("volume_mute", Json::object())).ok, "volume_mute 空对象切换");
+  CHECK(parse(cmd("volume_mute", Json::object())).action == Action::VolumeMute, "volume_mute 动作");
+  CHECK(parse(cmd("volume_mute", {{"mute", true}})).mute_set, "volume_mute 带 mute");
+  CHECK(parse(cmd("volume_mute", {{"mute", true}})).mute, "volume_mute true");
+  CHECK(!parse(cmd("volume_mute", {{"mute", "true"}})).ok, "volume_mute 非布尔");
+  CHECK(!parse(cmd("volume_mute", {{"mute", true}, {"x", 1}})).ok, "volume_mute 多余字段");
+
+  CHECK(!parse(cmd("shutdown", {})).ok, "shutdown 永不恢复");
+  CHECK(!parse(cmd("monitor_off", {})).ok, "本期未放行的命令");
+  CHECK(!parse(Json::object({{"payload", {}}})).ok, "缺 command");
+  CHECK(!parse(Json::object({{"command", "volume_set"}})).ok, "缺 payload");
+}
+
+void test_receipt_status() {
+  CHECK(std::string(receipt_status(Exec::Ok, false)) == "succeeded", "成功");
+  CHECK(std::string(receipt_status(Exec::Failed, false)) == "failed", "失败");
+  CHECK(std::string(receipt_status(Exec::Ok, true)) == "expired", "超时优先");
+  CHECK(std::string(receipt_status(Exec::Failed, true)) == "expired", "超时优先（失败）");
+}
+
+void test_result_payload() {
+  CHECK(result_payload(Exec::Ok).empty(), "成功无结果");
+  CHECK(result_payload(Exec::Failed, "no_device").at("reason") == "no_device", "失败带原因");
+  CHECK(result_payload(Exec::Failed).at("reason") == "failed", "失败默认原因");
+}
+
+// 中断补发：同一 command_id 第二次进来只标 sent=false，不重复执行。
+void test_redelivery() {
+  Json session = Json::object({{"receipts", Json::object()}});
+  int execs = 0;
+  const auto save = [](const Json&) { return true; };
+  const auto now = [] { return 1000; };
+  const auto exec = [&](const Parsed&) { ++execs; return true; };
+  const Json command = cmd("volume_set", {{"level", 30}});
+  CHECK(process_delivery(session, command, "c1", 2000, now, save, exec), "首次交付");
+  CHECK(execs == 1, "首次执行一次");
+  CHECK(session.at("receipts").at("c1").at("status") == "succeeded", "首次回执 succeeded");
+  CHECK(process_delivery(session, command, "c1", 2000, now, save, exec), "重复交付");
+  CHECK(execs == 1, "重复交付不重复执行");
+  CHECK(session.at("receipts").at("c1").at("sent") == false, "重复交付标 sent=false");
+}
+
+// 超时命令：先落盘 expired，不执行。
+void test_expired() {
+  Json session = Json::object({{"receipts", Json::object()}});
+  int execs = 0;
+  const auto save = [](const Json&) { return true; };
+  const auto now = [] { return 5000; };
+  const auto exec = [&](const Parsed&) { ++execs; return true; };
+  CHECK(process_delivery(session, cmd("volume_set", {{"level", 30}}), "c2", 4000, now, save, exec), "超时交付");
+  CHECK(execs == 0, "超时不执行");
+  CHECK(session.at("receipts").at("c2").at("status") == "expired", "超时回执 expired");
+}
+
+// 非法负载：回执 failed + 原因，不执行。
+void test_invalid() {
+  Json session = Json::object({{"receipts", Json::object()}});
+  int execs = 0;
+  const auto save = [](const Json&) { return true; };
+  const auto now = [] { return 1000; };
+  const auto exec = [&](const Parsed&) { ++execs; return true; };
+  CHECK(process_delivery(session, cmd("volume_set", {{"level", 200}}), "c3", 2000, now, save, exec), "越界交付");
+  CHECK(execs == 0, "越界不执行");
+  CHECK(session.at("receipts").at("c3").at("status") == "failed", "越界回执 failed");
+  CHECK(session.at("receipts").at("c3").at("result").at("reason") == "level", "越界带原因");
+}
+
+// 执行失败：回执 failed。
+void test_exec_failed() {
+  Json session = Json::object({{"receipts", Json::object()}});
+  const auto save = [](const Json&) { return true; };
+  const auto now = [] { return 1000; };
+  const auto exec = [](const Parsed&) { return false; };
+  CHECK(process_delivery(session, cmd("volume_mute", {{"mute", true}}), "c4", 2000, now, save, exec), "静音交付");
+  CHECK(session.at("receipts").at("c4").at("status") == "failed", "执行失败回执 failed");
+}
+
+}  // namespace
+
+int main() {
+  test_parse();
+  test_receipt_status();
+  test_result_payload();
+  test_redelivery();
+  test_expired();
+  test_invalid();
+  test_exec_failed();
+  if (g_fail != 0) {
+    std::printf("%d 项失败\n", g_fail);
+    return 1;
+  }
+  std::printf("全部通过\n");
+  return 0;
+}

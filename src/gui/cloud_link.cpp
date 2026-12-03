@@ -12,6 +12,7 @@
 
 #include "config_store.h"
 #include "device_auth.h"
+#include "gui/remote_dispatch.h"
 #include "gui/runtime.h"
 #include "http_client.h"
 #include "version.h"
@@ -28,6 +29,19 @@ uint64_t generation = 0;
 bool initialized = false;
 
 std::wstring state_path() { return config_store::data_file_path(L"dormouse-remote-v2.dpapi"); }
+
+// 本机已授权的命令（设置页按组开关）。顺序与数据库 check_caps 的固定顺序一致，
+// 避免每次轮询都把能力重写一遍并取消在途命令。
+const char* const kVolumeCaps[] = {"volume_set", "volume_step", "volume_mute"};
+
+// 读取会话里的授权列表；旧会话（3.25，只有 volume_set）升级后只保留音量族三条，
+// 显示、电源、软件、性能、输入锁都必须在设置页单独打开。
+Json caps_of(const Json& value) {
+  if (value.is_object() && value.contains("caps") && value.at("caps").is_array()) {
+    return value.at("caps");
+  }
+  return Json::array({kVolumeCaps[0], kVolumeCaps[1], kVolumeCaps[2]});
+}
 
 struct ProtectedBlob {
   DATA_BLOB blob{};
@@ -66,8 +80,9 @@ void initialize_locked() {
       !value.contains("id") || !value["id"].is_string() ||
       !value.contains("token") || !value["token"].is_string() ||
       !value.contains("receipts") || !value["receipts"].is_object()) return;
+  if (!value.contains("caps")) value["caps"] = caps_of(value);  // 升级后首次保存写回凭据
   session = std::move(value);
-  status = "已配对 · 仅允许绝对音量";
+  status = "已配对 · 允许远程音量";
   device_auth::set_cloud_state(device_auth::CloudState::Claimed);
 }
 
@@ -175,6 +190,7 @@ void cycle() {
   }
   Json reply;
   if (!pairing.empty()) {
+    // 配对只声明音量族；其余能力由设置页单独打开后随下一次轮询上报。
     Json claim = {{"p_pairing_token", pairing}, {"p_capabilities", Json::array({"volume_set"})}};
     bool ok = http_client::device_rpc("claim_pairing_v2", claim, reply);
     std::lock_guard<std::mutex> lock(state_mutex);
@@ -186,7 +202,8 @@ void cycle() {
       return;
     }
     Json next = {{"endpoint", HIBERNATE_CTL_SUPABASE_URL}, {"id", reply["device_id"]},
-                 {"token", reply["device_token"]}, {"receipts", Json::object()}};
+                 {"token", reply["device_token"]}, {"receipts", Json::object()},
+                 {"caps", Json::array({"volume_set"})}};
     if (!save(next)) { set_status("无法保存配对凭据，远程已关闭"); return; }
     session = std::move(next);
     device_auth::set_cloud_state(device_auth::CloudState::Claimed);
@@ -197,9 +214,13 @@ void cycle() {
     auto request = auth;
     request["p_command_id"] = ack_id;
     request["p_status"] = ack_status;
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (session.is_object() && session.contains("receipts") &&
+        session.at("receipts").contains(ack_id) && session.at("receipts").at(ack_id).contains("result")) {
+      request["p_result"] = session.at("receipts").at(ack_id).at("result");
+    }
     bool confirmed = http_client::device_rpc("ack_command_v2", request, reply) &&
                      http_client::confirms_receipt(reply, ack_id);
-    std::lock_guard<std::mutex> lock(state_mutex);
     if (!current(epoch)) return;
     auto next = session;
     auto& receipt = next["receipts"][ack_id];
@@ -211,15 +232,27 @@ void cycle() {
     }
     if (save(next)) session = std::move(next);
   }
-  auth["p_capabilities"] = Json::array({"volume_set"});
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    auth["p_capabilities"] = caps_of(session);
+  }
   if (!http_client::device_rpc("poll_command_v2", auth, reply) || !reply.is_object()) return;
   std::lock_guard<std::mutex> lock(state_mutex);
   if (!current(epoch)) return;
   const std::string id = reply.value("command_id", "");
   if (id.empty() || id.size() > 128 || !reply.contains("expires_at")) return;
   const int64_t expires = expiry_ms(reply["expires_at"]);
-  if (!http_client::process_volume_delivery(session, reply, id, expires, now_ms, save,
-                                            volume::set_master_volume)) {
+  // 音量族执行：绝对设置 / 步进 / 静音。执行放在轮询线程（音量不碰 UI，调用快）。
+  const auto exec = [](const remote::Parsed& p) -> bool {
+    switch (p.action) {
+      case remote::Action::VolumeSet: return volume::set_master_volume(p.level);
+      case remote::Action::VolumeStep: return volume::step_master_volume(p.delta);
+      case remote::Action::VolumeMute:
+        return p.mute_set ? volume::set_master_mute(p.mute) : volume::toggle_master_mute();
+      default: return false;
+    }
+  };
+  if (!remote::process_delivery(session, reply, id, expires, now_ms, save, exec)) {
     set_status("回执写入失败，请检查本机存储");
   }
 }
@@ -237,7 +270,7 @@ void pair_from_clipboard(HWND owner) {
     MessageBoxW(owner, L"请先复制网页生成的一次性配对码。", L"Dormouse 配对", MB_OK);
     return;
   }
-  if (MessageBoxW(owner, L"允许生成此配对码的账号远程设置本机主音量吗？可随时在本机关闭。",
+  if (MessageBoxW(owner, L"允许生成此配对码的账号远程设置本机主音量（含步进与静音）吗？可随时在本机关闭。",
                   L"配对并允许音量控制", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return;
   std::lock_guard<std::mutex> lock(state_mutex);
   initialize_locked();
