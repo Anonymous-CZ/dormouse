@@ -15,15 +15,20 @@ namespace gui::remote {
 
 using Json = nlohmann::json;
 
-enum class Action { VolumeSet, VolumeStep, VolumeMute, Unknown };
+enum class Action {
+  VolumeSet, VolumeStep, VolumeMute,
+  MonitorOff, MonitorOn, SetBrightness, GetBrightness, DiagnosePower,
+  Unknown,
+};
 
 struct Parsed {
   bool ok = false;          // 负载合法、可执行
   Action action = Action::Unknown;
-  int level = 0;            // volume_set
+  int level = 0;            // volume_set / set_brightness
   int delta = 0;            // volume_step
   bool mute_set = false;    // volume_mute 带 mute 字段
   bool mute = false;        // volume_mute 的目标状态
+  int monitor_index = -1;   // set_brightness 的 monitorIndex（缺省 -1 = 全部屏）
   std::string error;        // 非法时的简短原因（进回执结果）
 };
 
@@ -59,6 +64,29 @@ inline Parsed parse(const Json& command) {
       if (!mute.is_boolean()) { out.ok = false; out.error = "mute"; return out; }
       out.mute_set = true; out.mute = mute.get<bool>();
     }
+  } else if (cmd == "monitor_off" || cmd == "monitor_on" || cmd == "get_brightness" ||
+             cmd == "diagnose_power") {
+    if (payload.size() != 0) { out.error = "payload"; return out; }
+    out.ok = true;
+    out.action = cmd == "monitor_off" ? Action::MonitorOff
+               : cmd == "monitor_on" ? Action::MonitorOn
+               : cmd == "get_brightness" ? Action::GetBrightness
+               : Action::DiagnosePower;
+  } else if (cmd == "set_brightness") {
+    // 只允许 level 与 monitorIndex 两个键，其余一律拒绝（空对象命令不允许额外字段）。
+    if (!payload.contains("level")) { out.error = "payload"; return out; }
+    for (auto it = payload.begin(); it != payload.end(); ++it) {
+      const std::string key = it.key();
+      if (key != "level" && key != "monitorIndex") { out.error = "payload"; return out; }
+    }
+    const auto& level = payload.at("level");
+    if (!level.is_number_integer() || level < 0 || level > 100) { out.error = "level"; return out; }
+    if (payload.contains("monitorIndex")) {
+      const auto& index = payload.at("monitorIndex");
+      if (!index.is_number_integer() || index < -1 || index > 31) { out.error = "monitorIndex"; return out; }
+      out.monitor_index = index.get<int>();
+    }
+    out.ok = true; out.action = Action::SetBrightness; out.level = level.get<int>();
   } else {
     out.error = "unknown_command";
   }
@@ -84,11 +112,12 @@ inline Json result_payload(Exec exec, const std::string& detail = {}) {
 // 通用交付状态机：先落盘 unknown，再执行，再落盘终态。进程中断后同一命令只补回执。
 //   session   会话（含 receipts），就地更新
 //   save      持久化整个 session，失败返回 false（调用方报「回执写入失败」）
-//   exec      执行动作，返回 true=成功 false=失败；expired 判定由调用方在 exec 前算好
+//   exec      执行动作，返回 true=成功 false=失败；成功时把回读内容写进 result
+//            （如显示器列表、诊断数据；不需要回读就留空）。expired 判定由调用方在 exec 前算好
 inline bool process_delivery(Json& session, const Json& command, const std::string& id,
                               int64_t expires, const std::function<int64_t()>& now,
                               const std::function<bool(const Json&)>& save,
-                              const std::function<bool(const Parsed&)>& exec) {
+                              const std::function<bool(const Parsed&, Json&)>& exec) {
   if (!command.is_object()) return false;
   auto next = session;
   auto& receipts = next.at("receipts");
@@ -116,9 +145,14 @@ inline bool process_delivery(Json& session, const Json& command, const std::stri
   if (!commit()) return false;
   if (expires <= now()) receipt["status"] = "expired";
   else {
-    const bool ok = exec(parsed);
+    Json exec_result;
+    const bool ok = exec(parsed, exec_result);
     receipt["status"] = receipt_status(ok ? Exec::Ok : Exec::Failed, false);
-    if (!ok) receipt["result"] = result_payload(Exec::Failed, parsed.error);
+    if (ok) {
+      if (!exec_result.empty()) receipt["result"] = std::move(exec_result);
+    } else {
+      receipt["result"] = result_payload(Exec::Failed, parsed.error);
+    }
   }
   return commit();
 }

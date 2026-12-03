@@ -131,9 +131,11 @@
 //        dormouse-paired.exe，配置目录 %APPDATA%\dormouse，首次启动自动迁移旧目录）。
 //        paired 远控恢复音量族三条（volume_set 之外补 volume_step / volume_mute），回执带结果字段。
 //        已配对设备升级后自动获得音量族三条，其余能力仍须本机单独打开。
+// 3.27.0 远控恢复显示族五条（monitor_off / monitor_on / set_brightness / get_brightness /
+//        diagnose_power），设置页新增「远程能力」分组开关（危险组默认关闭、开启前确认）。
 #pragma once
 
-#define DORMOUSE_VERSION "3.26.0"
+#define DORMOUSE_VERSION "3.27.0"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

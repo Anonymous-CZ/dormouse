@@ -12,6 +12,8 @@
 
 #include "config_store.h"
 #include "device_auth.h"
+#include "display.h"
+#include "gui/display_host.h"
 #include "gui/remote_dispatch.h"
 #include "gui/runtime.h"
 #include "http_client.h"
@@ -242,14 +244,54 @@ void cycle() {
   const std::string id = reply.value("command_id", "");
   if (id.empty() || id.size() > 128 || !reply.contains("expires_at")) return;
   const int64_t expires = expiry_ms(reply["expires_at"]);
-  // 音量族执行：绝对设置 / 步进 / 静音。执行放在轮询线程（音量不碰 UI，调用快）。
-  const auto exec = [](const remote::Parsed& p) -> bool {
+  // 音量族在轮询线程同步执行（调用快，不碰 UI）；显示族入队 display_host 工作线程
+  // （DDC/CI 单屏可阻塞数百毫秒），轮询线程有界等结果 —— 慢调用不占轮询线程，
+  // 但回执仍需同步落盘。
+  // 显示族：入队 display_host 工作线程（DDC/CI 单屏可阻塞数百毫秒），轮询线程有界
+  // 等结果 —— 慢调用不占轮询线程，但回执仍需同步落盘。
+  const auto wait_display = [](Json& out) -> bool {
+    const int64_t deadline = now_ms() + 8000;
+    while (now_ms() < deadline) {
+      display_host::Snapshot snap;
+      if (!display_host::take(snap)) { Sleep(50); continue; }
+      if (snap.ok) {
+        if (snap.has_monitors) out["monitors"] = display::monitors_to_json(snap.monitors);
+        if (snap.has_diagnose) {
+          out["idle_ms"] = snap.idle_ms;
+          out["requests"] = snap.diagnose_requests;
+        }
+      } else {
+        out["reason"] = snap.error.empty() ? "failed" : snap.error;
+      }
+      return snap.ok;
+    }
+    out["reason"] = "display_timeout";
+    return false;
+  };
+  const auto exec = [&](const remote::Parsed& p, Json& out) -> bool {
     switch (p.action) {
       case remote::Action::VolumeSet: return volume::set_master_volume(p.level);
       case remote::Action::VolumeStep: return volume::step_master_volume(p.delta);
       case remote::Action::VolumeMute:
         return p.mute_set ? volume::set_master_mute(p.mute) : volume::toggle_master_mute();
-      default: return false;
+      case remote::Action::MonitorOff:
+        display_host::request_apply(display_host::ReqKind::MonitorOff, 0);
+        return wait_display(out);
+      case remote::Action::MonitorOn:
+        display_host::request_apply(display_host::ReqKind::MonitorOn, 0);
+        return wait_display(out);
+      case remote::Action::SetBrightness:
+        display_host::request_apply(display_host::ReqKind::SetBrightness, p.level, p.monitor_index);
+        return wait_display(out);
+      case remote::Action::GetBrightness:
+        display_host::request_refresh();
+        return wait_display(out);
+      case remote::Action::DiagnosePower:
+        display_host::request_apply(display_host::ReqKind::Diagnose, 0);
+        return wait_display(out);
+      default:
+        out["reason"] = "unknown_command";
+        return false;
     }
   };
   if (!remote::process_delivery(session, reply, id, expires, now_ms, save, exec)) {
@@ -257,6 +299,71 @@ void cycle() {
   }
 }
 }  // namespace
+
+// 全量能力顺序（与数据库 check_caps 的 allowed 顺序一致；追加迁移往这里补）。
+const char* const kAllCaps[] = {
+    "volume_set", "volume_step", "volume_mute",
+    "monitor_off", "monitor_on", "set_brightness", "get_brightness", "diagnose_power",
+    "hibernate", "sleep", "wake", "schedule_create", "schedule_cancel", "status_refresh",
+    "set_wake_keep_awake",
+    "program_start", "program_stop", "program_schedule_upsert", "program_schedule_delete",
+    "program_config_upsert", "program_config_delete",
+    "set_thermal_guard", "kill_process", "set_input_lock",
+};
+
+// 能力组 → 命令列表（设置页按组开关）。
+const char* const kGroupCommands[static_cast<size_t>(CapGroup::Count)][8] = {
+    {"monitor_off", "monitor_on", "set_brightness", "get_brightness", "diagnose_power", nullptr},
+    {"hibernate", "sleep", "wake", "schedule_create", "schedule_cancel", "status_refresh",
+     "set_wake_keep_awake", nullptr},
+    {"program_start", "program_stop", "program_schedule_upsert", "program_schedule_delete",
+     "program_config_upsert", "program_config_delete", nullptr},
+    {"set_thermal_guard", "kill_process", nullptr},
+    {"set_input_lock", nullptr},
+};
+
+// 按固定顺序重建能力数组（增删后调用），保证与数据库顺序一致 —— PostgreSQL 数组
+// 比较认顺序，顺序漂移会让每次轮询都重写能力并取消在途命令。
+Json canonical_caps(const Json& caps) {
+  Json out = Json::array();
+  for (const char* name : kAllCaps) {
+    if (std::find(caps.begin(), caps.end(), name) != caps.end()) out.push_back(name);
+  }
+  return out;
+}
+
+bool capability_group_enabled(CapGroup group) {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  initialize_locked();
+  if (session.is_null()) return false;
+  const Json caps = caps_of(session);
+  for (int i = 0; kGroupCommands[static_cast<size_t>(group)][i] != nullptr; ++i) {
+    if (std::find(caps.begin(), caps.end(), kGroupCommands[static_cast<size_t>(group)][i]) !=
+        caps.end()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void set_capability_group(CapGroup group, bool enabled) {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  initialize_locked();
+  if (session.is_null()) return;
+  Json caps = caps_of(session);
+  for (int i = 0; kGroupCommands[static_cast<size_t>(group)][i] != nullptr; ++i) {
+    const std::string cmd = kGroupCommands[static_cast<size_t>(group)][i];
+    const auto it = std::find(caps.begin(), caps.end(), cmd);
+    if (enabled && it == caps.end()) caps.push_back(cmd);
+    if (!enabled && it != caps.end()) caps.erase(it);
+  }
+  session["caps"] = canonical_caps(caps);
+  if (!save(session)) {
+    set_status("授权保存失败，请检查本机存储");
+    return;
+  }
+  set_status(enabled ? "远程能力已更新，下次轮询生效" : "远程能力已收窄，未授权命令将不再下发");
+}
 
 std::string status_text() {
   std::lock_guard<std::mutex> lock(state_mutex);

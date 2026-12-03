@@ -13,4 +13,8 @@ void disable() {}
 std::string status_text() { return "离线模式 · 当前构建未启用远控"; }
 void cloud_worker(UiState&) {}
 
+// 能力组开关：离线构建没有远控，恒未授权、开关 no-op。
+bool capability_group_enabled(CapGroup) { return false; }
+void set_capability_group(CapGroup, bool) {}
+
 }  // namespace gui::cloud_link

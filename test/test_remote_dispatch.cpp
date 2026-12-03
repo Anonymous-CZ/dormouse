@@ -61,7 +61,23 @@ void test_parse() {
   CHECK(!parse(cmd("volume_mute", {{"mute", true}, {"x", 1}})).ok, "volume_mute 多余字段");
 
   CHECK(!parse(cmd("shutdown", {})).ok, "shutdown 永不恢复");
-  CHECK(!parse(cmd("monitor_off", {})).ok, "本期未放行的命令");
+  CHECK(!parse(cmd("hibernate", {})).ok, "3.27 未放行的电源命令");
+
+  CHECK(parse(cmd("monitor_off", Json::object())).action == Action::MonitorOff, "monitor_off 动作");
+  CHECK(parse(cmd("monitor_on", Json::object())).action == Action::MonitorOn, "monitor_on 动作");
+  CHECK(parse(cmd("get_brightness", Json::object())).action == Action::GetBrightness, "get_brightness 动作");
+  CHECK(parse(cmd("diagnose_power", Json::object())).action == Action::DiagnosePower, "diagnose_power 动作");
+  CHECK(!parse(cmd("monitor_off", {{"x", 1}})).ok, "monitor_off 拒绝多余字段");
+  CHECK(!parse(cmd("get_brightness", {{"level", 10}})).ok, "get_brightness 拒绝多余字段");
+
+  CHECK(parse(cmd("set_brightness", {{"level", 40}})).ok, "set_brightness 合法");
+  CHECK(parse(cmd("set_brightness", {{"level", 40}})).level == 40, "set_brightness level");
+  CHECK(parse(cmd("set_brightness", {{"level", 40}})).monitor_index == -1, "set_brightness 缺省全部屏");
+  CHECK(parse(cmd("set_brightness", {{"level", 40}, {"monitorIndex", 2}})).monitor_index == 2, "set_brightness 指定屏");
+  CHECK(!parse(cmd("set_brightness", {{"level", 101}})).ok, "set_brightness 越界");
+  CHECK(!parse(cmd("set_brightness", {{"level", 40}, {"monitorIndex", 32}})).ok, "set_brightness monitorIndex 越界");
+  CHECK(!parse(cmd("set_brightness", {{"level", 40}, {"x", 1}})).ok, "set_brightness 多余字段");
+
   CHECK(!parse(Json::object({{"payload", {}}})).ok, "缺 command");
   CHECK(!parse(Json::object({{"command", "volume_set"}})).ok, "缺 payload");
 }
@@ -85,7 +101,7 @@ void test_redelivery() {
   int execs = 0;
   const auto save = [](const Json&) { return true; };
   const auto now = [] { return 1000; };
-  const auto exec = [&](const Parsed&) { ++execs; return true; };
+  const auto exec = [&](const Parsed&, Json&) { ++execs; return true; };
   const Json command = cmd("volume_set", {{"level", 30}});
   CHECK(process_delivery(session, command, "c1", 2000, now, save, exec), "首次交付");
   CHECK(execs == 1, "首次执行一次");
@@ -101,7 +117,7 @@ void test_expired() {
   int execs = 0;
   const auto save = [](const Json&) { return true; };
   const auto now = [] { return 5000; };
-  const auto exec = [&](const Parsed&) { ++execs; return true; };
+  const auto exec = [&](const Parsed&, Json&) { ++execs; return true; };
   CHECK(process_delivery(session, cmd("volume_set", {{"level", 30}}), "c2", 4000, now, save, exec), "超时交付");
   CHECK(execs == 0, "超时不执行");
   CHECK(session.at("receipts").at("c2").at("status") == "expired", "超时回执 expired");
@@ -113,7 +129,7 @@ void test_invalid() {
   int execs = 0;
   const auto save = [](const Json&) { return true; };
   const auto now = [] { return 1000; };
-  const auto exec = [&](const Parsed&) { ++execs; return true; };
+  const auto exec = [&](const Parsed&, Json&) { ++execs; return true; };
   CHECK(process_delivery(session, cmd("volume_set", {{"level", 200}}), "c3", 2000, now, save, exec), "越界交付");
   CHECK(execs == 0, "越界不执行");
   CHECK(session.at("receipts").at("c3").at("status") == "failed", "越界回执 failed");
@@ -125,7 +141,7 @@ void test_exec_failed() {
   Json session = Json::object({{"receipts", Json::object()}});
   const auto save = [](const Json&) { return true; };
   const auto now = [] { return 1000; };
-  const auto exec = [](const Parsed&) { return false; };
+  const auto exec = [](const Parsed&, Json&) { return false; };
   CHECK(process_delivery(session, cmd("volume_mute", {{"mute", true}}), "c4", 2000, now, save, exec), "静音交付");
   CHECK(session.at("receipts").at("c4").at("status") == "failed", "执行失败回执 failed");
 }

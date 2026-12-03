@@ -524,6 +524,39 @@ void on_settings_command(Cmd id, UiState& st, HWND hwnd) {
     case CMD_SET_DISABLE_REMOTE:
       cloud_link::disable();
       break;
+    case CMD_SET_REMOTE_CAP_0:
+      cloud_link::set_capability_group(cloud_link::CapGroup::Display,
+          !cloud_link::capability_group_enabled(cloud_link::CapGroup::Display));
+      break;
+    case CMD_SET_REMOTE_CAP_1:
+      cloud_link::set_capability_group(cloud_link::CapGroup::Power,
+          !cloud_link::capability_group_enabled(cloud_link::CapGroup::Power));
+      break;
+    case CMD_SET_REMOTE_CAP_2:
+      cloud_link::set_capability_group(cloud_link::CapGroup::Programs,
+          !cloud_link::capability_group_enabled(cloud_link::CapGroup::Programs));
+      break;
+    case CMD_SET_REMOTE_CAP_3:
+    case CMD_SET_REMOTE_CAP_4: {
+      // 危险组：收窄随时可做；开启必须先确认（远程可结束进程 / 锁定键鼠）。
+      const auto group = id == CMD_SET_REMOTE_CAP_3 ? cloud_link::CapGroup::Performance
+                                                    : cloud_link::CapGroup::InputLock;
+      if (cloud_link::capability_group_enabled(group)) {
+        cloud_link::set_capability_group(group, false);
+        break;
+      }
+      const bool kill = group == cloud_link::CapGroup::Performance;
+      if (MessageBoxW(hwnd,
+              kill ? L"允许网页远程结束本机进程与调整高温守卫吗？\n"
+                     L"属主可在网页随时入队 kill_process；确认后才生效。"
+                   : L"允许网页远程临时锁定本机鼠标或键盘吗？\n"
+                     L"锁定期间本机键鼠被挡（紧急组合 Ctrl+Alt+Shift+U 仍可解锁）；确认后才生效。",
+              L"开启危险远程能力", MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES) {
+        break;
+      }
+      cloud_link::set_capability_group(group, true);
+      break;
+    }
     case CMD_SET_OPEN_PROGRAM_CONFIG: {
       // 配置文件可能还不存在（用户没改过任何设置）：先落盘再交给编辑器。
       const std::wstring path = config_store::ensure_config_file();

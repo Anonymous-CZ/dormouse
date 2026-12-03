@@ -52,6 +52,31 @@ export function sendVolumeMute(id: string, requestId: string, mute?: boolean) {
     p_device_id: id, p_request_id: requestId, p_command: 'volume_mute', p_payload: mute === undefined ? {} : { mute },
   })
 }
+export function sendMonitor(id: string, requestId: string, command: 'monitor_off' | 'monitor_on') {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: command, p_payload: {},
+  })
+}
+export function sendBrightness(id: string, requestId: string, level: number, monitorIndex?: number) {
+  if (!Number.isInteger(level) || level < 0 || level > 100) throw new Error('亮度必须为 0–100 的整数')
+  if (monitorIndex !== undefined && (!Number.isInteger(monitorIndex) || monitorIndex < -1 || monitorIndex > 31)) {
+    throw new Error('monitorIndex 必须为 -1–31 的整数')
+  }
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'set_brightness',
+    p_payload: monitorIndex === undefined ? { level } : { level, monitorIndex },
+  })
+}
+export function getBrightness(id: string, requestId: string) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'get_brightness', p_payload: {},
+  })
+}
+export function diagnosePower(id: string, requestId: string) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'diagnose_power', p_payload: {},
+  })
+}
 
 export function intentKey(user: string, device: string) {
   return `dormouse:${url}:${user}:${device}:volume_set`

@@ -11,12 +11,14 @@
 #include <string>
 #include <vector>
 
+#include "gui/cloud_link.h"
 #include "gui/edit_fields.h"
 #include "gui/hotkey_host.h"
 #include "gui/input_lock.h"
 #include "gui/input_lock_math.h"
 #include "gui/program_host.h"
 #include "updater.h"
+#include "version.h"
 #include "version.h"
 // 版本历史表：CMake 在配置期从 src/version.h 的注释生成（见 CMakeLists 的解析规则），
 // 单一真源仍是 version.h —— 页面里不要再手抄一份。
@@ -419,6 +421,56 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   draw_card(gfx, RectF(l_x, y, l_w, 110));
   draw_remote_controls(fc, l_x + 16, y + 12);
   y += 118;
+
+  // 远程能力组（3.27 起）：按组开关，授权变化后下一次轮询才上报服务器。
+  // 危险组（性能 / 输入锁）默认关闭，开启时 commands.cpp 弹确认。
+  struct CapRow {
+    Cmd cmd = CMD_SET_REMOTE_CAP_0;
+    const char* title = "";
+    const char* desc = "";
+    cloud_link::CapGroup group = cloud_link::CapGroup::Display;
+    bool danger = false;
+  };
+  if (DORMOUSE_SUPABASE_URL[0] && DORMOUSE_SUPABASE_KEY[0]) {
+    draw_text(gfx, "远程能力", l_x, y, 2, p.text_primary);
+    y += 28;
+    const CapRow cap_rows[] = {
+        {CMD_SET_REMOTE_CAP_0, "远程显示", "息屏 / 点亮 / 亮度读写 / 电源诊断",
+         cloud_link::CapGroup::Display, false},
+        {CMD_SET_REMOTE_CAP_1, "远程电源与计划", "休眠 / 睡眠 / 唤醒 / 计划 / 状态刷新",
+         cloud_link::CapGroup::Power, false},
+        {CMD_SET_REMOTE_CAP_2, "远程软件控制", "启动 / 停止 / 计划与配置",
+         cloud_link::CapGroup::Programs, false},
+        {CMD_SET_REMOTE_CAP_3, "远程性能操作", "高温守卫 / 按名字结束进程（危险）",
+         cloud_link::CapGroup::Performance, true},
+        {CMD_SET_REMOTE_CAP_4, "远程键鼠锁定", "临时锁定鼠标或键盘（危险，紧急组合仍可解锁）",
+         cloud_link::CapGroup::InputLock, true},
+    };
+    float card_h = 16.0f;
+    for (const CapRow& row : cap_rows) card_h += 52.0f + (row.danger ? 20.0f : 0.0f);
+    draw_card(gfx, RectF(l_x, y, l_w, card_h));
+    float ry = y + 8.0f;
+    for (const CapRow& row : cap_rows) {
+      const bool on = cloud_link::capability_group_enabled(row.group);
+      RectF hit(l_x + 8, ry, l_w - 16, 44);
+      draw_text(gfx, row.title, l_x + 24, ry + 6, 0, p.text_primary);
+      draw_text(gfx, ellipsize(row.desc, 5, l_w - 120), l_x + 24, ry + 24, 5,
+                row.danger ? (on ? p.caution : p.text_tertiary) : p.text_tertiary);
+      fc.register_hit(hit, row.cmd);
+      Switch sw;
+      sw.on = on;
+      sw.rect = RectF(l_x + l_w - 56, ry + 12, kSwitchTrackW, kSwitchTrackH);
+      draw_switch(gfx, sw, fc.hover_id() == row.cmd ? BtnState::Hover : BtnState::Normal);
+      ry += 52;
+      if (row.danger) {
+        draw_text(gfx, on ? "已开启：网页可远程结束进程 / 锁定键鼠，随时可在此关闭"
+                         : "默认关闭。开启后网页才能远程结束进程 / 锁定键鼠",
+                  l_x + 24, ry, 5, p.text_tertiary);
+        ry += 20;
+      }
+    }
+    y += card_h + 12;
+  }
 
   draw_text(gfx, "已授权软件", l_x, y, 2, p.text_primary);
   y += 28;

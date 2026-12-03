@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions, pg_catalog;
-select plan(60);
+select plan(67);
 
 -- Fixed users and transaction-local settings keep the fixture independent of existing data.
 insert into auth.users(id) values ('4a000000-0000-4000-8000-000000000001'), ('4a000000-0000-4000-8000-000000000002');
@@ -47,6 +47,16 @@ select throws_ok($$select public.send_command_v2(current_setting('test.device'):
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_step','{"delta":0.5}')$$,'22023','invalid delta','fraction delta rejected');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_mute','{"mute":"true"}')$$,'22023','invalid mute','mute must be boolean');
 select is(public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_mute','{}')->>'status','queued','mute without field enqueues');
+-- 显示族：先把能力放宽到显示五条（白名单外仍非法）。
+set local role anon;
+select is(public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),array['volume_set','volume_step','volume_mute','monitor_off','monitor_on','set_brightness','get_brightness','diagnose_power']),null::jsonb,'display family accepted by check_caps');
+reset role;
+-- 显示族：空对象命令与 set_brightness 的 level / monitorIndex 校验。
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'monitor_off','{"x":1}')$$,'22023','invalid payload','monitor_off rejects extra fields');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'set_brightness','{"level":101}')$$,'22023','invalid level','brightness out of range');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'set_brightness','{"level":40,"monitorIndex":32}')$$,'22023','invalid monitorIndex','monitorIndex out of range');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'set_brightness','{"level":"40"}')$$,'22023','invalid payload','brightness level cannot be string');
+select is(public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'set_brightness','{"level":40,"monitorIndex":-1}'->>'status','queued','brightness with monitorIndex -1 enqueues');
 do $$declare c jsonb := public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":0}'); begin
   perform set_config('test.cmd',c->>'command_id',true);
 end$$;
