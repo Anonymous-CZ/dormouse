@@ -1,0 +1,44 @@
+---
+description: 版本号与发版规则：src/version.h 单一定义源、变更条目写法、tag 与版本号一致性校验、release 流水线资产与 draft/Publish 步骤、paired 包与自动升级通道路由。
+alwaysApply: false
+---
+
+# 版本号与发版
+
+## 版本号只有一处定义
+
+`src/version.h` 的 `HIBERNATE_CTL_VERSION` 是唯一来源，三段式（当前 3.x）。程序版本、tag、资产文件名三者必须完全一致。
+
+## 什么时候改、改什么
+
+- 新增功能或行为变更 → 提升版本号，并在 `src/version.h` 头部按既有格式追加条目：`// 3.26.0 一句话功能描述`。
+- **每个版本条目 1~3 行**，只记大的版本变动与新增功能。
+- 单个缺陷的成因、踩坑、约束**不写进 version.h**，写进对应模块头文件注释（例如 `wake_repeat.h` 的重复语义、`gui/edit_fields.h` 的子控件契约）。文件头已明确说明：历史注释曾累积到上百行，反而没人读。
+- 小版本修复并入对应 `.x` 主版本条目（既有先例：`3.18.x`、`3.20.x`），**不单开条目**。
+
+## tag 规则
+
+- 格式严格为 `v<三段版本号>`（如 `v3.25.2`），与 `HIBERNATE_CTL_VERSION` 逐字符一致。
+- tag 必须指向**已经改了版本号**的那个提交。`release.yml` 第一步就校验 tag 与产物版本；不一致会直接失败。
+- 打错 tag 的修法是：改 `version.h` → 提交 → **删除该 tag 重新打**，不要在 tag 上补丁式修改。
+- 版本号与 tag 的改动要和功能改动放在同一次提交里，避免「忘改 version.h 却打了 tag」型失败。
+
+## 发布流水线产出
+
+tag 推送触发 `release.yml`：先复用 `ci.yml` 验证 Debug/Release，再打包出 4 类资产。
+
+| 资产 | 构建 | 约束 |
+|---|---|---|
+| `dormouse-<v>-windows-x64.zip` + `.sha256` | 默认离线 | 只含 exe、LICENSE、THIRD_PARTY_NOTICES、README |
+| `dormouse-<v>-windows-x64-paired.zip` + `.sha256` | `REMOTE_BACKEND=supabase` | 端点/密钥编译期写入 czblog 实例 |
+| `hibernate-ctl.exe` | 离线 | 固定名裸 EXE，**不含升级模块**，不能当升级通道 |
+| `hibernate-ctl-paired.exe` | 远控 | 内置自动升级通道，与 paired zip 内 exe 相同 |
+
+**发布后必须手动点 Publish release**：流水线创建的是 draft，draft 资产对匿名用户 404，czblog 侧的登记流水线也会拒绝登记。
+
+## 自动升级通道路由
+
+- 发布记录（`get_latest_release`）只下发 `https://` 且不以 `.zip` 结尾的 `download_url`，所以登记时必须填 `hibernate-ctl-paired.exe` 的 Release 直链（czblog 侧的 `legacy_download_url` 输入）。
+- 留空 `download_url` 等于关闭内置自动升级（当前默认）。
+- 客户端自升级是「下载文件直接改名自替换」，指向 zip 会导致自毁——这条不可改。
+- paired 产物里必须真的包含 Supabase 端点与密钥字面量（`updater::enabled()` 判这两个宏是否非空）。`release.yml` 已在二进制里做子串校验，缺 secret 时宁可整个发布失败，也不要发出连不上后端的包。

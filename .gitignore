@@ -1,4 +1,7 @@
-.codebuddy/
+# .codebuddy 下的本地状态（plans/teams 等）不入库，只共享规则与项目技能
+.codebuddy/*
+!.codebuddy/rules/
+!.codebuddy/skills/
 .git-local/
 build*/
 release-assets/
