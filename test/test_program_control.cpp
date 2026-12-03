@@ -121,7 +121,7 @@ void test_windowless_root_is_still_awaited() {
 }
 
 // 工作线程退出（abort）时必须放弃等待，且绝不能继续走强制结束分支：
-// 用户关掉 hibernate-ctl 不该顺手杀掉它托管的软件。
+// 用户关掉 dormouse 不该顺手杀掉它托管的软件。
 void test_abort_reports_aborted_without_terminating() {
   FakeProcessApi api;
   api.outcome = program_control::WaitOutcome::Aborted;

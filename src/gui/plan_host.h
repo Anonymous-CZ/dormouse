@@ -1,4 +1,4 @@
-// 计划持久化宿主：%APPDATA%\hibernate-ctl\plans.json 的读入 / 剪枝 / 落盘。
+// 计划持久化宿主：%APPDATA%\dormouse\plans.json 的读入 / 剪枝 / 落盘。
 //
 // 为什么要有这一层（而不是让 scheduler 自己写文件）：
 //   · scheduler 是纯内存 + 调度线程，它连 <windows.h> 之外的宿主环境都不该知道；

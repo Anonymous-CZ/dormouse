@@ -112,7 +112,7 @@ void test_tray_vs_system() {
   expect_tray(L"微信", L"", L"Item 4", "托盘：微信（id=Item 4）→ TrayIcon");
   expect_tray(L"Twinkle Tray (80%)", L"", L"Item 3", "托盘：Twinkle Tray → TrayIcon");
   expect_tray(L"Clash Verge", L"", L"Item 6", "托盘：Clash Verge → TrayIcon");
-  expect_tray(L"hibernate-ctl", L"", L"", "托盘：自家图标（只能靠容器认）→ TrayIcon", true);
+  expect_tray(L"dormouse", L"", L"", "托盘：自家图标（只能靠容器认）→ TrayIcon", true);
   expect_tray(L"任何奇怪的名字", L"", L"", "托盘：名字不认识也归 TrayIcon（容器说了算）", true);
   // 系统（永远不弹）
   expect_system(L"电量充满(100%)", L"", L"", "系统：电池（名字前缀「电量」）");
@@ -129,7 +129,7 @@ void test_tray_vs_system() {
 // 类名再判），也有第三方托盘图标。任务栏应用按钮挂在 XAML 岛那个窗口下，容器这条不命中。
 void test_tray_area_container() {
   // 反例：同样这些名字出现在**任务栏按钮**上（不在通知区）时必须放行。
-  expect_app(L"hibernate-ctl · 电源计划", L"", L"", "应用：自家主窗口按钮（不在通知区，放行）",
+  expect_app(L"dormouse · 电源计划", L"", L"", "应用：自家主窗口按钮（不在通知区，放行）",
              false);
   expect_app(L"微信", L"", L"", "应用：微信窗口按钮（不在通知区且无 Item id，放行）", false);
 }

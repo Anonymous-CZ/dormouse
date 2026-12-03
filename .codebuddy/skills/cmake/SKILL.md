@@ -9,10 +9,10 @@ description: 睡鼠管家（dormouse）的 CMake 构建技能。用于修改根�
 
 ## 事实基线
 
-- `cmake_minimum_required(VERSION 3.21)`，`project(hibernate_ctl CXX)`，`include(CTest)`。
+- `cmake_minimum_required(VERSION 3.21)`，`project(dormouse CXX)`，`include(CTest)`。
 - `CMAKE_CXX_STANDARD 17` + `CMAKE_CXX_STANDARD_REQUIRED ON`。
 - `CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"`（Release /MT）。
-- 唯一产物目标 `hibernate_ctl`，源文件来自 `HIBERNATE_CTL_SOURCES` 列表。
+- 唯一产物目标 `dormouse`，源文件来自 `DORMOUSE_SOURCES` 列表。
 - 约 48 个测试目标，每个 `add_executable(test_xxx test/test_xxx.cpp)` + `add_test(...)`。
 - 依赖只有系统库（WinSock2、bcrypt、winhttp、advapi32、powrprof）与 `third_party/nlohmann/json.hpp`。
 
@@ -33,16 +33,16 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
 ```cmake
 # 正确
-set(HIBERNATE_CTL_SUPABASE_URL "" CACHE STRING "Supabase 项目 URL")
+set(DORMOUSE_SUPABASE_URL "" CACHE STRING "Supabase 项目 URL")
 # 错误：option() 产生 BOOL，-D...=https://xxx 会被折叠成 ON，端点字符串丢失
-option(HIBERNATE_CTL_SUPABASE_URL "" "")
+option(DORMOUSE_SUPABASE_URL "" "")
 ```
 
-同理可枚举值用 `set_property(CACHE ... PROPERTY STRINGS ...)` 并手动 `if(NOT ... STREQUAL ...)` 报错（现有 `HIBERNATE_CTL_REMOTE_BACKEND` 就是这么做的）。
+同理可枚举值用 `set_property(CACHE ... PROPERTY STRINGS ...)` 并手动 `if(NOT ... STREQUAL ...)` 报错（现有 `DORMOUSE_REMOTE_BACKEND` 就是这么做的）。
 
 ### 新增源文件
 
-加到 `HIBERNATE_CTL_SOURCES` 列表，并在注释里说明这个文件属于哪个模块/为什么存在（现有列表逐条带注释，跟随这一风格）。若该文件还要被某个测试链接，同步加到对应测试目标。
+加到 `DORMOUSE_SOURCES` 列表，并在注释里说明这个文件属于哪个模块/为什么存在（现有列表逐条带注释，跟随这一风格）。若该文件还要被某个测试链接，同步加到对应测试目标。
 
 ### 新增单测
 

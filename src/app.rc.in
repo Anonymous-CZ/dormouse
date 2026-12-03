@@ -1,7 +1,7 @@
-// hibernate-ctl Windows resources: icon + version info.
+// dormouse Windows resources: icon + version info.
 //
 // 本文件是模板：CMake 在 configure 阶段用 configure_file() 生成
-// <build>/app.rc，版本号直接取自 cpp/src/version.h 的 HIBERNATE_CTL_VERSION
+// <build>/app.rc，版本号直接取自 cpp/src/version.h 的 DORMOUSE_VERSION
 // （单一真源）。不要手改生成物，也不要在这里重新手写版本号 ——
 // 历史 bug：app.rc 里手写的 "3.5.0" 没跟着 version.h 走，发布出去的 3.7.0
 // 产物在「属性 → 详细信息」里仍显示 3.5.0。
@@ -36,8 +36,8 @@ BEGIN
     BEGIN
         BLOCK "040904E4"  // LANG_ENGLISH/SUBLANG_DEFAULT, UTF-8
         BEGIN
-            VALUE "FileDescription", "hibernate-ctl power scheduler\0"
-            VALUE "ProductName",      "hibernate-ctl\0"
+            VALUE "FileDescription", "dormouse power scheduler\0"
+            VALUE "ProductName",      "dormouse\0"
             VALUE "FileVersion",      VER_FILE_VERSION_STR "\0"
             VALUE "ProductVersion",   VER_PRODUCT_VERSION_STR "\0"
         END

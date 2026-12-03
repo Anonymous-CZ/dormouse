@@ -49,7 +49,7 @@ bool toggle_master_mute();
 //
 // **本进程自己的会话一律排除**（枚举、读取、写入三处都在 for_each_session 里统一跳过）：
 // WASAPI loopback 采集会在默认渲染端点上创建一个属于采集进程的会话，Windows 会把它列进
-// 音量混音器。不过滤的话「软件音量」列表里会出现 hibernate-ctl.exe 自己（它根本不发声，
+// 音量混音器。不过滤的话「软件音量」列表里会出现 dormouse.exe 自己（它根本不发声，
 // 用户拖它也没反应），限幅层也会把它当成一个可压的「正在发声的程序」去写它的音量。
 struct SessionInfo {
   std::string session_id;  // IAudioSessionControl2::GetSessionIdentifier（UTF-8；读不到时为空）

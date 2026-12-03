@@ -1,7 +1,7 @@
-# hibernate-ctl C++ 工程：MSVC /MT 静态链接（首选）+ MinGW 备选。
+# dormouse C++ 工程：MSVC /MT 静态链接（首选）+ MinGW 备选。
 # 依赖全部 vendored/系统：nlohmann/json 单头 + WinSock2/bcrypt/winhttp/advapi32/powrprof。
 cmake_minimum_required(VERSION 3.21)
-project(hibernate_ctl CXX)
+project(dormouse CXX)
 
 include(CTest)
 
@@ -13,29 +13,29 @@ endif()
 
 # 云端设备控制端点（可选；留空则构建本地离线版本）。
 # 必须用 set(... CACHE STRING ...) 而非 option()：option() 创建的是 BOOL 类型，
-# cmake -DHIBERNATE_CTL_SUPABASE_URL=https://... 会被折叠成 ON，端点字符串丢失。
-set(HIBERNATE_CTL_SUPABASE_URL "" CACHE STRING
+# cmake -DDORMOUSE_SUPABASE_URL=https://... 会被折叠成 ON，端点字符串丢失。
+set(DORMOUSE_SUPABASE_URL "" CACHE STRING
     "Supabase 项目 URL（推荐 https://xxx.supabase.co；也兼容完整 /rest/v1/rpc 基址）；留空构建纯离线版本")
-set(HIBERNATE_CTL_SUPABASE_KEY "" CACHE STRING
+set(DORMOUSE_SUPABASE_KEY "" CACHE STRING
     "Supabase publishable / anon key（仅可公开的密钥，勿填 service_role）")
 
-# 升级推送：发布记录里 download_url 写成相对路径（"/downloads/hibernate-ctl.exe"）时
+# 升级推送：发布记录里 download_url 写成相对路径（"/downloads/dormouse.exe"）时
 # 拼接用的站点 Origin。留空时，更新记录必须提供绝对 HTTPS 地址。
-set(HIBERNATE_CTL_SITE_URL "" CACHE STRING
+set(DORMOUSE_SITE_URL "" CACHE STRING
     "可选站点 Origin，用于解析相对 download_url")
 
 # 远控后端（可选插件）：none = 默认纯离线构建（不编译任何云端代码）；
 # supabase = 官方 v2 插件（配套 cloud/supabase 迁移与 cloud/web 控制台）。
 # 外部 v1 协议后端（如 czblog 旧站适配）由各自仓库实现，契约见 docs/remote-backends.md。
-set(HIBERNATE_CTL_REMOTE_BACKEND "none" CACHE STRING
+set(DORMOUSE_REMOTE_BACKEND "none" CACHE STRING
     "远控后端：none（默认，纯离线）或 supabase（官方 v2 插件）")
-set_property(CACHE HIBERNATE_CTL_REMOTE_BACKEND PROPERTY STRINGS none supabase)
-if(NOT HIBERNATE_CTL_REMOTE_BACKEND STREQUAL "none" AND
-   NOT HIBERNATE_CTL_REMOTE_BACKEND STREQUAL "supabase")
-  message(FATAL_ERROR "HIBERNATE_CTL_REMOTE_BACKEND 只能是 none 或 supabase：${HIBERNATE_CTL_REMOTE_BACKEND}")
+set_property(CACHE DORMOUSE_REMOTE_BACKEND PROPERTY STRINGS none supabase)
+if(NOT DORMOUSE_REMOTE_BACKEND STREQUAL "none" AND
+   NOT DORMOUSE_REMOTE_BACKEND STREQUAL "supabase")
+  message(FATAL_ERROR "DORMOUSE_REMOTE_BACKEND 只能是 none 或 supabase：${DORMOUSE_REMOTE_BACKEND}")
 endif()
 
-set(HIBERNATE_CTL_SOURCES
+set(DORMOUSE_SOURCES
   src/main.cpp
   # 定时亮度计划（3.22.0）：纯逻辑存储（JSON / 下一次到点 / 触发记账）
   src/bright_schedule_store.cpp
@@ -114,26 +114,26 @@ set(HIBERNATE_CTL_SOURCES
 )
 
 # 远控实现按后端开关二选一：官方 v2 插件（cloud_link.cpp）或纯离线的空实现（stub）。
-if(HIBERNATE_CTL_REMOTE_BACKEND STREQUAL "supabase")
-  list(APPEND HIBERNATE_CTL_SOURCES src/gui/cloud_link.cpp)
+if(DORMOUSE_REMOTE_BACKEND STREQUAL "supabase")
+  list(APPEND DORMOUSE_SOURCES src/gui/cloud_link.cpp)
 else()
-  list(APPEND HIBERNATE_CTL_SOURCES src/gui/cloud_link_stubs.cpp)
+  list(APPEND DORMOUSE_SOURCES src/gui/cloud_link_stubs.cpp)
 endif()
 
 # ---- PE 资源版本号：单一真源是 src/version.h ---------------------------------
 # app.rc 不再手写版本号（历史 bug：手写的 "3.5.0" 没跟着 version.h 走，发布出去的
 # 3.7.0 产物在「属性 → 详细信息」里仍显示 3.5.0）。这里从 version.h 解析
-# HIBERNATE_CTL_VERSION，configure_file 生成 <build>/app.rc；版本号对不上格式时
+# DORMOUSE_VERSION，configure_file 生成 <build>/app.rc；版本号对不上格式时
 # 直接 configure 失败，不再允许静默漂移。
 file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/src/version.h" HC_VERSION_LINE
-     REGEX "^#define[ \t]+HIBERNATE_CTL_VERSION[ \t]+\"")
+     REGEX "^#define[ \t]+DORMOUSE_VERSION[ \t]+\"")
 if(NOT HC_VERSION_LINE)
-  message(FATAL_ERROR "无法从 src/version.h 解析 HIBERNATE_CTL_VERSION（app.rc 的资源版本号取自此宏）")
+  message(FATAL_ERROR "无法从 src/version.h 解析 DORMOUSE_VERSION（app.rc 的资源版本号取自此宏）")
 endif()
-string(REGEX REPLACE "^#define[ \t]+HIBERNATE_CTL_VERSION[ \t]+\"([^\"]+)\".*$" "\\1"
+string(REGEX REPLACE "^#define[ \t]+DORMOUSE_VERSION[ \t]+\"([^\"]+)\".*$" "\\1"
        HC_VERSION "${HC_VERSION_LINE}")
 if(NOT HC_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
-  message(FATAL_ERROR "src/version.h 的 HIBERNATE_CTL_VERSION 不是 x.y.z 形式：${HC_VERSION_LINE}")
+  message(FATAL_ERROR "src/version.h 的 DORMOUSE_VERSION 不是 x.y.z 形式：${HC_VERSION_LINE}")
 endif()
 string(REPLACE "." ";" HC_VERSION_PARTS "${HC_VERSION}")
 list(GET HC_VERSION_PARTS 0 HC_VERSION_MAJOR)
@@ -150,7 +150,7 @@ configure_file(src/app.rc.in "${CMAKE_CURRENT_BINARY_DIR}/app.rc" @ONLY)
 # version.h 一变就重新 configure，否则构建目录里的 app.rc 会停留在旧版本号上。
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/version.h")
-message(STATUS "app.rc VERSIONINFO <- hibernate-ctl v${HC_VERSION}（源：src/version.h）")
+message(STATUS "app.rc VERSIONINFO <- dormouse v${HC_VERSION}（源：src/version.h）")
 
 # ---- 版本历史（设置页「关于」块）：单一真源仍是 src/version.h 顶部的注释 ---------------
 # 打包 / 配置期解析成一张表，生成 <build>/version_history.h —— 手抄一份进页面迟早漂移
@@ -245,16 +245,16 @@ message(STATUS "version_history.h <- ${HC_HISTORY_N} 条版本记录（源：src
 # 非 MSVC（MinGW）忽略该文件，不影响行为。
 # app.rc 把 IDI_APP_ICON（图）和 VERSIONINFO 编进 PE 资源；rc.exe（MSVC）和
 # windres（MinGW）都会识别 .rc，CMake 默认开启 RC 语言支持，无需额外配置。
-add_executable(hibernate_ctl
-  ${HIBERNATE_CTL_SOURCES}
+add_executable(dormouse
+  ${DORMOUSE_SOURCES}
   src/app.manifest
   "${CMAKE_CURRENT_BINARY_DIR}/app.rc"
 )
 
-# HIBERNATE_CTL_REMOTE：云控代码是否编译进二进制（none 后端为纯离线构建，
+# DORMOUSE_REMOTE：云控代码是否编译进二进制（none 后端为纯离线构建，
 # cloud_link.cpp 不参与编译，stub 提供同名空实现）。
-if(HIBERNATE_CTL_REMOTE_BACKEND STREQUAL "supabase")
-  target_compile_definitions(hibernate_ctl PRIVATE HIBERNATE_CTL_REMOTE=1)
+if(DORMOUSE_REMOTE_BACKEND STREQUAL "supabase")
+  target_compile_definitions(dormouse PRIVATE DORMOUSE_REMOTE=1)
 endif()
 
 # 图标单一真源：assets/app.png -> assets/make_ico.py -> src/app.ico。
@@ -264,19 +264,19 @@ endif()
 find_package(Python3 COMPONENTS Interpreter QUIET)
 # 光是找到解释器不够：make_ico.py 需要 Pillow，缺了会让构建直接失败。
 # 先探测 `import PIL`，不通过就跳过生成步骤、沿用已提交的 src/app.ico。
-set(HIBERNATE_CTL_HAVE_PILLOW OFF)
+set(dormouse_HAVE_PILLOW OFF)
 if(Python3_Interpreter_FOUND)
   execute_process(
     COMMAND "${Python3_EXECUTABLE}" -c "import PIL"
-    RESULT_VARIABLE _hibernate_ctl_pil_rc
+    RESULT_VARIABLE _dormouse_pil_rc
     OUTPUT_QUIET ERROR_QUIET)
-  if(_hibernate_ctl_pil_rc EQUAL 0)
-    set(HIBERNATE_CTL_HAVE_PILLOW ON)
+  if(_dormouse_pil_rc EQUAL 0)
+    set(dormouse_HAVE_PILLOW ON)
   else()
     message(STATUS "Python3 未安装 Pillow：跳过 app.ico 生成，使用已提交的 src/app.ico")
   endif()
 endif()
-if(HIBERNATE_CTL_HAVE_PILLOW)
+if(dormouse_HAVE_PILLOW)
   add_custom_command(
     OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/src/app.ico"
     COMMAND ${Python3_EXECUTABLE}
@@ -286,12 +286,12 @@ if(HIBERNATE_CTL_HAVE_PILLOW)
       "${CMAKE_CURRENT_SOURCE_DIR}/assets/make_ico.py"
     COMMENT "Regenerating src/app.ico from assets/app.png"
     VERBATIM)
-  add_custom_target(hibernate_ctl_icon DEPENDS
+  add_custom_target(dormouse_icon DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/app.ico")
-  add_dependencies(hibernate_ctl hibernate_ctl_icon)
+  add_dependencies(dormouse dormouse_icon)
 endif()
 
-target_include_directories(hibernate_ctl PRIVATE
+target_include_directories(dormouse PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
   # 生成的 version_history.h（设置页「关于」块的版本历史）落在构建目录里
@@ -308,30 +308,30 @@ target_include_directories(hibernate_ctl PRIVATE
 # 它是系统自带组件，不增加任何分发体积。
 # wtsapi32：WTSRegisterSessionNotification（锁屏 / 注销 / 切换用户时自动解除键鼠禁用，3.21.0）。
 # 少链它会在链接期才暴露，而漏掉那条通知的后果是「锁屏界面上键鼠动不了」——必须在构建期钉住。
-target_link_libraries(hibernate_ctl PRIVATE bcrypt crypt32 winhttp advapi32 powrprof gdiplus user32 shell32 comctl32 ole32 mmdevapi dxva2 wbemuuid oleaut32 version comdlg32 dwmapi psapi uiautomationcore wtsapi32
+target_link_libraries(dormouse PRIVATE bcrypt crypt32 winhttp advapi32 powrprof gdiplus user32 shell32 comctl32 ole32 mmdevapi dxva2 wbemuuid oleaut32 version comdlg32 dwmapi psapi uiautomationcore wtsapi32
   # 截图（3.23.0）：DXGI 桌面复制的可选后端。系统自带库，不算第三方依赖；
   # 失败一律回退 GDI，因此这两个库只影响「快一点」而不影响「能不能用」。
   dxgi d3d11)
 
 # 默认构建为 Windows GUI 子系统：双击启动不再弹出控制台黑框。
-# 关闭（cmake -DHIBERNATE_CTL_GUI_SUBSYSTEM=OFF）则回退为普通控制台程序（调试 / headless 测试用）。
-option(HIBERNATE_CTL_GUI_SUBSYSTEM "Build as a Windows GUI subsystem executable (no console window on launch)" ON)
-if(HIBERNATE_CTL_GUI_SUBSYSTEM)
-  set_target_properties(hibernate_ctl PROPERTIES WIN32_EXECUTABLE TRUE)
-  target_compile_definitions(hibernate_ctl PRIVATE HIBERNATE_CTL_GUI_SUBSYSTEM)
+# 关闭（cmake -DDORMOUSE_GUI_SUBSYSTEM=OFF）则回退为普通控制台程序（调试 / headless 测试用）。
+option(DORMOUSE_GUI_SUBSYSTEM "Build as a Windows GUI subsystem executable (no console window on launch)" ON)
+if(DORMOUSE_GUI_SUBSYSTEM)
+  set_target_properties(dormouse PROPERTIES WIN32_EXECUTABLE TRUE)
+  target_compile_definitions(dormouse PRIVATE DORMOUSE_GUI_SUBSYSTEM)
   if(MSVC)
     # WIN32_EXECUTABLE 仅设 /SUBSYSTEM:WINDOWS；显式入口让 CRT 调用 wWinMain（而非默认的 WinMain）。
-    target_link_options(hibernate_ctl PRIVATE "/ENTRY:wWinMainCRTStartup")
+    target_link_options(dormouse PRIVATE "/ENTRY:wWinMainCRTStartup")
   else()
     # MinGW：-mwindows 设 windows 子系统，-municode 让 CRT 调用 wWinMain。
-    target_link_options(hibernate_ctl PRIVATE "-mwindows" "-municode")
+    target_link_options(dormouse PRIVATE "-mwindows" "-municode")
   endif()
 endif()
 
 if(MSVC)
   # 静态 CRT 由 CMAKE_MSVC_RUNTIME_LIBRARY 按配置选择。
-  target_compile_options(hibernate_ctl PRIVATE /W4 /utf-8 /wd4005)
-  target_compile_definitions(hibernate_ctl PRIVATE
+  target_compile_options(dormouse PRIVATE /W4 /utf-8 /wd4005)
+  target_compile_definitions(dormouse PRIVATE
     _WIN32_WINNT=0x0A00
     # NTDDI_VERSION 抬到 Win11 GA：屏幕信息要显示 HDR 状态，而对应的
     # DISPLAYCONFIG_ADVANCED_COLOR_INFO 在 wingdi.h 里被
@@ -346,8 +346,8 @@ if(MSVC)
   )
 else()
   # MinGW 备选：静态链接 libgcc/libstdc++/winpthread
-  target_compile_options(hibernate_ctl PRIVATE -O2 -Wall -Wextra -static)
-  target_compile_definitions(hibernate_ctl PRIVATE
+  target_compile_options(dormouse PRIVATE -O2 -Wall -Wextra -static)
+  target_compile_definitions(dormouse PRIVATE
     _WIN32_WINNT=0x0A00
     # NTDDI_VERSION 抬到 Win11 GA：屏幕信息要显示 HDR 状态，而对应的
     # DISPLAYCONFIG_ADVANCED_COLOR_INFO 在 wingdi.h 里被
@@ -362,29 +362,29 @@ else()
   )
 endif()
 
-if(HIBERNATE_CTL_SUPABASE_URL)
-  target_compile_definitions(hibernate_ctl PRIVATE
-    "HIBERNATE_CTL_SUPABASE_URL=\"${HIBERNATE_CTL_SUPABASE_URL}\"")
+if(DORMOUSE_SUPABASE_URL)
+  target_compile_definitions(dormouse PRIVATE
+    "DORMOUSE_SUPABASE_URL=\"${DORMOUSE_SUPABASE_URL}\"")
 endif()
-if(HIBERNATE_CTL_SUPABASE_KEY)
-  target_compile_definitions(hibernate_ctl PRIVATE
-    "HIBERNATE_CTL_SUPABASE_KEY=\"${HIBERNATE_CTL_SUPABASE_KEY}\"")
+if(DORMOUSE_SUPABASE_KEY)
+  target_compile_definitions(dormouse PRIVATE
+    "DORMOUSE_SUPABASE_KEY=\"${DORMOUSE_SUPABASE_KEY}\"")
 endif()
-if(HIBERNATE_CTL_SITE_URL)
-  target_compile_definitions(hibernate_ctl PRIVATE
-    "HIBERNATE_CTL_SITE_URL=\"${HIBERNATE_CTL_SITE_URL}\"")
+if(DORMOUSE_SITE_URL)
+  target_compile_definitions(dormouse PRIVATE
+    "DORMOUSE_SITE_URL=\"${DORMOUSE_SITE_URL}\"")
 endif()
 
 if(MSVC)
-  set_target_properties(hibernate_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY
+  set_target_properties(dormouse PROPERTIES RUNTIME_OUTPUT_DIRECTORY
     "${CMAKE_BINARY_DIR}/bin")
 else()
-  set_target_properties(hibernate_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY
+  set_target_properties(dormouse PROPERTIES RUNTIME_OUTPUT_DIRECTORY
     "${CMAKE_BINARY_DIR}")
 endif()
 
-# 产物名统一为 hibernate-ctl.exe（含连字符，与发布命名 / build 脚本一致）。
-set_target_properties(hibernate_ctl PROPERTIES OUTPUT_NAME "hibernate-ctl")
+# 产物名统一为 dormouse.exe（含连字符，与发布命名 / build 脚本一致）。
+set_target_properties(dormouse PROPERTIES OUTPUT_NAME "dormouse")
 
 # ---- 单元测试（Hinnant 日期往返 / 解析 / DC 设备码 / HMAC 向量） ----
 add_executable(test_timeutil

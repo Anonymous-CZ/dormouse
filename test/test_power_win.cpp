@@ -8,7 +8,7 @@
 // 因此这里建一个真实的 waitable timer（1 秒后到期）验证查询语义，并验证开关的幂等性。
 //
 // 不覆盖：SetThreadExecutionState 是否真的被系统采纳（那需要 `powercfg /requests` 观察，
-// 命令行可用 `hibernate-ctl.exe --debug-keep-awake=N` 人工验证）。
+// 命令行可用 `dormouse.exe --debug-keep-awake=N` 人工验证）。
 #include <cstdio>
 #include <exception>
 

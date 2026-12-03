@@ -44,7 +44,7 @@ constexpr DWORD kTimeoutMs = 5000;
 
 // 编译期端点。为空 → 纯离线。
 std::string endpoint_url() {
-  const char* url = HIBERNATE_CTL_SUPABASE_URL;
+  const char* url = DORMOUSE_SUPABASE_URL;
   if (url == nullptr || url[0] == '\0') {
     return "";
   }
@@ -52,7 +52,7 @@ std::string endpoint_url() {
 }
 
 std::string endpoint_key() {
-  const char* key = HIBERNATE_CTL_SUPABASE_KEY;
+  const char* key = DORMOUSE_SUPABASE_KEY;
   if (key == nullptr || key[0] == '\0') {
     return "";
   }
@@ -115,7 +115,7 @@ bool parse_endpoint(const std::string& url, Endpoint& out) {
 class WinHttpSession {
  public:
   explicit WinHttpSession(const Endpoint& ep) : ep_(ep) {
-    session_ = WinHttpOpen(L"dormouse/" HIBERNATE_CTL_VERSION,
+    session_ = WinHttpOpen(L"dormouse/" DORMOUSE_VERSION,
                            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                            WINHTTP_NO_PROXY_BYPASS, 0);
     if (session_ == nullptr) {
@@ -334,7 +334,7 @@ bool https_download(const std::string& url, const std::wstring& dest_path,
   };
 
   ScopedWinHttp h;
-  h.session = WinHttpOpen(L"dormouse/" HIBERNATE_CTL_VERSION,
+  h.session = WinHttpOpen(L"dormouse/" DORMOUSE_VERSION,
                           WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
                           WINHTTP_NO_PROXY_BYPASS, 0);
   // 下载大对象：连接/发送沿用 5s；收包放宽到 15s（慢镜像不误杀）。取消检查在

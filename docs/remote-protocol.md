@@ -2,12 +2,12 @@
 
 ## 迁移基线
 
-2026-12-01 核对源仓 `czblog-vue-app`，本地 `main` 跟踪 `origin/main`，HEAD 为 `ee167d552539978540897e92b8fb32f0d69a2e47`。`hibernate-ctl/cpp` 与 `public/downloads/hibernate-ctl.exe` 在此次 Git 状态检查中均无待提交变化。初查时目标目录尚未建立 Git 工作树，目标远端地址和默认分支待确认。下列路径及行号均指向上述源提交。
+2026-12-01 核对源仓 `czblog-vue-app`，本地 `main` 跟踪 `origin/main`，HEAD 为 `ee167d552539978540897e92b8fb32f0d69a2e47`。`dormouse/cpp` 与 `public/downloads/dormouse.exe` 在此次 Git 状态检查中均无待提交变化。初查时目标目录尚未建立 Git 工作树，目标远端地址和默认分支待确认。下列路径及行号均指向上述源提交。
 
 | 本机旧版样本（相对源仓） | 字节数 | PE 文件版本 | 产品版本 | SHA-256 |
 |---|---:|---|---|---|
-| `hibernate-ctl/cpp/build/bin/Release/hibernate-ctl.exe` | 2,069,504 | `3.24.0` 的四段 PE 版本（末段 `0`） | `3.24.0` | `AC2912683D5E494563F2F00CB320817CC8B2D945D498AE3D0DC37AE73D08D1E9` |
-| `public/downloads/hibernate-ctl.exe` | 2,069,504 | `3.24.0` 的四段 PE 版本（末段 `0`） | `3.24.0` | `AC2912683D5E494563F2F00CB320817CC8B2D945D498AE3D0DC37AE73D08D1E9` |
+| `dormouse/cpp/build/bin/Release/dormouse.exe` | 2,069,504 | `3.24.0` 的四段 PE 版本（末段 `0`） | `3.24.0` | `AC2912683D5E494563F2F00CB320817CC8B2D945D498AE3D0DC37AE73D08D1E9` |
+| `public/downloads/dormouse.exe` | 2,069,504 | `3.24.0` 的四段 PE 版本（末段 `0`） | `3.24.0` | `AC2912683D5E494563F2F00CB320817CC8B2D945D498AE3D0DC37AE73D08D1E9` |
 
 两份本地样本字节一致。源 HEAD 是最近一次修改下载样本的提交。生成该 EXE 的编译提交**来源待证**，线上当前实际响应的文件也待独立比对。
 
@@ -41,7 +41,7 @@ SQL 基线为 czblog 旧站的 `20261102080606_input_lock_command.sql`（该迁�
 
 ### 逐命令对照
 
-网页列的 `设备页` 指 `src/view/hibernate/devices/index.vue`，同目录组件省略前缀。`管理页` 指 `src/view/admin/pages/devices/control.vue`。SQL 和 C++ 两列中的数字分别为上述迁移及 `hibernate-ctl/cpp/src/gui/cloud_link.cpp` 的行号。网页列区分实际发送入口与仅用于回显或类型声明的位置。
+网页列的 `设备页` 指 `src/view/hibernate/devices/index.vue`，同目录组件省略前缀。`管理页` 指 `src/view/admin/pages/devices/control.vue`。SQL 和 C++ 两列中的数字分别为上述迁移及 `dormouse/cpp/src/gui/cloud_link.cpp` 的行号。网页列区分实际发送入口与仅用于回显或类型声明的位置。
 
 | 命令 | 旧网页入口（行号） | SQL 入队负载 | C++ 3.24.0 行为（行号） |
 |---|---|---|---|
@@ -75,8 +75,8 @@ SQL 基线为 czblog 旧站的 `20261102080606_input_lock_command.sql`（该迁�
 
 ## 构建、配置和下载兼容锚点
 
-- 原 `hibernate-ctl/cpp/CMakeLists.txt` 第 24–101 行列出程序源文件，第 228 行定义目标 `hibernate_ctl`。导入项包括目标源码及头文件、`src/app.manifest`、`src/app.rc.in`、`src/version.h`、`src/app.ico`、`third_party/nlohmann/json.hpp` 和已注册测试的源码。配置时生成 `app.rc`、`version_history.h`。有 Python 与 Pillow 时可由 `assets/app.png`、`assets/make_ico.py` 重建图标。第 1120–1167 行注册 48 个 CTest 用例。
-- `src/config_store.cpp` 第 150 行起优先选择漫游应用数据目录下的 `hibernate-ctl`，依次回退到本地应用数据、程序目录。第 259 行起在 `config.toml` 缺失时迁移旧 `settings.json`，保留原文件。`src/device_auth.cpp` 第 55 行起使用相同数据目录管理 `device.json`。
-- `src/main.cpp` 第 153 行的单实例标识是 `Local\hibernate-ctl.instance.v1`。`src/power.cpp` 第 123–132 行使用无名 Win32 可等待定时器布置唤醒；远控撤销操作按应用计划 ID 查找。
+- 原 `dormouse/cpp/CMakeLists.txt` 第 24–101 行列出程序源文件，第 228 行定义目标 `dormouse`。导入项包括目标源码及头文件、`src/app.manifest`、`src/app.rc.in`、`src/version.h`、`src/app.ico`、`third_party/nlohmann/json.hpp` 和已注册测试的源码。配置时生成 `app.rc`、`version_history.h`。有 Python 与 Pillow 时可由 `assets/app.png`、`assets/make_ico.py` 重建图标。第 1120–1167 行注册 48 个 CTest 用例。
+- `src/config_store.cpp` 第 150 行起优先选择漫游应用数据目录下的 `dormouse`，依次回退到本地应用数据、程序目录。第 259 行起在 `config.toml` 缺失时迁移旧 `settings.json`，保留原文件。`src/device_auth.cpp` 第 55 行起使用相同数据目录管理 `device.json`。
+- `src/main.cpp` 第 153 行的单实例标识是 `Local\dormouse.instance.v1`。`src/power.cpp` 第 123–132 行使用无名 Win32 可等待定时器布置唤醒；远控撤销操作按应用计划 ID 查找。
 - `src/updater.cpp` 第 35–67 行按前四个数字段比较版本，缺段补零，忽略 `-` 或 `+` 后缀，相等或解析失败时不提示新版。`src/version.h` 第 147 行给出原相对下载地址的默认站点 `https://vue3.czblog.fun`。
-- `src/view/hibernate/index.vue` 第 278、325 行使用服务返回的 C++ 下载地址，缺省时回退到 `/downloads/hibernate-ctl.exe`。回滚 C++ 下载时可用上表的 SHA-256 核对旧包。
+- `src/view/hibernate/index.vue` 第 278、325 行使用服务返回的 C++ 下载地址，缺省时回退到 `/downloads/dormouse.exe`。回滚 C++ 下载时可用上表的 SHA-256 核对旧包。

@@ -41,7 +41,7 @@ description: 睡鼠管家（dormouse）的 Windows 原生 C++ 开发技能。用
 - **不要假设主线程即 UI 线程**：窗口消息、`SetTimer`、托盘回调的线程亲和性要显式遵守；跨线程通知一律 `PostMessage`，不要 `SendMessage` 到别的线程。
 - **字符串边界**：内部统一 UTF-8（项目约定），与 Win32 W 系列 API 交互处显式转换，禁止 `printf` 式 `%s` 混用宽窄字符。
 - **省电与开销**：未启用的功能必须零开销（例如全局热键整组关闭时不安装低级钩子）。轮询/定时器要能解释为什么是这个周期。
-- **公开 API 与旧配置兼容**：`hibernate-ctl.exe` 文件名、`%APPDATA%\hibernate-ctl\config.toml` 的键名属于兼容面，改名前先评估迁移（配置层已有 TOML 自动迁移，沿用该模式）。
+- **公开 API 与旧配置兼容**：`dormouse.exe` 文件名、`%APPDATA%\dormouse\config.toml` 的键名属于兼容面，改名前先评估迁移（配置层已有 TOML 自动迁移，沿用该模式）。
 
 ## 审查清单
 

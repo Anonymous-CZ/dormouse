@@ -106,10 +106,10 @@ void test_evaluate_kill_pid_guard() {
 }
 
 void test_evaluate_kill_self() {
-  KillTarget self = target("hibernate-ctl.exe", "");
+  KillTarget self = target("dormouse.exe", "");
   self.is_self = true;
   CHECK(!evaluate_kill(self).allowed, "拒绝结束自身");
-  CHECK(std::string(evaluate_kill(self).reason) == "不能结束 hibernate-ctl 自身", "自身拒绝的理由文案");
+  CHECK(std::string(evaluate_kill(self).reason) == "不能结束 dormouse 自身", "自身拒绝的理由文案");
 }
 
 void test_evaluate_kill_order() {

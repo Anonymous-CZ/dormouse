@@ -1,5 +1,5 @@
 // DC 设备认证云端客户端。
-// 端点地址由编译期宏 HIBERNATE_CTL_SUPABASE_URL / HIBERNATE_CTL_SUPABASE_KEY 提供，
+// 端点地址由编译期宏 DORMOUSE_SUPABASE_URL / DORMOUSE_SUPABASE_KEY 提供，
 // 为空字符串时本模块直接返回 OFFLINE（纯离线构建）。
 #pragma once
 

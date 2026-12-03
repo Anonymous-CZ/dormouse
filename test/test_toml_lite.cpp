@@ -154,7 +154,7 @@ void test_parse_hand_written() {
   // 用户手改后的形态：注释、空行、CRLF、引号键、字面字符串、下划线整数、十六进制、
   // 内联表、跨行数组、点号键。
   const std::string text =
-      "# hibernate-ctl configuration\r\n"
+      "# dormouse configuration\r\n"
       "\r\n"
       "autostart = true   # 开机自启\r\n"
       "remindSec = 1_200\r\n"

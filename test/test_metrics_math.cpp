@@ -484,7 +484,7 @@ void test_action_and_notify_sec() {
   CHECK(guard_action_from_key("sleep") == GuardAction::Sleep, "sleep 解析");
   CHECK(guard_action_from_key("hibernate") == GuardAction::Hibernate, "hibernate 解析");
   CHECK(guard_action_from_key("HIBERNATE") == GuardAction::Hibernate, "大小写不敏感");
-  // 默认选休眠：本工具的名字就是 hibernate-ctl，且防过热场景下休眠比睡眠更彻底。
+  // 默认选休眠：本工具的名字就是 dormouse，且防过热场景下休眠比睡眠更彻底。
   CHECK(guard_action_from_key("") == GuardAction::Hibernate, "空值默认休眠");
   CHECK(guard_action_from_key("nonsense") == GuardAction::Hibernate, "未知值默认休眠");
   CHECK(std::string(guard_action_key(GuardAction::Sleep)) == "sleep", "sleep 键名");

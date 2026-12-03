@@ -52,7 +52,7 @@ std::string computer_name() {
   return "我的电脑";
 }
 
-// device.json 路径（与 config.toml 同目录：%APPDATA%\hibernate-ctl）。
+// device.json 路径（与 config.toml 同目录：%APPDATA%\dormouse）。
 std::wstring device_json_path() {
   return config_store::app_data_dir() + L"\\device.json";
 }

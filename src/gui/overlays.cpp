@@ -437,7 +437,7 @@ void draw_dialog(FrameContext& fc) {
     draw_text(gfx,
               std::string(up.available ? "发现新版本 " : "云端最新版本 ") + up.release.version,
               dx + 84, dy + 28, 2, p.text_primary);
-    std::string sub = std::string("当前 v") + HIBERNATE_CTL_VERSION;
+    std::string sub = std::string("当前 v") + DORMOUSE_VERSION;
     const std::string size_text = format_size(up.release.size);
     if (!size_text.empty()) sub += " · 安装包 " + size_text;
     draw_text(gfx, sub, dx + 84, dy + 54, 1, p.text_secondary);

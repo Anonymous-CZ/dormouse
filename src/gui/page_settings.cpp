@@ -498,7 +498,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   constexpr float kHistTop = 124.0f;
   const float card_h = kHistTop + hist_h + 8.0f;
   draw_card(gfx, RectF(l_x, y, l_w, card_h));
-  draw_text(gfx, std::string("睡鼠管家 v") + HIBERNATE_CTL_VERSION + " · C++17 / Win32",
+  draw_text(gfx, std::string("睡鼠管家 v") + DORMOUSE_VERSION + " · C++17 / Win32",
             l_x + 16, y + 12, 0, p.text_primary);
 
   // 升级状态一行说清：不可用 / 升级中 / 上次失败 / 有新版 / 闲

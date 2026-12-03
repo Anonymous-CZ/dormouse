@@ -26,7 +26,7 @@ namespace {
 
 using namespace gui::osd_math;
 
-constexpr wchar_t kClass[] = L"hibernate_ctl_osd";
+constexpr wchar_t kClass[] = L"dormouse_osd";
 
 struct State {
   HWND hwnd = nullptr;

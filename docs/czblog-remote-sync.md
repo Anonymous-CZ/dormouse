@@ -2,9 +2,22 @@
 
 本文件是交给 czblog 仓库的对接契约：睡鼠管家（dormouse）把 v2 远控从「只允许 `volume_set`」逐版本恢复到 3.24.0 实际执行过的 24 条命令。czblog 侧需同步追加迁移、复制上游迁移、放行命令、在配对页加面板，并保证**先迁库、再发 paired 程序**。
 
+## 3.26.0 改名同步（客户端侧）
+
+睡鼠管家自 3.26.0 起把 `hibernate-ctl` 全面改为 `dormouse`，czblog 侧对应改动：
+
+| 项 | 旧 | 新 | czblog 要做的 |
+|---|---|---|---|
+| paired 产物 | `hibernate-ctl-paired.exe` | `dormouse-paired.exe` | 发版登记的 `legacy_download_url` 改指新文件名的 Release 直链；**老通道在 3.26 发布后断档一次**，需与新 exe 同批上线 |
+| 离线产物 | `hibernate-ctl.exe` | `dormouse.exe` | 站点下载页同步改名 |
+| 客户端配置目录 | `%APPDATA%\hibernate-ctl\` | `%APPDATA%\dormouse\` | 无需动作：客户端首次启动自动整体迁移旧目录（旧目录保留） |
+| 单实例锁 | `Local\hibernate-ctl.instance.v1` | `Local\dormouse.instance.v1` | 无需动作；升级切换瞬间新旧两进程可短暂并存，属预期 |
+
+改名与 3.26 音量族、结果字段**同版本发布**，不要拆开：改名后的第一个 paired 包必须同时含音量族三条能力与自动升级通道。
+
 ## 版本与上线顺序
 
-每一版硬顺序：**先在 czblog 应用该版迁移 → 再发布同版本 `hibernate-ctl-paired.exe` → 最后把 `legacy_download_url` 指向该裸 exe**。先发程序、后迁库时，新客户端上报的能力会被旧的 `check_caps` 拒绝，音量轮询也会停。
+每一版硬顺序：**先在 czblog 应用该版迁移 → 再发布同版本 `dormouse-paired.exe` → 最后把 `legacy_download_url` 指向该裸 exe**。先发程序、后迁库时，新客户端上报的能力会被旧的 `check_caps` 拒绝，音量轮询也会停。
 
 | 版本 | 新增命令 | czblog 要同时做的事 |
 |---|---|---|
@@ -70,7 +83,7 @@
 | `src/api/dormouse.ts` | 能力类型从「只有 `volume_set`」放宽到当期白名单；命令结果类型从只有 `level` 扩展到各命令回读内容 |
 | `src/view/hibernate/pairing/index.vue` | 按能力显示面板；危险项默认不勾、文案写明后果 |
 | `src/api/devices.ts` 与旧设备页 | **不改**，继续走旧 RPC |
-| 发版登记 | `legacy_download_url` 指向同版本 `hibernate-ctl-paired.exe` |
+| 发版登记 | `legacy_download_url` 指向同版本 `dormouse-paired.exe` |
 
 ## 禁止修改的文件
 

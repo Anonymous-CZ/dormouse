@@ -1,5 +1,5 @@
 // 单元测试：Hinnant 日期往返、定点解析、设备认证码、SHA-256/HMAC 测试向量。
-// 编译：cmake -DHIBERNATE_CTL_BUILD_TESTS=ON ... 后运行 build/test_timeutil
+// 编译：cmake -Ddormouse_BUILD_TESTS=ON ... 后运行 build/test_timeutil
 #include <cstdio>
 #include <cstring>
 #include <string>

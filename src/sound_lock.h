@@ -5,7 +5,7 @@
 //   因此本模块做的是「**分频段检测 + 宽带压制**」：FFT 把信号拆成低/中/高三段分别测量，
 //   任一段越线就整体压低活动会话的音量。低频超标时中高频会被一并压低（不是分频段独立压限）。
 //   真·分频段压限必须让音频流经过本进程（虚拟声卡）或注册系统级 APO，两条路都已明确不做。
-//   详见 hibernate-ctl/docs/display-control-feasibility.md 的「声音锁」一节。
+//   详见 dormouse/docs/display-control-feasibility.md 的「声音锁」一节。
 //
 // 为什么压制的是**会话音量**而不是主音量：
 //   IAudioEndpointVolume 是用户看得见、会自己调的那个滑块；限幅时让它自己上下浮动，

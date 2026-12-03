@@ -20,7 +20,7 @@ int g_fail = 0;
   } while (0)
 
 program_store::ProgramProfile sample_profile() {
-  const auto executable = std::filesystem::temp_directory_path() / "hibernate-ctl-program-store-test.exe";
+  const auto executable = std::filesystem::temp_directory_path() / "dormouse-program-store-test.exe";
   std::ofstream(executable, std::ios::binary | std::ios::trunc).put('\0');
 
   program_store::ProgramProfile profile;

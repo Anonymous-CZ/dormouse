@@ -1,6 +1,6 @@
 # 远控后端契约（第三方适配）
 
-睡鼠管家的远控后端是编译期开关 `HIBERNATE_CTL_REMOTE_BACKEND`：仓库自带 `none`（默认，纯离线）与 `supabase`（官方 v2 插件，见 `cloud/`）。**第三方后端由各自仓库实现适配**，本仓库只保留契约，不内置第三方代码。
+睡鼠管家的远控后端是编译期开关 `DORMOUSE_REMOTE_BACKEND`：仓库自带 `none`（默认，纯离线）与 `supabase`（官方 v2 插件，见 `cloud/`）。**第三方后端由各自仓库实现适配**，本仓库只保留契约，不内置第三方代码。
 
 ## 适配器需要实现的行为
 
@@ -9,7 +9,7 @@
 1. **配对**：读取剪贴板的一次性配对码，用户确认后向服务端认领，取得设备凭据（device_id + device_token）。
 2. **轮询**：按设置页的拉取间隔（10s–86400s）向服务端拉取命令；只执行能力白名单内的命令。3.26 起白名单为音量族三条（`volume_set` 绝对音量 0–100、`volume_step` 步进、`volume_mute` 静音），其余命令一律拒绝并回执 `failed`（分批放开见 `docs/czblog-remote-sync.md`）。
 3. **回执**：每条命令无论成败都回执（`succeeded` / `failed` / `unknown` / `expired` / `cancelled`），进程中断后重启只补发回执。
-4. **凭据存储**：会话（endpoint / id / token / receipts）用 DPAPI 加密存 `%APPDATA%\hibernate-ctl\` 下，卸载远控时删除。
+4. **凭据存储**：会话（endpoint / id / token / receipts）用 DPAPI 加密存 `%APPDATA%\dormouse\` 下，卸载远控时删除。
 5. **离线语义**：端点未配置时不发起任何网络请求；配对、轮询、退出全程不阻塞 UI 线程。
 
 ## 网络层

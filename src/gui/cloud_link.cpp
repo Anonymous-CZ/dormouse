@@ -76,7 +76,7 @@ void initialize_locked() {
   if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
                           CRYPTPROTECT_UI_FORBIDDEN, &output.blob)) return;
   Json value = Json::parse(output.blob.pbData, output.blob.pbData + output.blob.cbData, nullptr, false);
-  if (!value.is_object() || !value.contains("endpoint") || value["endpoint"] != HIBERNATE_CTL_SUPABASE_URL ||
+  if (!value.is_object() || !value.contains("endpoint") || value["endpoint"] != DORMOUSE_SUPABASE_URL ||
       !value.contains("id") || !value["id"].is_string() ||
       !value.contains("token") || !value["token"].is_string() ||
       !value.contains("receipts") || !value["receipts"].is_object()) return;
@@ -201,7 +201,7 @@ void cycle() {
       set_status("配对失败，请在网页获取新的配对码");
       return;
     }
-    Json next = {{"endpoint", HIBERNATE_CTL_SUPABASE_URL}, {"id", reply["device_id"]},
+    Json next = {{"endpoint", DORMOUSE_SUPABASE_URL}, {"id", reply["device_id"]},
                  {"token", reply["device_token"]}, {"receipts", Json::object()},
                  {"caps", Json::array({"volume_set"})}};
     if (!save(next)) { set_status("无法保存配对凭据，远程已关闭"); return; }

@@ -26,7 +26,7 @@ namespace overlay_taskbar {
 
 namespace {
 
-constexpr wchar_t kClass[] = L"hibernate_ctl_overlay_taskbar";
+constexpr wchar_t kClass[] = L"dormouse_overlay_taskbar";
 
 // ── 布局（逻辑单位；全部经 dpi 缩放）──
 constexpr float kHandleW = 176.0f;

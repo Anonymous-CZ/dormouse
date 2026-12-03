@@ -89,7 +89,7 @@ int set_hotkey_step(UiState& st, int percent);
 // 这种自相矛盾的状态不成立。
 void toggle_hotkey(UiState& st);
 
-// 注册表开机自启（HKCU\...\Run，值名 hibernate-ctl）。
+// 注册表开机自启（HKCU\...\Run，值名 dormouse）。
 void apply_autostart(bool enable);
 
 // 依据主题模式（亮/暗/跟随系统）刷新当前 Palette（同时把主题同步到窗口的非客户区，见下）。

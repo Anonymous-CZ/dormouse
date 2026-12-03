@@ -441,13 +441,13 @@ uint64_t g_metrics_revision = 0;
 // 每拍节拍决策（WM_TIMER 末尾调用，替代原先恒 5Hz 的 needs_live_repaint）：
 // 返回本拍是否应重绘，顺带完成周期差量更新与秒桶推进。
 //
-// 诊断：设环境变量 HIBERNATE_CTL_DEBUG_CADENCE=1 后，档位/关注度变化时向调试器
+// 诊断：设环境变量 dormouse_DEBUG_CADENCE=1 后，档位/关注度变化时向调试器
 // 输出一行（GUI 子系统没有 stdout，用 DebugView 或 VS「输出」窗口捕获）。
 // 仅在变化时输出，不刷屏。
 bool cadence_debug_enabled() {
   static const bool enabled = [] {
     wchar_t buf[8] = {};
-    const DWORD n = GetEnvironmentVariableW(L"HIBERNATE_CTL_DEBUG_CADENCE", buf, 8);
+    const DWORD n = GetEnvironmentVariableW(L"dormouse_DEBUG_CADENCE", buf, 8);
     return n > 0 && n < 8 && buf[0] == L'1';
   }();
   return enabled;
@@ -1005,15 +1005,15 @@ void handle_update_ready() {
         text = "检查更新失败：" + outcome.error;
         tone = Tone::Caution;
       } else if (!outcome.release.version.empty() &&
-                 updater::is_newer_version(HIBERNATE_CTL_VERSION, outcome.release.version)) {
+                 updater::is_newer_version(DORMOUSE_VERSION, outcome.release.version)) {
         // 云端最新发布记录比本机版本还旧：正常只可能是「新版本构建/发布了，但没在
         // 后台『版本发布』里写 hibernate_releases」。这种情况必须显式报出来 ——
         // 否则升级推送链路整条断掉，界面却依然显示「已是最新版本」，问题被藏住。
         text = "云端最新发布仍为 v" + outcome.release.version + "，低于当前 v" +
-               HIBERNATE_CTL_VERSION + "，请检查后台「版本发布」记录";
+               DORMOUSE_VERSION + "，请检查后台「版本发布」记录";
         tone = Tone::Caution;
       } else {
-        text = std::string("已是最新版本 v") + HIBERNATE_CTL_VERSION;
+        text = std::string("已是最新版本 v") + DORMOUSE_VERSION;
       }
       toast_queue().push(text, tone);
       runtime::invalidate();
@@ -1051,7 +1051,7 @@ void handle_update_done() {
   if (!outcome.release.version.empty()) {
     g_ui.update.release = outcome.release;
     g_ui.update.available =
-        updater::is_newer_version(outcome.release.version, HIBERNATE_CTL_VERSION);
+        updater::is_newer_version(outcome.release.version, DORMOUSE_VERSION);
   }
 
   if (!outcome.ok) {
@@ -1696,7 +1696,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       settings_host::flush_persist(g_ui);
       // 计划持久化：调度器修订号变了就标脏并防抖落盘（计划增删改、到期执行、重复续排都在内）。
       plan_host::tick(g_ui, *g_app);
-      // 升级残留（hibernate-ctl.old.exe / .new.exe）即时清理：启动那次删除时旧进程
+      // 升级残留（dormouse.old.exe / .new.exe）即时清理：启动那次删除时旧进程
       // 往往还活着（.old 正是它的映像），旧进程一退出这一拍就能删掉，不必等下次启动。
       // 安装期间必须跳过：自替换进行中 .old 是回滚副本（见 updater::tick_cleanup）。
       if (!g_ui.update.installing) updater::tick_cleanup();
@@ -1863,7 +1863,7 @@ int run(GuiContext ctx) {
   // 互相独立，但两者都要在首帧绘制前就绪。
   if (g_app != nullptr) plan_host::init(g_ui, *g_app);
 
-  // 升级自替换会留下 hibernate-ctl.old.exe / .new.exe（运行中的 exe 无法删除）。
+  // 升级自替换会留下 dormouse.old.exe / .new.exe（运行中的 exe 无法删除）。
   // 越早尝试清理越好：此时还没有任何文件句柄占用它们。删不掉的（旧进程还活着，
   // .old 正是它的映像）由 WM_TIMER 每拍重试，见 updater::tick_cleanup。
   updater::cleanup_previous_version();
@@ -1894,7 +1894,7 @@ int run(GuiContext ctx) {
         }
       }
       // 与 screenshot_overlay 建窗时同款的置顶全屏窗口（这里只要窗口存在，不需要内容）。
-      static const wchar_t* kProbeClass = L"hibernate-ctl.snap.probe";
+      static const wchar_t* kProbeClass = L"dormouse.snap.probe";
       WNDCLASSEXW wc{};
       wc.cbSize = sizeof(wc);
       wc.lpfnWndProc = ::DefWindowProcW;
@@ -2040,7 +2040,7 @@ int run(GuiContext ctx) {
   wc.hIcon = hIconBig;
   wc.hIconSm = hIconSm;
   wc.hCursor = LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
-  wc.lpszClassName = L"hibernate_ctl_main";
+  wc.lpszClassName = L"dormouse_main";
   RegisterClassExW(&wc);
   // 类注册用了我们加载的 HICON，但窗口创建后系统仍可能因为 DPI 变化、
   // 任务栏重启等原因清空 hIcon —— 显式 WM_SETICON 兜底，确保 Alt+Tab /
@@ -2138,7 +2138,7 @@ int run(GuiContext ctx) {
     ::WideCharToMultiByte(CP_UTF8, 0, exe, -1, utf8, static_cast<int>(sizeof(utf8)), nullptr,
                           nullptr);
     debug_log::append(L"screenshot.log", std::string("app start version=") +
-                                             HIBERNATE_CTL_VERSION + " pid=" +
+                                             DORMOUSE_VERSION + " pid=" +
                                              std::to_string(::GetCurrentProcessId()) + " exe=" +
                                              utf8);
   }
@@ -2161,7 +2161,7 @@ int run(GuiContext ctx) {
 
   // --updated：由升级后的新进程启动时带上，给用户一次「升级成功」的确认反馈
   if (ctx.updated) {
-    toast(std::string("已升级到 v") + HIBERNATE_CTL_VERSION, "success");
+    toast(std::string("已升级到 v") + DORMOUSE_VERSION, "success");
   }
 
   // --tray 且托盘可用 → 只留图标，不显示窗口；托盘注册失败则回退显示，

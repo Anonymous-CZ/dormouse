@@ -30,7 +30,7 @@ namespace {
 
 using namespace gui::power_alert_math;
 
-constexpr wchar_t kClass[] = L"hibernate_ctl_power_alert";
+constexpr wchar_t kClass[] = L"dormouse_power_alert";
 
 // 「需要重绘吗」的判定键：只有这些字段变了才重画（心跳 5Hz，而内容按秒推进）。
 struct RenderKey {

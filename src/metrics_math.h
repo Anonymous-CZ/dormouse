@@ -227,7 +227,7 @@ inline std::vector<ProcessUsage> top_n(const std::vector<ProcessUsage>& all, siz
 enum class GuardAction { Hibernate, Sleep };
 
 inline GuardAction guard_action_from_key(const std::string& key) {
-  // 默认休眠：本工具就叫 hibernate-ctl，且防过热场景下休眠比睡眠更彻底
+  // 默认休眠：本工具就叫 dormouse，且防过热场景下休眠比睡眠更彻底
   // （睡眠仍会给内存供电、风扇通常停转，热量反而可能积在机箱里）。
   return ascii_lower(key) == "sleep" ? GuardAction::Sleep : GuardAction::Hibernate;
 }
@@ -690,7 +690,7 @@ inline KillDecision evaluate_kill(const KillTarget& target) {
     return {false, "系统关键进程（PID 0 / 4），禁止结束"};
   }
   if (target.is_self) {
-    return {false, "不能结束 hibernate-ctl 自身"};
+    return {false, "不能结束 dormouse 自身"};
   }
   if (!target.openable_medium) {
     return {false, "受保护进程（以更高权限运行），已拒绝"};

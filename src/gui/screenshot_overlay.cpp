@@ -38,7 +38,7 @@ namespace {
 namespace sm = gui::screenshot_math;
 namespace am = gui::annot_math;
 
-const wchar_t* kClass = L"hibernate_ctl_screenshot_overlay";
+const wchar_t* kClass = L"dormouse_screenshot_overlay";
 // 元素识别工作线程回报（避开 ui_ids.h 已占用的 WM_APP+5..12）。
 constexpr UINT kMsgSnapReady = WM_APP + 13;
 constexpr UINT_PTR kIdleTimer = 0x5C01;

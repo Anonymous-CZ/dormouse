@@ -1,4 +1,4 @@
-// hibernate-ctl C++ 版本常量（构建期单一定义源）
+// dormouse C++ 版本常量（构建期单一定义源）
 // API 语义与 Rust 版对齐；版本号独立演进。
 // 这里只记**大的版本变动与新增功能**（每个版本 1~3 行；小版本修复直接并入对应 .x 主版本，
 // 不再单开条目）；单个缺陷的成因、踩坑与约束写在对应模块的头文件注释里（例如
@@ -8,7 +8,7 @@
 // 1.0.0  C++ 重写版：替换 Rust 实现，API 语义与之一致
 // 2.0.0  重构：window.cpp 单体拆成分层模块（gui/ 页面 + 领域层 + 可单测的纯逻辑头）
 // 3.4.0  升级推送与自更新
-// 3.5.0  配置迁移到 %APPDATA%\hibernate-ctl\config.toml（TOML，自动迁移旧 settings.json）
+// 3.5.0  配置迁移到 %APPDATA%\dormouse\config.toml（TOML，自动迁移旧 settings.json）
 // 3.7.0  新增「显示与音量」页：系统音量 / 静音、逐屏亮度、息屏与点亮、待机阻止诊断
 //        （真值读取与下发全在 display_host 后台线程，UI 线程不做 DDC/COM 慢调用）
 // 3.8.0  托盘右键改为光标处的「快捷控制面板」
@@ -121,37 +121,39 @@
 //        截图页新增「贴图显示边框」开关（关闭后贴图完全干净）。
 //        成因与约束见 pin_window.h 的「悬停边框」一节。
 // 3.25.0 拆分为独立开源仓库：远控改为可选插件（cloud/ 官方 Supabase 方案），新增远控后端
-//        编译开关（默认 none 纯离线）；软件更名「睡鼠管家」，EXE 文件名保持 hibernate-ctl.exe
+//        编译开关（默认 none 纯离线）；软件更名「睡鼠管家」，EXE 文件名保持 dormouse.exe
 //        （单实例锁与自动更新兼容）。外部 v1 协议后端（如 czblog 旧站适配）由各自仓库实现，
 //        契约见 docs/remote-backends.md。
-// 3.25.2 发行资产补 paired 裸 EXE（hibernate-ctl-paired.exe）：内置自动升级通道改由远控构建
+// 3.25.2 发行资产补 paired 裸 EXE（dormouse-paired.exe）：内置自动升级通道改由远控构建
 //        承接，paired 版重新可升级（此前 Release 里唯一的裸 EXE 是离线构建，不含升级模块）。
 //        发布流水线改为构建后立刻校验 tag 与版本号，避免「忘了改本文件却打了 tag」跑到打包才失败。
-// 3.26.0 paired 远控恢复音量族三条（volume_set 之外补 volume_step / volume_mute），回执带结果字段。
+// 3.26.0 全面改名：程序与配置目录从 hibernate-ctl 改为 dormouse（EXE 为 dormouse.exe /
+//        dormouse-paired.exe，配置目录 %APPDATA%\dormouse，首次启动自动迁移旧目录）。
+//        paired 远控恢复音量族三条（volume_set 之外补 volume_step / volume_mute），回执带结果字段。
 //        已配对设备升级后自动获得音量族三条，其余能力仍须本机单独打开。
 #pragma once
 
-#define HIBERNATE_CTL_VERSION "3.26.0"
+#define DORMOUSE_VERSION "3.26.0"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
-#define HIBERNATE_CTL_NAME "dormouse"
+#define DORMOUSE_NAME "dormouse"
 
 // 默认监听地址（与 Rust 版 DEFAULT_LISTEN 保持一致）
 
 // 授权码字母表（30 字符，剔除 0/1/I/L/O/U；与共享知识 K1 完全一致）
-#define HIBERNATE_CTL_CODE_ALPHABET "23456789ABCDEFGHJKMNPQRSTVWXYZ"
+#define DORMOUSE_CODE_ALPHABET "23456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 // 在线验证的默认 Supabase 端点（可通过环境变量覆盖；为空则禁用在线验证，纯离线运行）
-// 构建期可用 CMake 的 -DHIBERNATE_CTL_SUPABASE_URL / -DHIBERNATE_CTL_SUPABASE_KEY 覆盖。
-#ifndef HIBERNATE_CTL_SUPABASE_URL
-#define HIBERNATE_CTL_SUPABASE_URL ""
+// 构建期可用 CMake 的 -DDORMOUSE_SUPABASE_URL / -DDORMOUSE_SUPABASE_KEY 覆盖。
+#ifndef DORMOUSE_SUPABASE_URL
+#define DORMOUSE_SUPABASE_URL ""
 #endif
-#ifndef HIBERNATE_CTL_SUPABASE_KEY
-#define HIBERNATE_CTL_SUPABASE_KEY ""
+#ifndef DORMOUSE_SUPABASE_KEY
+#define DORMOUSE_SUPABASE_KEY ""
 #endif
 
-// 升级推送：发布记录 download_url 为相对路径（如 "/downloads/hibernate-ctl.exe"）时
-// 拼接的站点 Origin。可用 CMake -DHIBERNATE_CTL_SITE_URL=... 覆盖。
-#ifndef HIBERNATE_CTL_SITE_URL
-#define HIBERNATE_CTL_SITE_URL ""
+// 升级推送：发布记录 download_url 为相对路径（如 "/downloads/dormouse.exe"）时
+// 拼接的站点 Origin。可用 CMake -DDORMOUSE_SITE_URL=... 覆盖。
+#ifndef DORMOUSE_SITE_URL
+#define DORMOUSE_SITE_URL ""
 #endif

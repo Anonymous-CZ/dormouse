@@ -19,8 +19,8 @@ npm --prefix cloud/web run dev
 开发时打开终端显示的本地地址。部署静态控制台时，将 `cloud/web/dist/` 发布在自己的 HTTPS 站点。使用同一个实例为设备构建专用版本：
 
 ```powershell
-cmake -S . -B build-paired -A x64 "-DHIBERNATE_CTL_SUPABASE_URL=$env:VITE_SUPABASE_URL" "-DHIBERNATE_CTL_SUPABASE_KEY=$env:VITE_SUPABASE_KEY"
-cmake --build build-paired --config Release --target hibernate_ctl
+cmake -S . -B build-paired -A x64 "-DDORMOUSE_SUPABASE_URL=$env:VITE_SUPABASE_URL" "-DDORMOUSE_SUPABASE_KEY=$env:VITE_SUPABASE_KEY"
+cmake --build build-paired --config Release --target dormouse
 ```
 
 ## 验收一次配对

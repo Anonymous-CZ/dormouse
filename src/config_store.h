@@ -1,9 +1,9 @@
 // 应用数据与配置存储。
 //
-// 路径（3.5.0 起）：`%APPDATA%\hibernate-ctl\config.toml`（漫游，随域账号同步）。
-// 漫游目录不可用/不可写时依次退到 `%LOCALAPPDATA%\hibernate-ctl`、exe 同目录、当前目录，
+// 路径（3.5.0 起）：`%APPDATA%\dormouse\config.toml`（漫游，随域账号同步）。
+// 漫游目录不可用/不可写时依次退到 `%LOCALAPPDATA%\dormouse`、exe 同目录、当前目录，
 // 每次都会实际尝试建目录，建不出来才继续回退，避免把配置写到没权限的位置后静默失败。
-// 3.4.x 及更早版本把 `settings.json` 放在 exe 同目录（老回退位是 `%APPDATA%\hibernate-ctl`），
+// 3.4.x 及更早版本把 `settings.json` 放在 exe 同目录（老回退位是 `%APPDATA%\dormouse`），
 // 首次加载时会把老文件内容迁移成 config.toml，老文件保留以便回滚。
 //
 // 格式：TOML（子集见 toml_lite.h）。选择 TOML 而不是 JSON 的原因是配置文件是给人看的，

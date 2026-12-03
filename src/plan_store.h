@@ -1,7 +1,7 @@
 // 计划持久化的纯逻辑层（比照 program_store）：
 //   · 只负责「JSON 树 ↔ 计划集合」与 7 天剪枝，**不碰文件系统、不 include <windows.h>**，
 //     可由 test_plan_store 独立链接；
-//   · 文件读写（%APPDATA%\hibernate-ctl\plans.json）在 gui/plan_host 里，走 config_store 的
+//   · 文件读写（%APPDATA%\dormouse\plans.json）在 gui/plan_host 里，走 config_store 的
 //     通用基元。
 //
 // 为什么单独一个文件而不是塞进 config.toml：

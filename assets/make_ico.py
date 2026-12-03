@@ -1,4 +1,4 @@
-"""Generate multi-resolution .ico for hibernate-ctl from assets/app.png.
+"""Generate multi-resolution .ico for dormouse from assets/app.png.
 
 Windows ICO containers with PNG-compressed entries (Vista+) preserve alpha and
 are read by both LoadImage/LoadIcon (Win32) and the Explorer thumbnail/icon UI.

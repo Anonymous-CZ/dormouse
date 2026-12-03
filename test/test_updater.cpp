@@ -92,7 +92,7 @@ void test_parse_release_json_object() {
     "id": 7,
     "version": "3.3.0",
     "changelog": "新增升级推送：启动后自动检查版本，一键升级",
-    "download_url": "/downloads/hibernate-ctl.exe",
+    "download_url": "/downloads/dormouse.exe",
     "file_size": 710144,
     "published_at": "2026-09-17T08:00:00+00:00"
   })json";
@@ -101,7 +101,7 @@ void test_parse_release_json_object() {
   CHECK(updater::parse_release_json(body, info, error), "解析对象形态发布记录");
   CHECK(info.version == "3.3.0", "version 提取");
   CHECK(info.notes.find("一键升级") != std::string::npos, "changelog → notes");
-  CHECK(info.url == "/downloads/hibernate-ctl.exe", "download_url 提取");
+  CHECK(info.url == "/downloads/dormouse.exe", "download_url 提取");
   CHECK(info.size == 710144, "file_size 提取");
   CHECK(info.sha256.empty(), "缺少 sha256 时为空（跳过校验）");
 }
@@ -179,8 +179,8 @@ void test_is_empty_release_list() {
 
 void test_resolve_download_url() {
   const std::string site = "https://updates.example.invalid";
-  CHECK(updater::resolve_download_url("/downloads/hibernate-ctl.exe", site) ==
-            "https://updates.example.invalid/downloads/hibernate-ctl.exe",
+  CHECK(updater::resolve_download_url("/downloads/dormouse.exe", site) ==
+            "https://updates.example.invalid/downloads/dormouse.exe",
         "相对路径 + 站点 Origin");
   CHECK(updater::resolve_download_url("/a.exe", "https://x.com/") == "https://x.com/a.exe",
         "站点尾部单个斜杠不产生双斜杠");

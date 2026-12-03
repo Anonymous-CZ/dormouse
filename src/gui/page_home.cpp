@@ -12,7 +12,7 @@ namespace gui {
 
 void draw_remote_controls(FrameContext& fc, float x, float y) {
   const auto& palette = fc.palette();
-  const bool configured = HIBERNATE_CTL_SUPABASE_URL[0] && HIBERNATE_CTL_SUPABASE_KEY[0];
+  const bool configured = DORMOUSE_SUPABASE_URL[0] && DORMOUSE_SUPABASE_KEY[0];
   draw_text(fc.gfx(), "远程音量", x, y, 2, palette.text_primary);
   draw_text(fc.gfx(), configured ? cloud_link::status_text() : "离线模式 · 未配置云端服务",
             x, y + 26, 5, palette.text_secondary);

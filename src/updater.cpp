@@ -1,4 +1,4 @@
-// hibernate-ctl 升级推送实现。头文件有线程模型与自替换流程的完整说明。
+// dormouse 升级推送实现。头文件有线程模型与自替换流程的完整说明。
 #include "updater.h"
 
 #include <algorithm>
@@ -145,8 +145,8 @@ bool is_empty_release_list(const std::string& body) {
 // ---- 模块开关 ----
 
 bool enabled() {
-  const char* url = HIBERNATE_CTL_SUPABASE_URL;
-  const char* key = HIBERNATE_CTL_SUPABASE_KEY;
+  const char* url = DORMOUSE_SUPABASE_URL;
+  const char* key = DORMOUSE_SUPABASE_KEY;
   return url != nullptr && url[0] != '\0' && key != nullptr && key[0] != '\0';
 }
 
@@ -157,7 +157,7 @@ namespace {
 // 自动检查节拍：启动后 8s 首查（避开启动网络风暴），之后每 24h 一次。
 constexpr int64_t kFirstCheckDelayMs = 8000;
 constexpr int64_t kCheckIntervalMs = 24LL * 3600 * 1000;
-// 下载体积上限：hibernate-ctl 静态链接产物约 1MB，留 10 倍余量。
+// 下载体积上限：dormouse 静态链接产物约 1MB，留 10 倍余量。
 constexpr uint64_t kMaxDownloadBytes = 10ULL * 1024 * 1024;
 
 struct Job {
@@ -186,7 +186,7 @@ std::atomic<uint64_t> g_progress_total{0};
 // 升级残留清理的重试窗口：0 = 无残留/已放弃，非 0 = 截止时刻（epoch_ms 基准）。
 // 只在 UI 线程读写（updater 工作线程不碰它），见 updater.h 的 tick_cleanup 说明。
 // 为什么需要「重试」而不是删一次就算：新进程刚起来时旧进程往往还活着，而
-// hibernate-ctl.old.exe 正是旧进程的映像 —— Windows 允许给运行中的映像改名、
+// dormouse.old.exe 正是旧进程的映像 —— Windows 允许给运行中的映像改名、
 // 不允许删除，于是启动那一次删除必然失败；旧进程退出前后的收尾还要 join 工作
 // 线程（可能正卡在一次 HTTP 请求或 DDC 读上），耗时数秒到数十秒不等。
 int64_t g_cleanup_deadline_ms = 0;
@@ -249,13 +249,13 @@ void perform_check() {
   } else if (!parse_release_json(body, rel, err)) {
     oc.error = err;
   } else {
-    rel.url = resolve_download_url(rel.url, HIBERNATE_CTL_SITE_URL);
+    rel.url = resolve_download_url(rel.url, DORMOUSE_SITE_URL);
     if (rel.url.empty()) {
       // 记录存在但下载地址不可用（站点护栏下该通道只下发合法 https 记录，
       // 地址缺失或相对路径且未配置站点 Origin）：同样按「无更新」处理 ——
       // 宁可漏提示，不可把站点有意停更报成「检查更新失败」。
     } else {
-      oc.found_newer = is_newer_version(rel.version, HIBERNATE_CTL_VERSION);
+      oc.found_newer = is_newer_version(rel.version, DORMOUSE_VERSION);
       oc.release = rel;
     }
   }
@@ -304,7 +304,7 @@ bool swap_binary(const std::wstring& exe_path, const std::wstring& new_path,
 // 安装前重新拉取一次发布记录（工作线程）。
 // 为什么要重拉：UI 里缓存的 ReleaseInfo 来自最近一次版本检查，而用户可能隔了很久才点
 // 「立即升级」（对话框一直挂着、点了「稍后」再从设置页打开、或程序收在托盘里）。发布
-// 记录的 download_url 通常是固定文件名（如 /downloads/hibernate-ctl.exe），期间只要又发过
+// 记录的 download_url 通常是固定文件名（如 /downloads/dormouse.exe），期间只要又发过
 // 版本，站点上的产物就已经被新版覆盖，缓存的 file_size / sha256 全部对不上 —— 直接按缓存
 // 下载必然卡在体积校验（「安装包体积不符」），表现就是「跨越多个版本后升级必定失败」。
 // 返回 false 表示这次没拉到（网络抖动 / 解析失败 / 地址不可用），调用方沿用缓存继续安装，
@@ -315,7 +315,7 @@ bool refresh_release(ReleaseInfo& rel) {
   ReleaseInfo fresh;
   if (!http_client::get_latest_release(body, err)) return false;
   if (!parse_release_json(body, fresh, err)) return false;
-  fresh.url = resolve_download_url(fresh.url, HIBERNATE_CTL_SITE_URL);
+  fresh.url = resolve_download_url(fresh.url, DORMOUSE_SITE_URL);
   if (fresh.url.empty()) return false;
   rel = fresh;
   return true;
@@ -337,10 +337,10 @@ void perform_install(const ReleaseInfo& cached) {
   ReleaseInfo rel = cached;
   if (refresh_release(rel)) {
     oc.release = rel;  // 交给 UI 刷新对话框与设置页显示的版本号
-    if (!is_newer_version(rel.version, HIBERNATE_CTL_VERSION)) {
+    if (!is_newer_version(rel.version, DORMOUSE_VERSION)) {
       // 云端最新记录已经不高于本机：发布被撤回或改错过，硬装等于降级 / 空转。
       oc.error = "云端最新版本为 v" + rel.version + "，不高于当前 v" +
-                 HIBERNATE_CTL_VERSION + "，本次升级已取消，请重新检查更新";
+                 DORMOUSE_VERSION + "，本次升级已取消，请重新检查更新";
       deliver_install(oc);
       return;
     }

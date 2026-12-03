@@ -1,4 +1,4 @@
-// hibernate-ctl 升级推送：云端版本检查 → 提示用户 → 一键下载并自替换。
+// dormouse 升级推送：云端版本检查 → 提示用户 → 一键下载并自替换。
 //
 // 数据源：Supabase 匿名 RPC get_latest_release('cpp')（与网页下载页同一张
 // hibernate_releases 表；后台发布新版本后客户端即可感知）。端点未编译进
@@ -12,8 +12,8 @@
 //  - 下载进度用原子量暴露，UI 线程无锁读取绘制进度条。
 //
 // 自替换（Windows 单文件 exe 的标准做法，无需外部 updater）：
-//   下载到 exe 同目录 hibernate-ctl.new.exe → 尺寸/哈希校验 →
-//   running exe 改名为 hibernate-ctl.old.exe（运行中文件允许改名）→
+//   下载到 exe 同目录 dormouse.new.exe → 尺寸/哈希校验 →
+//   running exe 改名为 dormouse.old.exe（运行中文件允许改名）→
 //   new 改名顶上原路径（失败则回滚）→ UI 线程以新二进制重启进程 →
 //   新进程启动时 cleanup_previous_version() 清理 .old / .new 遗留，
 //   删不掉的（旧进程还活着）由 tick_cleanup() 按 UI 心跳重试到成功。
@@ -110,8 +110,8 @@ uint64_t progress_total();
 // （带 --updated 参数，新进程启动时会弹「已升级」Toast）。
 bool launch_replaced_binary();
 
-// 进程启动时调用一次：清理上次升级遗留的 hibernate-ctl.old.exe /
-// hibernate-ctl.new.exe，并在仍有残留时开启重试窗口（配合 tick_cleanup）。
+// 进程启动时调用一次：清理上次升级遗留的 dormouse.old.exe /
+// dormouse.new.exe，并在仍有残留时开启重试窗口（配合 tick_cleanup）。
 // 删除失败静默：可能被杀软短暂占用，也可能旧进程还没退出（见 tick_cleanup）。
 void cleanup_previous_version();
 

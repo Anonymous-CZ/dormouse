@@ -16,7 +16,8 @@
 namespace config_store {
 namespace {
 
-constexpr const wchar_t* kAppFolderName = L"hibernate-ctl";
+constexpr const wchar_t* kAppFolderName = L"dormouse";
+constexpr const wchar_t* kLegacyAppFolderName = L"hibernate-ctl";  // 3.26.0 改名前的目录名
 constexpr const wchar_t* kConfigFileName = L"config.toml";
 constexpr const wchar_t* kLegacySettingsFileName = L"settings.json";
 
@@ -129,7 +130,7 @@ std::wstring exe_dir() {
   return path;
 }
 
-// <base>\hibernate-ctl；目录建不出来（无权限 / 盘符失效）返回空串让调用方继续回退。
+// <base>\dormouse；目录建不出来（无权限 / 盘符失效）返回空串让调用方继续回退。
 std::wstring app_dir_under(const std::wstring& base) {
   if (base.empty()) {
     return {};
@@ -186,9 +187,44 @@ nlohmann::json parse_settings_json(const std::vector<char>& buf) {
 
 }  // namespace
 
+// 3.26.0 改名迁移：旧目录（%APPDATA%\hibernate-ctl 等）存在且新目录还没有 config.toml
+// 时，把旧目录里的全部文件复制过来（保留旧目录便于回滚）。config.toml 一落地即视为
+// 已迁移，后续调用直接返回 —— 全部读取方（config / device / 远控凭据 / 计划）都从
+// app_data_dir() 取路径，在这里搬一次就够，不需要每个模块各写一份。
+void migrate_legacy_app_dir(const std::wstring& target) {
+  if (target.empty() || target == L"." || file_exists(target + L"\\" + kConfigFileName)) {
+    return;
+  }
+  const std::wstring candidates[] = {
+      known_folder(FOLDERID_RoamingAppData), env_dir(L"APPDATA"),
+      known_folder(FOLDERID_LocalAppData), env_dir(L"LOCALAPPDATA"),
+      exe_dir()};
+  for (const std::wstring& base : candidates) {
+    if (base.empty()) continue;
+    std::wstring old_dir = base;
+    while (!old_dir.empty() && (old_dir.back() == L'\\' || old_dir.back() == L'/')) {
+      old_dir.pop_back();
+    }
+    if (old_dir.empty()) continue;
+    old_dir += L"\\" + std::wstring(kLegacyAppFolderName);
+    if (old_dir == target || !file_exists(old_dir)) continue;
+    WIN32_FIND_DATAW fd{};
+    const HANDLE find = FindFirstFileW((old_dir + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) continue;
+    do {
+      if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+      const std::wstring name(fd.cFileName);
+      if (name == L"." || name == L"..") continue;
+      CopyFileW((old_dir + L"\\" + name).c_str(), (target + L"\\" + name).c_str(), FALSE);
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+  }
+}
+
 std::wstring app_data_dir() {
   // 函数级 static：C++11 起初始化线程安全，解析只做一次。
   static const std::wstring dir = resolve_app_data_dir();
+  migrate_legacy_app_dir(dir);
   return dir;
 }
 
@@ -222,7 +258,7 @@ std::vector<std::wstring> legacy_data_dirs() {
   };
   push(exe_dir());  // 3.4.x 及更早的首选位置：exe 同目录
   if (const std::wstring base = known_folder(FOLDERID_RoamingAppData); !base.empty()) {
-    push(base + L"\\" + kAppFolderName);  // 老回退位（3.5.0 起同时是新位置）
+    push(base + L"\\" + kLegacyAppFolderName);  // 3.25 及更早的安装目录（改名迁移兜底）
   }
   return dirs;
 }
@@ -237,7 +273,7 @@ std::wstring ensure_config_file() {
   if (toml_lite::dump(load_settings(), text, &error)) {
     if (text.empty()) {
       // 空文件与「文件不存在」在读取时无法区分（会重跑一次迁移），写行注释占位。
-      text = "# hibernate-ctl configuration (TOML)\n";
+      text = "# dormouse configuration (TOML)\n";
     }
     write_file_atomic(path, text);
   }

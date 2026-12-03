@@ -378,7 +378,7 @@ LRESULT CALLBACK tray_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_TRAY_TOOLTIP: {
       // wParam=1 时 lParam 是 new[] 的 wchar_t*，负责释放
       std::unique_ptr<wchar_t[]> owned(reinterpret_cast<wchar_t*>(lParam));
-      std::wstring tip = owned ? std::wstring(owned.get()) : std::wstring(L"hibernate-ctl");
+      std::wstring tip = owned ? std::wstring(owned.get()) : std::wstring(L"dormouse");
       g_state.nid.uFlags = NIF_TIP;
       lstrcpynW(g_state.nid.szTip, tip.c_str(), 128);
       Shell_NotifyIconW(NIM_MODIFY, &g_state.nid);
@@ -415,7 +415,7 @@ void tray_thread_main() {
   WNDCLASSW wc = {};
   wc.lpfnWndProc = tray_wndproc;
   wc.hInstance = GetModuleHandleW(nullptr);
-  wc.lpszClassName = L"hibernate_ctl_tray";
+  wc.lpszClassName = L"dormouse_tray";
   RegisterClassW(&wc);
 
   // explorer 重启的恢复信号。必须在建窗**之前**注册：建窗之后、消息循环跑起来之前这段时间

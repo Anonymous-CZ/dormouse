@@ -19,7 +19,7 @@
 namespace gui::pin_window {
 namespace {
 
-const wchar_t* kClass = L"hibernate_ctl_pin";
+const wchar_t* kClass = L"dormouse_pin";
 constexpr int kMinZoomPercent = 20;
 constexpr int kMaxZoomPercent = 400;
 

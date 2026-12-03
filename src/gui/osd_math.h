@@ -5,7 +5,7 @@
 //（画在一处、算在另一处是这类浮层最常见的错位缺陷），且几何与文案能被
 // test_osd_math 独立链接回归。
 //
-// 几何数值与文案规则的真源是 docs/superpowers/specs/2026-10-10-hibernate-ctl-hotkey-osd-design.md，
+// 几何数值与文案规则的真源是 docs/superpowers/specs/2026-10-10-dormouse-hotkey-osd-design.md，
 // 改这里必须同步那份文档。
 #pragma once
 

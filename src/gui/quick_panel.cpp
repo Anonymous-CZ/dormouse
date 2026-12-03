@@ -35,7 +35,7 @@ namespace {
 
 using namespace gui::quick_panel_math;
 
-constexpr wchar_t kPanelClass[] = L"hibernate_ctl_quick_panel";
+constexpr wchar_t kPanelClass[] = L"dormouse_quick_panel";
 constexpr float kPanelRadius = 10.0f;  // 浮层圆角（比卡片 8 略大，视觉上更像浮层）
 constexpr float kMoreBtnW = 76.0f;
 constexpr float kMuteLabelGap = 8.0f;

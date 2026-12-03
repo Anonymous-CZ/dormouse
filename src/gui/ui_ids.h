@@ -115,11 +115,11 @@ constexpr UINT kMsgHotkey = WM_APP + 8;
 constexpr UINT kMsgHotkeyStatus = WM_APP + 9;
 
 // 外部请求退出（3.16.0）：**唯一的进程外退出通道**，由 tools\stop-running-instance.ps1
-// 用 FindWindowW(L"hibernate_ctl_main") + PostMessageW 投递，打包脚本靠它在复制 exe 之前
+// 用 FindWindowW(L"dormouse_main") + PostMessageW 投递，打包脚本靠它在复制 exe 之前
 // 让运行中的实例走一次**真优雅退出**。
 //
 // 为什么需要它（不是「有托盘菜单的退出」就够）：
-//   · 打包要覆盖 public\downloads\hibernate-ctl.exe，而正在运行的实例会锁住该文件；
+//   · 打包要覆盖 public\downloads\dormouse.exe，而正在运行的实例会锁住该文件；
 //     托盘图标又可能不显示（这正是 3.16.0 修掉的 explorer 重启丢图标问题），
 //     于是用户既关不掉、也找不到入口，打包直接失败。
 //   · 强杀（taskkill /F）会丢未落盘的设置（防抖窗口内）并打断自更新。

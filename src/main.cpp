@@ -1,11 +1,11 @@
-// hibernate-ctl C++ 入口：CLI 解析 -> 设备身份 -> 调度线程 -> GUI。
+// dormouse C++ 入口：CLI 解析 -> 设备身份 -> 调度线程 -> GUI。
 //
 // 调试开关（--debug-keep-awake=N）：不启动 GUI，只在主线程保持清醒 N 秒后退出，
 // 用于在没有真实「休眠 → RTC 唤醒」条件的机器上验证保持清醒请求是否真的下发
 // （运行期间 `powercfg /requests` 的 SYSTEM 段应出现本进程）。
 // 默认无参数启动 GUI（与 Rust 版一致）。
 //
-// 发布构建使用 Windows GUI 子系统（CMake 的 HIBERNATE_CTL_GUI_SUBSYSTEM，默认 ON）：
+// 发布构建使用 Windows GUI 子系统（CMake 的 DORMOUSE_GUI_SUBSYSTEM，默认 ON）：
 // 双击启动不再弹出控制台黑框。代价是进程默认没有 stdout/stderr，所以凡是需要
 // 文本输出的路径（--help / --version / 参数错误）先调 ensure_console()
 // 追加一个控制台，再把 CRT 的 stdout/stderr 重新指向 CONOUT$。
@@ -35,7 +35,7 @@
 #include "scheduler.h"
 #include "version.h"
 
-#if !defined(HIBERNATE_CTL_NO_GUI)
+#if !defined(DORMOUSE_NO_GUI)
 #include "gui/window.h"
 #endif
 
@@ -90,7 +90,7 @@ void print_help() {
   std::printf(
       "睡鼠管家 v%s —— Windows 电源与定时计划管家\n"
       "\n"
-      "用法: hibernate-ctl.exe [选项]\n"
+      "用法: dormouse.exe [选项]\n"
       "\n"
       "选项:\n"
       "  --tray               启动即隐藏到托盘（仅 GUI 模式）\n"
@@ -133,15 +133,15 @@ void print_help() {
       "                           这类只能在用户机器上取到的问题留通道\n"
       "\n"
       "示例:\n"
-      "  hibernate-ctl.exe                       （默认启动图形界面）\n"
-      "  hibernate-ctl.exe --force-dpi=192       （在 1080p 屏上模拟 200%% 缩放）\n"
-      "  hibernate-ctl.exe --force-dpi=192 --screenshot=out.png\n",
-      HIBERNATE_CTL_VERSION);
+      "  dormouse.exe                       （默认启动图形界面）\n"
+      "  dormouse.exe --force-dpi=192       （在 1080p 屏上模拟 200%% 缩放）\n"
+      "  dormouse.exe --force-dpi=192 --screenshot=out.png\n",
+      DORMOUSE_VERSION);
 }
 
 }  // namespace
 
-#if !defined(HIBERNATE_CTL_NO_GUI)
+#if !defined(DORMOUSE_NO_GUI)
 namespace {
 
 // 抢单实例锁。已经有一个在跑 → 列出它的完整路径并返回 false。
@@ -150,7 +150,7 @@ namespace {
 // 句柄故意不释放 —— 活到进程退出，系统回收。
 bool acquire_single_instance() {
   static HANDLE instance_mutex = nullptr;
-  instance_mutex = ::CreateMutexW(nullptr, TRUE, L"Local\\hibernate-ctl.instance.v1");
+  instance_mutex = ::CreateMutexW(nullptr, TRUE, L"Local\\dormouse.instance.v1");
   if (instance_mutex == nullptr) return true;  // 建不出来就放行：能用比拦住重要
   if (::GetLastError() != ERROR_ALREADY_EXISTS) return true;
 
@@ -161,7 +161,7 @@ bool acquire_single_instance() {
     pe.dwSize = sizeof(pe);
     if (::Process32FirstW(snap, &pe)) {
       do {
-        if (::_wcsicmp(pe.szExeFile, L"hibernate-ctl.exe") != 0) continue;
+        if (::_wcsicmp(pe.szExeFile, L"dormouse.exe") != 0) continue;
         if (pe.th32ProcessID == ::GetCurrentProcessId()) continue;
         std::wstring path = pe.szExeFile;
         // QUERY_LIMITED_INFORMATION 对提权进程也够拿路径（不需要 PROCESS_VM_READ）。
@@ -224,7 +224,7 @@ int run_cli(int argc, char** argv) {
     }
     if (arg == "--version" || arg == "-v") {
       ensure_console();
-      std::printf("睡鼠管家 %s\n", HIBERNATE_CTL_VERSION);
+      std::printf("睡鼠管家 %s\n", DORMOUSE_VERSION);
       return 0;
     }
     if (arg == "--tray") {
@@ -345,7 +345,7 @@ int run_cli(int argc, char** argv) {
   // 同样放在设备身份 / 调度线程 / GUI 之前：不建窗、不注册任何东西，跑完即退出。
   if (debug_kill_pid != 0) {
     ensure_console();
-#if !defined(HIBERNATE_CTL_NO_GUI)
+#if !defined(DORMOUSE_NO_GUI)
     return gui::debug_kill_probe(debug_kill_pid);
 #else
     std::fprintf(stderr, "--debug-kill 需要 GUI 构建\n");
@@ -409,7 +409,7 @@ int run_cli(int argc, char** argv) {
     if (scheduler_thread.joinable()) scheduler_thread.join();
   };
 
-#if !defined(HIBERNATE_CTL_NO_GUI)
+#if !defined(DORMOUSE_NO_GUI)
   // 单实例（3.23.3）。
   //
   // 为什么必须有：本程序装的是**全局**低级钩子 + 全局热键，两个实例会各自装钩、各自吞键、
@@ -463,12 +463,12 @@ int run_cli(int argc, char** argv) {
 }
 
 // ---- 入口点分发 ----
-// 发布构建（HIBERNATE_CTL_GUI_SUBSYSTEM=ON，CMake 默认）：Windows GUI 子系统，
+// 发布构建（DORMOUSE_GUI_SUBSYSTEM=ON，CMake 默认）：Windows GUI 子系统，
 // 双击启动不分配控制台。CRT 不提供 argv，用 GetCommandLineW + CommandLineToArgvW
 // 自行取宽参并转 UTF-8 后交给 run_cli。文本输出路径（--help/--version/
 // 参数错误）仍由 ensure_console() 按需挂载控制台，故不会闪黑框。
 // 关闭 GUI 子系统（OFF，调试测试）则走普通 int main，控制台照常。
-#if defined(_WIN32) && defined(HIBERNATE_CTL_GUI_SUBSYSTEM)
+#if defined(_WIN32) && defined(DORMOUSE_GUI_SUBSYSTEM)
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
   int argc = 0;
   wchar_t** wargv = CommandLineToArgvW(GetCommandLineW(), &argc);

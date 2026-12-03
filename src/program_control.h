@@ -17,7 +17,7 @@ enum class StopMode { None, Graceful, Forced, TimedOut, Aborted };
 
 // 等待退出轮询的三态结果：只有 Exited 表示目标确实都退出了。
 // Aborted 与 TimedOut 必须区分 —— 前者不能在强制结束分支里被当成超时处理，
-// 否则用户关掉 hibernate-ctl 时会顺手强杀它托管的软件。
+// 否则用户关掉 dormouse 时会顺手强杀它托管的软件。
 enum class WaitOutcome { Exited, TimedOut, Aborted };
 
 struct LaunchResult {

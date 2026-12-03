@@ -1,6 +1,6 @@
 # cloud/ —— 官方 Supabase 远控插件（可选）
 
-睡鼠管家的远控是**可选插件**：默认构建（`HIBERNATE_CTL_REMOTE_BACKEND=none`）不含任何云端代码，纯本地运行。本目录是官方 Supabase v2 方案，其他后端（如 czblog 旧站 v1 协议）由各自仓库实现适配。
+睡鼠管家的远控是**可选插件**：默认构建（`DORMOUSE_REMOTE_BACKEND=none`）不含任何云端代码，纯本地运行。本目录是官方 Supabase v2 方案，其他后端（如 czblog 旧站 v1 协议）由各自仓库实现适配。
 
 ## 组成
 
@@ -11,9 +11,9 @@
 
 ```powershell
 cmake -S . -B build-paired -A x64 `
-  -DHIBERNATE_CTL_REMOTE_BACKEND=supabase `
-  "-DHIBERNATE_CTL_SUPABASE_URL=https://<项目>.supabase.co" `
-  "-DHIBERNATE_CTL_SUPABASE_KEY=<publishable key>"
+  -DDORMOUSE_REMOTE_BACKEND=supabase `
+  "-DDORMOUSE_SUPABASE_URL=https://<项目>.supabase.co" `
+  "-DDORMOUSE_SUPABASE_KEY=<publishable key>"
 cmake --build build-paired --config Release
 ```
 

@@ -5,7 +5,7 @@ alwaysApply: true
 
 # 项目基线
 
-Windows x64 托盘工具（C++17 + Win32），云控制台是 `cloud/web`（Vue 3 + TS + Vite），后端是 `cloud/supabase`，发布走 GitHub Actions。程序名固定 `hibernate-ctl.exe`（兼容既有配置与自动更新），**不要**因为改名而改动可执行文件名。
+Windows x64 托盘工具（C++17 + Win32），云控制台是 `cloud/web`（Vue 3 + TS + Vite），后端是 `cloud/supabase`，发布走 GitHub Actions。程序名 `dormouse.exe` / `dormouse-paired.exe`（3.26.0 由 hibernate-ctl 全面改名，配置目录 `%APPDATA%\dormouse` 首次启动自动迁移旧目录；自动升级通道由 czblog 侧重新登记指向 paired 新名）。改名已完成，**不要**再轻易改动可执行文件名。
 
 ## 构建与验证
 
@@ -42,4 +42,4 @@ CI 矩阵跑 Debug 与 Release 两套（`windows-2022`），**两套都必须能
 
 ## 默认离线
 
-默认构建 `HIBERNATE_CTL_REMOTE_BACKEND=none`，不编译任何云端代码。任何云端代码都必须放在 `supabase` 后端分支内，不能让离线构建依赖它。
+默认构建 `DORMOUSE_REMOTE_BACKEND=none`，不编译任何云端代码。任何云端代码都必须放在 `supabase` 后端分支内，不能让离线构建依赖它。

@@ -30,7 +30,7 @@ namespace taskbar_tip {
 
 namespace {
 
-constexpr wchar_t kClass[] = L"hibernate_ctl_taskbar_tip";
+constexpr wchar_t kClass[] = L"dormouse_taskbar_tip";
 
 constexpr int kPollMs = 120;         // 检测线程轮询间隔（光标是否在任务栏上，纯 Win32，很便宜）
 constexpr int kUiaThrottleMs = 220;  // UIA 命中节流：单次调用几十毫秒，不能按 120ms 打
@@ -1001,7 +1001,7 @@ void ensure_window() {
   // WS_EX_TRANSPARENT 点击穿透：它盖在任务栏按钮上方，绝不能吃掉用户点任务栏的那一下。
   g.hwnd = CreateWindowExW(
       WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
-      kClass, L"hibernate-ctl 占用提示", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, wc.hInstance,
+      kClass, L"dormouse 占用提示", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, wc.hInstance,
       nullptr);
 }
 

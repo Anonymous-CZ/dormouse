@@ -135,7 +135,7 @@ class PokeWindow {
 
   void show(int x, int y) {
     if (hwnd_ == nullptr) {
-      static const wchar_t* kClass = L"hibernate-ctl.screenshot.poke";
+      static const wchar_t* kClass = L"dormouse.screenshot.poke";
       static bool registered = false;
       if (!registered) {
         WNDCLASSEXW wc{};

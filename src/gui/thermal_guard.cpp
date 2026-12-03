@@ -37,7 +37,7 @@ void debug_log(const std::string& line) {
   if (debug_thermal_seconds() <= 0) return;
   wchar_t dir[MAX_PATH] = {};
   if (GetTempPathW(MAX_PATH, dir) == 0) return;
-  const std::wstring path = std::wstring(dir) + L"hibernate-ctl-thermal-debug.log";
+  const std::wstring path = std::wstring(dir) + L"dormouse-thermal-debug.log";
   std::ofstream out(path.c_str(), std::ios::app);
   if (!out) return;
   out << line << "\n";

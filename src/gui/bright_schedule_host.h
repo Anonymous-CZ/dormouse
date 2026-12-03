@@ -12,7 +12,7 @@
 //   工作线程（display_host）：串行执行真正的 DDC/WMI 写入，结果照既有 kMsgDisplayResult 回投。
 //   本模块**绝不**直接调 display::set_brightness —— 那会卡住整个窗口。
 //
-// 存储：%APPDATA%\hibernate-ctl\brightness-schedules.json（与 plans.json 同一取向：
+// 存储：%APPDATA%\dormouse\brightness-schedules.json（与 plans.json 同一取向：
 // 带 next_run / last_run 的运行数据不塞进人手改的 config.toml）。纯逻辑在
 // src/bright_schedule_store.h，可由单测独立链接。
 #pragma once

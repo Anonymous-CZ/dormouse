@@ -479,7 +479,7 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
   y += 8;
 
   // ── 页脚 ──
-  draw_text(gfx, std::string("hibernate-ctl ") + HIBERNATE_CTL_VERSION + " · 截图来自本机抓屏，"
+  draw_text(gfx, std::string("dormouse ") + DORMOUSE_VERSION + " · 截图来自本机抓屏，"
             "不联网",
             l_x, y, 5, p.text_tertiary);
   y += 24;
