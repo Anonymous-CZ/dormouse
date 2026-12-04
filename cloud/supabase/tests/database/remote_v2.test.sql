@@ -109,9 +109,9 @@ update dormouse_private.commands set created_at = clock_timestamp() - interval '
 set local role authenticated;
 do $$begin for i in 1..9 loop perform public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_set','{"level":25}'); end loop; end$$;
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_set','{"level":5}')$$,'54000','device command limit reached','eleventh outstanding command rejected');
--- 音量与显示族（3.26 / 3.27）：放在限额断言之后、撤销之前 —— 这里队列状态已不再被
--- 长度断言依赖，用独立 request_id 避免与原流程冲突。能力先经 poll 放宽（poll 会顺带
--- 取回一条在途命令，返回值不看）。
+-- 音量与显示族（3.26 / 3.27）：放在限额断言之后、撤销之前。校验类断言不入队；
+-- 成功入队前要先清掉填充用的 queued（见下面 update），否则在途仍满 10。
+-- 能力先经 poll 放宽（poll 会顺带取回一条在途命令，返回值不看）。
 set local role anon;
 do $$begin perform public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),array['volume_set','volume_step','volume_mute','monitor_off','monitor_on','set_brightness','get_brightness','diagnose_power']); end$$;
 reset role;
@@ -119,6 +119,11 @@ select throws_ok($$select public.send_command_v2(current_setting('test.device'):
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_step','{"delta":101}')$$,'22023','invalid delta','step out of range rejected');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_step','{"delta":0.5}')$$,'22023','invalid delta','fraction delta rejected');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_mute','{"mute":"true"}')$$,'22023','invalid mute','mute must be boolean');
+-- 上面的限额夹具留下 1 条 delivered + 9 条 queued，在途已满 10。校验失败在入队前就返回，
+-- 但成功入队仍计入同一上限（CI：remote_v2.test.sql:122 device command limit reached，计划 67 实际 50）。
+-- 只取消填充用的 queued；保留 delivered，撤销后「已下发变 unknown、新入队变 cancelled」仍成立。
+update dormouse_private.commands set status = 'cancelled'
+ where device_id = current_setting('test.device')::uuid and status = 'queued' and command = 'volume_set' and payload = '{"level":25}'::jsonb;
 select is(public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_mute','{}')->>'status','queued','mute without field enqueues');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'monitor_off','{"x":1}')$$,'22023','invalid payload','monitor_off rejects extra fields');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":101}')$$,'22023','invalid level','brightness out of range');
