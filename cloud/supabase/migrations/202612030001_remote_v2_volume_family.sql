@@ -1,7 +1,7 @@
 -- 3.26.0 音量族迁移：放宽 check_caps 到音量三条，send_command_v2 接受
 -- volume_step / volume_mute，给回执加结果字段。只追加，不重建 schema。
 -- czblog 侧复制本文件为晚于 202612020002 的迁移，并写上上游提交号。
--- 上游提交: <待填>
+-- 上游提交: d6aa461a966f4a18f86bd7965a462c88983f3f92（release 3.27.0 一并提交）
 begin;
 
 -- 回执结果：小对象，<=4KB。旧行 result 为 null，兼容 3.25 客户端。
@@ -9,7 +9,7 @@ alter table dormouse_private.commands add column if not exists result jsonb;
 
 -- 能力白名单：本期只放音量族。去重 + 固定顺序，客户端与数据库用同一顺序，
 -- 避免每次轮询都把能力重写一遍并取消在途命令。
-create function dormouse_private.check_caps(caps text[]) returns text[] language plpgsql immutable set search_path = pg_catalog as $$
+create or replace function dormouse_private.check_caps(caps text[]) returns text[] language plpgsql immutable set search_path = pg_catalog as $$
 declare
   allowed text[] := array['volume_set','volume_step','volume_mute'];
   out text[] := array[]::text[];
