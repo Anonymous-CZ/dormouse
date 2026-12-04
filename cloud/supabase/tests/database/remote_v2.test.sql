@@ -129,7 +129,9 @@ select throws_ok($$select public.send_command_v2(current_setting('test.device'):
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":101}')$$,'22023','invalid level','brightness out of range');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":40,"monitorIndex":32}')$$,'22023','invalid monitorIndex','monitorIndex out of range');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":"40"}')$$,'22023','invalid payload','brightness level cannot be string');
-select is(public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":40,"monitorIndex":-1}'->>'status'),'queued','brightness with monitorIndex -1 enqueues');
+-- ->> 比函数调用的逗号更紧。不给整次调用加括号时，它会绑到未知类型的字面量上，
+-- json/jsonb 两个 ->> 重载都匹配，报 operator is not unique（CI 停在本行，计划 67 实际 55）。
+select is((public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":40,"monitorIndex":-1}'))->>'status','queued','brightness with monitorIndex -1 enqueues');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'owner revokes device');
 select is((select item->>'status' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.delivered')),'unknown','revoking after delivery preserves uncertainty');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'repeated revocation succeeds');
