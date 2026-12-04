@@ -65,15 +65,15 @@ select is((select status from dormouse_private.commands where id=current_setting
 -- （security definer）回读，不直接查私有表 —— anon 角色对 dormouse_private 无权限。
 set local role anon;
 select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'succeeded','{"reason":"applied"}')->>'result','{"reason":"applied"}'::jsonb::text,'result stored on receipt');
-set local role authenticated;
-select is((select item->>'result' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.cmd')),'{"reason":"applied"}'::jsonb::text,'history returns result');
 set local role anon;
 select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'succeeded')->>'status','succeeded','successful receipt recorded');
 select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'succeeded')->>'status','succeeded','duplicate receipt is idempotent');
-select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'failed'),jsonb_build_object('command_id',current_setting('test.cmd'),'status','succeeded','result',null::jsonb),'conflicting receipt returns recorded terminal result');
+select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'failed'),jsonb_build_object('command_id',current_setting('test.cmd'),'status','succeeded','result','{"reason":"applied"}'::jsonb),'conflicting receipt returns recorded terminal result');
 select is(public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token')),null::jsonb,'acknowledged command leaves queue');
 set local request.jwt.claim.sub = '4a000000-0000-4000-8000-000000000001';
 set local role authenticated;
+-- 历史回读 result（放在 sub 恢复之后：前面隔离测试把 sub 切到 0002，期间不能查属主 RPC）。
+select is((select item->>'result' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.cmd')),'{"reason":"applied"}'::jsonb::text,'history returns result');
 do $$begin perform set_config('test.stale',public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_set','{"level":100}')->>'command_id',true); end$$;
 reset role;
 update dormouse_private.commands set expires_at = clock_timestamp() - interval '1 second' where id = current_setting('test.stale')::uuid;
