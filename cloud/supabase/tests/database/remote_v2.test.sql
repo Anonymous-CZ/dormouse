@@ -142,7 +142,7 @@ reset role;
 update dormouse_private.commands set status = 'cancelled'
  where device_id = current_setting('test.device')::uuid and status = 'queued' and command = 'volume_set' and payload = '{"level":25}'::jsonb;
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'hibernate','{"x":1}')$$,'22023','invalid payload','hibernate rejects extra fields');
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'schedule_cancel','{}')$$,'22023','invalid payload','schedule_cancel missing id');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'schedule_cancel','{}')$$,'22023','missing id','schedule_cancel missing id');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_wake_keep_awake','{"minutes":721}')$$,'22023','invalid minutes','keep awake out of range');
 select is((public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'hibernate','{}'))->>'status','queued','hibernate enqueues');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'owner revokes device');

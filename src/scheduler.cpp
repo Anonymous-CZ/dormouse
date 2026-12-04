@@ -589,12 +589,13 @@ void SchedulerApp::tick() {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       bool fired = false;
+      // 不 break：同一拍里可能有多个句柄同时到点，每个都要置 fired_reported —— 第 0.5) 步
+      // 的续排判据读的就是这个持久标记，漏标的那条要等下一拍才能续排。
       for (auto& w : wakes_) {
         if (w.fired_reported) continue;  // 同一个句柄只上报一次（见 WakeTimer::fired_reported）
         if (now >= w.due_at_ms && power::wake_timer_signaled(w.handle)) {
           w.fired_reported = true;
           fired = true;
-          break;
         }
       }
       act = wake_keepawake::evaluate(fired, wake_keepawake::default_minutes(), now, keep_awake_);
@@ -638,8 +639,12 @@ void SchedulerApp::tick() {
         if (s.status != Status::Armed && s.status != Status::Scheduled) continue;
         const WakeTimer* timer = find_wake_timer_locked(s.id);
         const bool timer_present = timer != nullptr;
-        const bool fired = timer_present && now >= timer->due_at_ms &&
-                           power::wake_timer_signaled(timer->handle);
+        // 「这个句柄已经响过」只认第 0) 步落下的 fired_reported，**不要**在这里重新查
+        // wake_timer_signaled：定时器 signaling 相对 due 有毫秒级滞后，同一拍里第 0) 步可能
+        // 先查到「还没响」，而这里再查已经变成「响过」。那样续排会在保持清醒判定还没消费到
+        // 这次触发时就换掉句柄，窗口永远起不来（CI Debug 上偶发、本地难复现的症状）。
+        // fired_reported 一旦置位就代表「响过」这一事实，直到 3) 回收句柄为止。
+        const bool fired = timer_present && timer->fired_reported;
         const bool repeating = wake_repeat::is_repeating(s.repeat_spec());
         if (repeating) {
           // 续排判据与单测共用同一份纯逻辑（wake_repeat::should_rearm）：
