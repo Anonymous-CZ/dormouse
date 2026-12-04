@@ -4,7 +4,7 @@ set local search_path = public, extensions, pg_catalog;
 -- 断言条数必须与下面这句一致：每条以 select ok/is/throws_ok/matches 开头的语句算一条。
 -- 增删断言后请重新数一遍（本仓库踩过 plan 与实际不符：plan 写 67 而只有 63 条，
 -- 表现为 "You planned 67 tests but ran 63"，全部通过也会判 FAIL）。
-select plan(63);
+select plan(67);
 
 -- Fixed users and transaction-local settings keep the fixture independent of existing data.
 insert into auth.users(id) values ('4a000000-0000-4000-8000-000000000001'), ('4a000000-0000-4000-8000-000000000002');
@@ -135,6 +135,16 @@ select throws_ok($$select public.send_command_v2(current_setting('test.device'):
 -- ->> 比函数调用的逗号更紧。不给整次调用加括号时，它会绑到未知类型的字面量上，
 -- json/jsonb 两个 ->> 重载都匹配，报 operator is not unique（CI 停在本行，计划 67 实际 55）。
 select is((public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":40,"monitorIndex":-1}'))->>'status','queued','brightness with monitorIndex -1 enqueues');
+-- 电源族（3.28）：能力再放宽到电源七条。校验类断言不入队；成功入队前先清 queued。
+set local role anon;
+do $$begin perform public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),array['volume_set','volume_step','volume_mute','monitor_off','monitor_on','set_brightness','get_brightness','diagnose_power','hibernate','sleep','wake','schedule_create','schedule_cancel','status_refresh','set_wake_keep_awake']); end$$;
+reset role;
+update dormouse_private.commands set status = 'cancelled'
+ where device_id = current_setting('test.device')::uuid and status = 'queued' and command = 'volume_set' and payload = '{"level":25}'::jsonb;
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'hibernate','{"x":1}')$$,'22023','invalid payload','hibernate rejects extra fields');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'schedule_cancel','{}')$$,'22023','invalid payload','schedule_cancel missing id');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_wake_keep_awake','{"minutes":721}')$$,'22023','invalid minutes','keep awake out of range');
+select is((public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'hibernate','{}'))->>'status','queued','hibernate enqueues');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'owner revokes device');
 select is((select item->>'status' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.delivered')),'unknown','revoking after delivery preserves uncertainty');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'repeated revocation succeeds');

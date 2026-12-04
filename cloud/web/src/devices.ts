@@ -77,6 +77,32 @@ export function diagnosePower(id: string, requestId: string) {
     p_device_id: id, p_request_id: requestId, p_command: 'diagnose_power', p_payload: {},
   })
 }
+export function sendPower(id: string, requestId: string, command: 'hibernate' | 'sleep' | 'status_refresh') {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: command, p_payload: {},
+  })
+}
+export function sendWake(id: string, requestId: string, payload: Record<string, unknown> = {}) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'wake', p_payload: payload,
+  })
+}
+export function sendScheduleCreate(id: string, requestId: string, payload: Record<string, unknown>) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'schedule_create', p_payload: payload,
+  })
+}
+export function sendScheduleCancel(id: string, requestId: string, scheduleId: string) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'schedule_cancel', p_payload: { id: scheduleId },
+  })
+}
+export function sendWakeKeepAwake(id: string, requestId: string, minutes: number) {
+  if (!Number.isInteger(minutes) || minutes < 0 || minutes > 720) throw new Error('保持清醒时长必须为 0–720 的整数')
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'set_wake_keep_awake', p_payload: { minutes },
+  })
+}
 
 export function intentKey(user: string, device: string) {
   return `dormouse:${url}:${user}:${device}:volume_set`

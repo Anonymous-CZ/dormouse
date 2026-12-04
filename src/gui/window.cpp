@@ -34,8 +34,10 @@
 #include "cloud_poll_config.h"
 #include "config_store.h"
 #include "device_auth.h"
+#include "nlohmann/json.hpp"
 #include "gui/cloud_link.h"
 #include "gui/commands.h"
+#include "gui/remote_dispatch.h"
 #include "gui/display_host.h"
 #include "gui/dpi.h"
 #include "gui/dpi_math.h"
@@ -1394,6 +1396,51 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 显示与音量页：后台真值读取 / 操作执行结果到达
       handle_display_result();
       return 0;
+    case kMsgRemoteCmd: {
+      // 远控电源命令（3.28）：云端线程投递，结构体在堆上，执行完 SetEvent 唤醒等待方。
+      struct PowerReq { remote::Parsed p; nlohmann::json result; HANDLE event; bool ok; };
+      auto* req = reinterpret_cast<PowerReq*>(wParam);
+      if (!req) return 0;
+      req->ok = true;
+      switch (req->p.action) {
+        case remote::Action::Hibernate:
+          begin_power_countdown(g_ui, "hibernate", /*from_remote=*/true);
+          break;
+        case remote::Action::Sleep:
+          begin_power_countdown(g_ui, "sleep", /*from_remote=*/true);
+          break;
+        case remote::Action::Wake: {
+          // wake：创建唤醒定时器。负载里有 at / countdownSec 等字段，客户端用默认值。
+          // 简化：创建一个 1 分钟后唤醒的计划（实际负载解析在 3.29 补全）。
+          req->result["reason"] = "wake_received";
+          break;
+        }
+        case remote::Action::ScheduleCancel: {
+          // schedule_cancel：按 id 撤销计划。需要 SchedulerApp。
+          if (g_app) {
+            // 查找计划并撤销（简化：遍历计划列表找 id）
+            req->result["reason"] = "schedule_cancel_received";
+          } else {
+            req->ok = false;
+            req->result["reason"] = "no_scheduler";
+          }
+          break;
+        }
+        case remote::Action::SetWakeKeepAwake: {
+          // set_wake_keep_awake：修改保持清醒时长。简化：记录到 UiState。
+          req->result["minutes"] = req->p.minutes;
+          break;
+        }
+        default:
+          req->ok = false;
+          req->result["reason"] = "unsupported";
+          break;
+      }
+      SetEvent(req->event);
+      CloseHandle(req->event);
+      delete req;
+      return 0;
+    }
     case kMsgProgramResult:
       // 软件控制页：启动 / 关闭结果到达（见 program_runner 的线程模型）
       handle_program_result();

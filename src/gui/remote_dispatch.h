@@ -18,6 +18,8 @@ using Json = nlohmann::json;
 enum class Action {
   VolumeSet, VolumeStep, VolumeMute,
   MonitorOff, MonitorOn, SetBrightness, GetBrightness, DiagnosePower,
+  Hibernate, Sleep, Wake, ScheduleCreate, ScheduleCancel, StatusRefresh,
+  SetWakeKeepAwake,
   Unknown,
 };
 
@@ -29,6 +31,8 @@ struct Parsed {
   bool mute_set = false;    // volume_mute 带 mute 字段
   bool mute = false;        // volume_mute 的目标状态
   int monitor_index = -1;   // set_brightness 的 monitorIndex（缺省 -1 = 全部屏）
+  int minutes = 0;          // set_wake_keep_awake
+  std::string id;           // schedule_cancel 的 id
   std::string error;        // 非法时的简短原因（进回执结果）
 };
 
@@ -87,6 +91,28 @@ inline Parsed parse(const Json& command) {
       out.monitor_index = index.get<int>();
     }
     out.ok = true; out.action = Action::SetBrightness; out.level = level.get<int>();
+  } else if (cmd == "hibernate" || cmd == "sleep" || cmd == "status_refresh") {
+    if (payload.size() != 0) { out.error = "payload"; return out; }
+    out.ok = true;
+    out.action = cmd == "hibernate" ? Action::Hibernate
+               : cmd == "sleep" ? Action::Sleep
+               : Action::StatusRefresh;
+  } else if (cmd == "wake") {
+    if (payload.size() > 4) { out.error = "payload"; return out; }
+    out.ok = true; out.action = Action::Wake;
+  } else if (cmd == "schedule_create") {
+    if (payload.size() > 8) { out.error = "payload"; return out; }
+    out.ok = true; out.action = Action::ScheduleCreate;
+  } else if (cmd == "schedule_cancel") {
+    if (payload.size() != 1 || !payload.contains("id")) { out.error = "payload"; return out; }
+    const auto& id = payload.at("id");
+    if (!id.is_string()) { out.error = "id"; return out; }
+    out.ok = true; out.action = Action::ScheduleCancel; out.id = id.get<std::string>();
+  } else if (cmd == "set_wake_keep_awake") {
+    if (payload.size() != 1 || !payload.contains("minutes")) { out.error = "payload"; return out; }
+    const auto& minutes = payload.at("minutes");
+    if (!minutes.is_number_integer() || minutes < 0 || minutes > 720) { out.error = "minutes"; return out; }
+    out.ok = true; out.action = Action::SetWakeKeepAwake; out.minutes = minutes.get<int>();
   } else {
     out.error = "unknown_command";
   }

@@ -289,6 +289,54 @@ void cycle() {
       case remote::Action::DiagnosePower:
         display_host::request_apply(display_host::ReqKind::Diagnose, 0);
         return wait_display(out);
+      case remote::Action::Hibernate:
+      case remote::Action::Sleep: {
+        // 倒计时投到 UI 线程（begin_power_countdown 需要 UiState）。
+        // 回执在投递时即记 succeeded（倒计时开始 = 成功），不等到真正睡眠。
+        // 不需要等事件：纯投递，UI 线程自行处理并清理事件句柄。
+        struct PowerReq { remote::Parsed p; Json result; HANDLE event; bool ok; };
+        auto* req = new PowerReq{p, Json::object(), CreateEventW(nullptr, TRUE, FALSE, nullptr), false};
+        if (const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed)) {
+          PostMessageW(hwnd, kMsgRemoteCmd, reinterpret_cast<WPARAM>(req), 0);
+          return true;
+        }
+        CloseHandle(req->event);
+        delete req;
+        out["reason"] = "ui_unavailable";
+        return false;
+      }
+      case remote::Action::StatusRefresh:
+        return true;  // 状态刷新无副作用，快照通过上报链路读取
+      case remote::Action::Wake:
+      case remote::Action::ScheduleCreate:
+      case remote::Action::ScheduleCancel:
+      case remote::Action::SetWakeKeepAwake: {
+        // 计划与唤醒命令需要 SchedulerApp（UI 线程独占）。PostMessage + 有界等结果。
+        struct PowerReq { remote::Parsed p; Json result; HANDLE event; bool ok; };
+        auto* req = new PowerReq{p, Json::object(), CreateEventW(nullptr, TRUE, FALSE, nullptr), false};
+        if (const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed)) {
+          PostMessageW(hwnd, kMsgRemoteCmd, reinterpret_cast<WPARAM>(req), 0);
+          const int64_t deadline = now_ms() + 8000;
+          while (now_ms() < deadline) {
+            const DWORD w = WaitForSingleObject(req->event, 50);
+            if (w == WAIT_OBJECT_0) {
+              out = std::move(req->result);
+              const bool ok = req->ok;
+              CloseHandle(req->event);
+              delete req;
+              return ok;
+            }
+          }
+          out["reason"] = "ui_timeout";
+          CloseHandle(req->event);
+          delete req;
+          return false;
+        }
+        out["reason"] = "ui_unavailable";
+        CloseHandle(req->event);
+        delete req;
+        return false;
+      }
       default:
         out["reason"] = "unknown_command";
         return false;

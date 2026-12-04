@@ -61,7 +61,6 @@ void test_parse() {
   CHECK(!parse(cmd("volume_mute", {{"mute", true}, {"x", 1}})).ok, "volume_mute 多余字段");
 
   CHECK(!parse(cmd("shutdown", {})).ok, "shutdown 永不恢复");
-  CHECK(!parse(cmd("hibernate", {})).ok, "3.27 未放行的电源命令");
 
   CHECK(parse(cmd("monitor_off", Json::object())).action == Action::MonitorOff, "monitor_off 动作");
   CHECK(parse(cmd("monitor_on", Json::object())).action == Action::MonitorOn, "monitor_on 动作");
@@ -80,6 +79,30 @@ void test_parse() {
 
   CHECK(!parse(Json::object({{"payload", {}}})).ok, "缺 command");
   CHECK(!parse(Json::object({{"command", "volume_set"}})).ok, "缺 payload");
+}
+
+void test_parse_power() {
+  CHECK(parse(cmd("hibernate", Json::object())).action == Action::Hibernate, "hibernate 动作");
+  CHECK(parse(cmd("sleep", Json::object())).action == Action::Sleep, "sleep 动作");
+  CHECK(parse(cmd("status_refresh", Json::object())).action == Action::StatusRefresh, "status_refresh 动作");
+  CHECK(!parse(cmd("hibernate", {{"x", 1}})).ok, "hibernate 拒绝多余字段");
+
+  CHECK(parse(cmd("wake", Json::object())).action == Action::Wake, "wake 动作");
+  CHECK(parse(cmd("wake", {{"at", "2026-12-04T10:00:00Z"}})).ok, "wake 带 at 字段");
+
+  CHECK(parse(cmd("schedule_create", Json::object())).action == Action::ScheduleCreate, "schedule_create 动作");
+  CHECK(parse(cmd("schedule_create", {{"action", "hibernate"},{"at", 1000}})).ok, "schedule_create 带字段");
+
+  CHECK(parse(cmd("schedule_cancel", {{"id", "abc"}})).action == Action::ScheduleCancel, "schedule_cancel 动作");
+  CHECK(parse(cmd("schedule_cancel", {{"id", "abc"}})).id == "abc", "schedule_cancel id");
+  CHECK(!parse(cmd("schedule_cancel", Json::object())).ok, "schedule_cancel 缺 id");
+  CHECK(!parse(cmd("schedule_cancel", {{"id", 123}})).ok, "schedule_cancel id 非字符串");
+
+  CHECK(parse(cmd("set_wake_keep_awake", {{"minutes", 30}})).action == Action::SetWakeKeepAwake, "set_wake_keep_awake 动作");
+  CHECK(parse(cmd("set_wake_keep_awake", {{"minutes", 30}})).minutes == 30, "set_wake_keep_awake minutes");
+  CHECK(!parse(cmd("set_wake_keep_awake", {{"minutes", 721}})).ok, "set_wake_keep_awake 越界");
+  CHECK(!parse(cmd("set_wake_keep_awake", {{"minutes", 0.5}})).ok, "set_wake_keep_awake 小数");
+  CHECK(!parse(cmd("set_wake_keep_awake", Json::object())).ok, "set_wake_keep_awake 缺 minutes");
 }
 
 void test_receipt_status() {
@@ -150,6 +173,7 @@ void test_exec_failed() {
 
 int main() {
   test_parse();
+  test_parse_power();
   test_receipt_status();
   test_result_payload();
   test_redelivery();

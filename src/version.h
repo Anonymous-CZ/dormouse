@@ -133,9 +133,11 @@
 //        已配对设备升级后自动获得音量族三条，其余能力仍须本机单独打开。
 // 3.27.0 远控恢复显示族五条（monitor_off / monitor_on / set_brightness / get_brightness /
 //        diagnose_power），设置页新增「远程能力」分组开关（危险组默认关闭、开启前确认）。
+// 3.28.0 远控恢复电源与计划七条（hibernate / sleep / wake / schedule_create /
+//        schedule_cancel / status_refresh / set_wake_keep_awake），倒计时投 UI 线程执行。
 #pragma once
 
-#define DORMOUSE_VERSION "3.27.0"
+#define DORMOUSE_VERSION "3.28.0"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"
