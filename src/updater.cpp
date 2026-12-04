@@ -69,56 +69,95 @@ bool is_newer_version(const std::string& candidate, const std::string& current) 
 
 namespace {
 
-// 从 JSON 对象抽取发布字段。
-bool release_from_object(const nlohmann::json& obj, ReleaseInfo& out,
-                         std::string& error) {
+// 从 GitHub release 对象里挑出 asset_name 对应的资产并填好 ReleaseInfo。
+bool release_from_github(const nlohmann::json& obj, const std::string& asset_name,
+                         ReleaseInfo& out, std::string& error) {
   if (!obj.is_object()) {
     error = "release entry is not an object";
     return false;
   }
-  if (!obj.contains("version") || !obj.at("version").is_string() ||
-      obj.at("version").get<std::string>().empty()) {
-    error = "missing version";
+  // /releases/latest 只返回非 draft、非 prerelease 的记录，正常不会命中这两条；
+  // 但发布后被改回 draft / 标成预发布时会命中，必须挡住 —— 否则会把一个不该发的
+  // 版本推给用户。
+  if (obj.contains("draft") && obj.at("draft").is_boolean() && obj.at("draft").get<bool>()) {
+    error = "latest release is a draft";
     return false;
   }
-  if (!obj.contains("download_url") || !obj.at("download_url").is_string()) {
-    error = "missing download_url";
+  if (obj.contains("prerelease") && obj.at("prerelease").is_boolean() &&
+      obj.at("prerelease").get<bool>()) {
+    error = "latest release is a prerelease";
     return false;
   }
-  out.version = obj.at("version").get<std::string>();
-  out.url = obj.at("download_url").get<std::string>();
+  if (!obj.contains("tag_name") || !obj.at("tag_name").is_string() ||
+      obj.at("tag_name").get<std::string>().empty()) {
+    error = "missing tag_name";
+    return false;
+  }
+  out.version = obj.at("tag_name").get<std::string>();
   out.notes.clear();
-  if (obj.contains("changelog") && obj.at("changelog").is_string()) {
-    out.notes = obj.at("changelog").get<std::string>();
+  if (obj.contains("body") && obj.at("body").is_string()) {
+    out.notes = obj.at("body").get<std::string>();
   }
+
+  // 资产按**精确文件名**挑（见 updater.h 的说明：挑错资产等于把用户换成另一个变体）。
+  const nlohmann::json* asset = nullptr;
+  if (obj.contains("assets") && obj.at("assets").is_array()) {
+    for (const auto& candidate : obj.at("assets")) {
+      if (!candidate.is_object() || !candidate.contains("name") ||
+          !candidate.at("name").is_string()) {
+        continue;
+      }
+      if (candidate.at("name").get<std::string>() == asset_name) {
+        asset = &candidate;
+        break;
+      }
+    }
+  }
+  if (asset == nullptr) {
+    error = "asset not found in release: " + asset_name;
+    return false;
+  }
+  if (!asset->contains("browser_download_url") ||
+      !asset->at("browser_download_url").is_string()) {
+    error = "asset has no browser_download_url";
+    return false;
+  }
+  out.url = asset->at("browser_download_url").get<std::string>();
+
   out.size = 0;
-  if (obj.contains("file_size") && obj.at("file_size").is_number()) {
-    const double sz = obj.at("file_size").get<double>();
+  if (asset->contains("size") && asset->at("size").is_number()) {
+    const double sz = asset->at("size").get<double>();
     out.size = sz > 0 ? static_cast<uint64_t>(sz) : 0;
   }
-  // sha256 当前表里没有此列；字段一旦出现即参与校验（向前兼容）。
+
+  // digest 形如 "sha256:<hex>"。其它算法（未来可能出现）一律不认：宁可跳过校验，
+  // 也不能拿一个非 sha256 的值去和本地 sha256 比 —— 那会恒定报「sha256 mismatch」。
   out.sha256.clear();
-  if (obj.contains("sha256") && obj.at("sha256").is_string()) {
-    out.sha256 = obj.at("sha256").get<std::string>();
+  if (asset->contains("digest") && asset->at("digest").is_string()) {
+    const std::string digest = asset->at("digest").get<std::string>();
+    const std::string prefix = "sha256:";
+    if (digest.size() > prefix.size() && digest.compare(0, prefix.size(), prefix) == 0) {
+      out.sha256 = digest.substr(prefix.size());
+    }
   }
   return true;
 }
 
 }  // namespace
 
-bool parse_release_json(const std::string& body, ReleaseInfo& out, std::string& error) {
+bool parse_github_release(const std::string& body, const std::string& asset_name,
+                          ReleaseInfo& out, std::string& error) {
+  if (asset_name.empty()) {
+    error = "asset name is not configured";
+    return false;
+  }
   try {
     const nlohmann::json j = nlohmann::json::parse(body);
-    if (j.is_object()) return release_from_object(j, out, error);
-    if (j.is_array()) {
-      if (j.empty()) {
-        error = "empty release list";
-        return false;
-      }
-      return release_from_object(j.front(), out, error);
+    if (!j.is_object()) {
+      error = "unexpected release json shape";
+      return false;
     }
-    error = "unexpected release json shape";
-    return false;
+    return release_from_github(j, asset_name, out, error);
   } catch (const std::exception& e) {
     error = std::string("json parse failed: ") + e.what();
     return false;
@@ -135,19 +174,19 @@ std::string resolve_download_url(const std::string& download_url, const std::str
   return base + download_url;
 }
 
-bool is_empty_release_list(const std::string& body) {
-  const size_t b = body.find_first_not_of(" \t\r\n");
-  if (b == std::string::npos) return false;  // 空串不是空列表（网络/解析错误）
-  const size_t e = body.find_last_not_of(" \t\r\n");
-  return body.substr(b, e - b + 1) == "[]";
-}
-
 // ---- 模块开关 ----
 
 bool enabled() {
-  const char* url = DORMOUSE_SUPABASE_URL;
-  const char* key = DORMOUSE_SUPABASE_KEY;
-  return url != nullptr && url[0] != '\0' && key != nullptr && key[0] != '\0';
+  // 刻意**不**只看仓库是否配置：升级是「下载文件改名自替换」，一个离线构建一旦拿到
+  // 升级模块，就会去下载 paired EXE 把用户悄悄换成带远控的构建。因此这里要求本构建
+  // 本身就是远控变体（DORMOUSE_REMOTE 由 CMake 在 supabase 后端时定义）。
+#ifndef DORMOUSE_REMOTE
+  return false;
+#else
+  const char* repo = DORMOUSE_UPDATE_REPO;
+  const char* asset = DORMOUSE_UPDATE_ASSET;
+  return repo != nullptr && repo[0] != '\0' && asset != nullptr && asset[0] != '\0';
+#endif
 }
 
 // ---- 工作线程 ----
@@ -182,6 +221,14 @@ bool g_install_pending = false;
 
 std::atomic<uint64_t> g_progress_done{0};
 std::atomic<uint64_t> g_progress_total{0};
+
+// 发布记录的 ETag 与上一次解析结果（仅工作线程读写，无需加锁）。
+// 为什么值得缓存：GitHub 匿名配额只有 60 次/小时/IP，而 304 响应**不消耗配额**。
+// 缓存 ETag 后，版本没变的那些检查（24h 自动检查的大多数）全部走 304，
+// 相当于把配额压力降到接近零；只有真的发了新版才会拿到新 body。
+std::string g_release_etag;
+bool g_release_cached = false;
+ReleaseInfo g_release_cache;
 
 // 升级残留清理的重试窗口：0 = 无残留/已放弃，非 0 = 截止时刻（epoch_ms 基准）。
 // 只在 UI 线程读写（updater 工作线程不碰它），见 updater.h 的 tick_cleanup 说明。
@@ -235,29 +282,51 @@ void deliver_install(const InstallOutcome& oc) {
   if (g_msg_hwnd != nullptr) PostMessageW(g_msg_hwnd, g_msg_done, 0, 0);
 }
 
+// 拉一次最新发布记录并解析（工作线程）。成功时填好 out（含 https 护栏）。
+// 失败返回 false，error 携带原因。ETag 命中（304）时直接复用上次解析结果。
+bool fetch_latest_release(ReleaseInfo& out, std::string& error) {
+  std::string body;
+  bool not_modified = false;
+  if (!http_client::github_latest_release(DORMOUSE_UPDATE_REPO, g_release_etag, not_modified,
+                                         body, error)) {
+    return false;
+  }
+  if (not_modified) {
+    // 304：内容与上次一致。不消耗匿名配额，因此这里不重新解析。
+    if (!g_release_cached) {
+      // 理论上不会发生（首次请求必然 200），但 ETag 是服务端给的，真出现了说明
+      // 服务端行为异常 —— 报出来比静默当「无更新」安全。
+      error = "release not modified but no cached record";
+      return false;
+    }
+    out = g_release_cache;
+    return true;
+  }
+  ReleaseInfo rel;
+  if (!parse_github_release(body, DORMOUSE_UPDATE_ASSET, rel, error)) return false;
+  rel.url = resolve_download_url(rel.url, "");
+  if (rel.url.empty()) {
+    // 资产直链不是 https：拒绝安装。不按「无更新」吞掉 —— 这不是「有意停更」，
+    // 而是发布产物有问题，必须让用户看得见。
+    error = "asset download url must be https";
+    return false;
+  }
+  g_release_cache = rel;
+  g_release_cached = true;
+  out = rel;
+  return true;
+}
+
 // 一次云端版本检查（工作线程）。
 void perform_check() {
   CheckOutcome oc;
-  std::string body;
-  std::string err;
   ReleaseInfo rel;
-  if (!http_client::get_latest_release(body, err)) {
-    oc.error = err;
-  } else if (is_empty_release_list(body)) {
-    // 服务端无记录（站点有意停止托管本程序）：按「已是最新版本」处理。
-    // 手动检查的提示语落在「已是最新版本」，而不是「检查更新失败：empty release list」。
-  } else if (!parse_release_json(body, rel, err)) {
+  std::string err;
+  if (!fetch_latest_release(rel, err)) {
     oc.error = err;
   } else {
-    rel.url = resolve_download_url(rel.url, DORMOUSE_SITE_URL);
-    if (rel.url.empty()) {
-      // 记录存在但下载地址不可用（站点护栏下该通道只下发合法 https 记录，
-      // 地址缺失或相对路径且未配置站点 Origin）：同样按「无更新」处理 ——
-      // 宁可漏提示，不可把站点有意停更报成「检查更新失败」。
-    } else {
-      oc.found_newer = is_newer_version(rel.version, DORMOUSE_VERSION);
-      oc.release = rel;
-    }
+    oc.found_newer = is_newer_version(rel.version, DORMOUSE_VERSION);
+    oc.release = rel;
   }
   deliver_check(oc);
 }
@@ -303,20 +372,15 @@ bool swap_binary(const std::wstring& exe_path, const std::wstring& new_path,
 
 // 安装前重新拉取一次发布记录（工作线程）。
 // 为什么要重拉：UI 里缓存的 ReleaseInfo 来自最近一次版本检查，而用户可能隔了很久才点
-// 「立即升级」（对话框一直挂着、点了「稍后」再从设置页打开、或程序收在托盘里）。发布
-// 记录的 download_url 通常是固定文件名（如 /downloads/dormouse.exe），期间只要又发过
-// 版本，站点上的产物就已经被新版覆盖，缓存的 file_size / sha256 全部对不上 —— 直接按缓存
-// 下载必然卡在体积校验（「安装包体积不符」），表现就是「跨越多个版本后升级必定失败」。
+// 「立即升级」（对话框一直挂着、点了「稍后」再从设置页打开、或程序收在托盘里）。资产是
+// 固定文件名，期间只要又发过版本，云端那份就已经指向新版，缓存里的 size / sha256
+// 全部对不上 —— 直接按缓存下载必然卡在体积/哈希校验，表现就是「跨越多个版本后升级必定失败」。
 // 返回 false 表示这次没拉到（网络抖动 / 解析失败 / 地址不可用），调用方沿用缓存继续安装，
 // 不让一次抖动把用户已经点下的升级彻底断掉。
 bool refresh_release(ReleaseInfo& rel) {
-  std::string body;
-  std::string err;
   ReleaseInfo fresh;
-  if (!http_client::get_latest_release(body, err)) return false;
-  if (!parse_release_json(body, fresh, err)) return false;
-  fresh.url = resolve_download_url(fresh.url, DORMOUSE_SITE_URL);
-  if (fresh.url.empty()) return false;
+  std::string err;
+  if (!fetch_latest_release(fresh, err)) return false;
   rel = fresh;
   return true;
 }

@@ -71,9 +71,16 @@ inline bool process_volume_delivery(Json& session, const Json& command, const st
 
 // ---- 升级推送（updater 模块使用）----
 
-// 调用匿名 RPC get_latest_release('cpp')，out_body 为原始 JSON 文本。
-// 端点未配置 / 网络失败返回 false（out_error 携带摘要）。
-bool get_latest_release(std::string& out_body, std::string& out_error);
+// 取 GitHub Releases 的最新发布记录（GET /repos/{repo}/releases/latest）。
+// out_body 为原始 JSON 文本。
+//
+// ETag 条件请求：inout_etag 非空时带 If-None-Match；服务器回 304 时返回 true 且
+// out_not_modified 置真、out_body 留空 —— **304 不消耗匿名配额**（实测），因此
+// 24h 一次的自动检查在版本没变时近乎零成本。拿到新 ETag 时写回 inout_etag。
+// 仓库地址非法 / 网络失败 / 非 2xx（且非 304）返回 false（out_error 携带摘要）。
+bool github_latest_release(const std::string& repo, std::string& inout_etag,
+                           bool& out_not_modified, std::string& out_body,
+                           std::string& out_error);
 
 // 通用 HTTPS 流式下载（升级包）。url 必须是 https 绝对地址；dest 为 UTF-16 目标
 // 路径（已存在则覆盖）。max_bytes 为防御性体积上限；progress(done, total) 在

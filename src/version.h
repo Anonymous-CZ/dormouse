@@ -135,9 +135,14 @@
 //        diagnose_power），设置页新增「远程能力」分组开关（危险组默认关闭、开启前确认）。
 // 3.28.0 远控恢复电源与计划七条（hibernate / sleep / wake / schedule_create /
 //        schedule_cancel / status_refresh / set_wake_keep_awake），倒计时投 UI 线程执行。
+// 3.29.0 自动升级改为直连 GitHub Releases（不再经过 Supabase RPC，发版无需登记发布记录）：
+//        按资产名精确挑 dormouse-paired.exe，用 size + digest(sha256) 校验；ETag 缓存让
+//        304（不消耗匿名配额）覆盖绝大多数检查。编译期开关换成 DORMOUSE_UPDATE_REPO /
+//        _ASSET，且 enabled() 额外要求远控变体 —— 离线构建绝不能拿到升级模块（否则会把
+//        纯离线用户换成远控构建）。代价：失去后台停用发布记录的紧急撤回能力。
 #pragma once
 
-#define DORMOUSE_VERSION "3.28.0"
+#define DORMOUSE_VERSION "3.29.0"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"
@@ -156,8 +161,16 @@
 #define DORMOUSE_SUPABASE_KEY ""
 #endif
 
-// 升级推送：发布记录 download_url 为相对路径（如 "/downloads/dormouse.exe"）时
-// 拼接的站点 Origin。可用 CMake -DDORMOUSE_SITE_URL=... 覆盖。
-#ifndef DORMOUSE_SITE_URL
-#define DORMOUSE_SITE_URL ""
+// 升级推送（3.29.0 起直连 GitHub Releases，不再经过任何自建后端）：
+//   DORMOUSE_UPDATE_REPO   —— "owner/name"，留空 = 关闭内置自动升级；
+//   DORMOUSE_UPDATE_ASSET  —— 要下载的资产文件名（必须精确匹配，升级是「下载文件改名
+//                             自替换」，挑错资产等于把用户换成另一个构建变体）。
+// 留空仓库时 updater::enabled() 为 false，整个升级模块不参与（纯离线构建即如此）。
+// 注意：即使配了仓库，离线构建也拿不到升级模块 —— enabled() 还要求 DORMOUSE_REMOTE，
+// 否则离线用户会被悄悄换成远控构建（见 updater.cpp 的 enabled() 注释）。
+#ifndef DORMOUSE_UPDATE_REPO
+#define DORMOUSE_UPDATE_REPO ""
+#endif
+#ifndef DORMOUSE_UPDATE_ASSET
+#define DORMOUSE_UPDATE_ASSET "dormouse-paired.exe"
 #endif

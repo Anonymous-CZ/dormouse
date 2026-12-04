@@ -1008,11 +1008,11 @@ void handle_update_ready() {
         tone = Tone::Caution;
       } else if (!outcome.release.version.empty() &&
                  updater::is_newer_version(DORMOUSE_VERSION, outcome.release.version)) {
-        // 云端最新发布记录比本机版本还旧：正常只可能是「新版本构建/发布了，但没在
-        // 后台『版本发布』里写 hibernate_releases」。这种情况必须显式报出来 ——
-        // 否则升级推送链路整条断掉，界面却依然显示「已是最新版本」，问题被藏住。
+        // 云端最新发布记录比本机版本还旧：正常只可能是「本地版本号已经改了，但 GitHub
+        // Release 还没发 / 还没点 Publish」。这种情况必须显式报出来 —— 否则升级推送
+        // 链路整条断掉，界面却依然显示「已是最新版本」，问题被藏住。
         text = "云端最新发布仍为 v" + outcome.release.version + "，低于当前 v" +
-               DORMOUSE_VERSION + "，请检查后台「版本发布」记录";
+               DORMOUSE_VERSION + "，请确认该版本 Release 已发布（流水线产出的是 draft）";
         tone = Tone::Caution;
       } else {
         text = std::string("已是最新版本 v") + DORMOUSE_VERSION;

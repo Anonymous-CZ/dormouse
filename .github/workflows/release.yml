@@ -36,9 +36,12 @@ jobs:
           if (-not $env:CZBLOG_SUPABASE_URL -or -not $env:CZBLOG_SUPABASE_KEY) {
             throw 'CZBLOG_SUPABASE_URL / CZBLOG_SUPABASE_KEY secrets are required for the paired variant.'
           }
+          # 自动升级直连 GitHub Releases：仓库地址取自本仓库（github.repository），
+          # 不再需要任何发布登记 —— Release 一 Publish，paired 客户端下次检查即可感知。
           cmake -S . -B build-paired -A x64 -DDORMOUSE_REMOTE_BACKEND=supabase `
             "-DDORMOUSE_SUPABASE_URL=$env:CZBLOG_SUPABASE_URL" `
-            "-DDORMOUSE_SUPABASE_KEY=$env:CZBLOG_SUPABASE_KEY"
+            "-DDORMOUSE_SUPABASE_KEY=$env:CZBLOG_SUPABASE_KEY" `
+            "-DDORMOUSE_UPDATE_REPO=$env:GITHUB_REPOSITORY"
           cmake --build build-paired --config Release --parallel --target dormouse
           if ($LASTEXITCODE -ne 0) { throw 'paired variant build failed' }
 
@@ -51,15 +54,27 @@ jobs:
             throw "Tag $($env:GITHUB_REF_NAME) 与 paired 产物版本 $pversion 不一致：src/version.h 的 DORMOUSE_VERSION 与 tag 不同步"
           }
 
-          # 端点与密钥必须以字符串字面量编进 PE（updater::enabled() 判的就是这两个宏是否
-          # 非空）。宏没进去时产物看起来一切正常，但 paired 用户升级后会同时丢掉网页远控
-          # 和「检查更新」，比不升级更糟 —— 所以这里直接在二进制里找一遍。
+          # 端点、密钥与升级仓库必须以字符串字面量编进 PE（updater::enabled() 判的就是这些
+          # 宏是否非空）。宏没进去时产物看起来一切正常，但 paired 用户升级后会同时丢掉网页
+          # 远控和「检查更新」，比不升级更糟 —— 所以这里直接在二进制里找一遍。
           # 用 Latin1 读：字节与字符 1:1，ASCII 子串查找不受编码影响（-Raw + UTF8 会改写）。
           $url = $env:CZBLOG_SUPABASE_URL.Trim()
           $key = $env:CZBLOG_SUPABASE_KEY.Trim()
+          $repo = $env:GITHUB_REPOSITORY.Trim()
           $blob = [System.IO.File]::ReadAllText($pexe.FullName, [System.Text.Encoding]::Latin1)
           if (-not $blob.Contains($url) -or -not $blob.Contains($key)) {
             throw 'paired 产物里找不到 Supabase 端点/密钥字面量：后端没有编进二进制（检查 CZBLOG_SUPABASE_URL / CZBLOG_SUPABASE_KEY）'
+          }
+          if (-not $blob.Contains($repo)) {
+            throw "paired 产物里找不到升级仓库字面量 $repo：自动升级模块没有编进二进制（检查 DORMOUSE_UPDATE_REPO）"
+          }
+
+          # 离线包绝不能带升级模块：它一旦能升级，就会去下载 dormouse-paired.exe
+          # 把一个纯离线用户悄悄换成带远控的构建。这条断言比任何注释都可靠。
+          $oexe = Get-Item build/bin/Release/dormouse.exe
+          $oblob = [System.IO.File]::ReadAllText($oexe.FullName, [System.Text.Encoding]::Latin1)
+          if ($oblob.Contains($repo)) {
+            throw "离线产物里出现了升级仓库字面量 $repo：离线构建会获得自动升级模块（会把用户换成远控构建）"
           }
         env:
           CZBLOG_SUPABASE_URL: ${{ secrets.CZBLOG_SUPABASE_URL }}
@@ -93,10 +108,10 @@ jobs:
           # 两个裸 exe（updater 把下载文件直接改名自替换，zip 会导致自毁，因此升级通道
           # 只能指向 exe）。必须区分构建变体：
           #   dormouse.exe        —— 离线构建，updater 模块在编译期就不存在
-          #                               （DORMOUSE_SUPABASE_URL 为空），
+          #                               （enabled() 要求 DORMOUSE_REMOTE 且仓库非空），
           #                               把它挂上升级通道等于让 paired 用户失去远控；
-          #   dormouse-paired.exe —— 远控构建，与 -paired.zip 内容一致，
-          #                               站点发布记录（download_url）应指向它。
+          #   dormouse-paired.exe —— 远控构建，与 -paired.zip 内容一致，升级通道按
+          #                               资产名精确匹配它（见 DORMOUSE_UPDATE_ASSET）。
           Copy-Item build-paired/bin/Release/dormouse.exe 'dormouse-paired.exe' -ErrorAction Stop
           gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" $pairedZip "$pairedZip.sha256" $exe.FullName 'dormouse-paired.exe' --verify-tag --draft --generate-notes
           exit $LASTEXITCODE

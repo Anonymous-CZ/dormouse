@@ -1,6 +1,6 @@
 # 睡鼠管家（Dormouse）
 
-睡鼠管家是 Windows 托盘工具，可在本机设置休眠与定时唤醒、管理显示器亮度和音量，并使用热键与截图。程序名与配置目录（`%APPDATA%\dormouse`）自 3.26.0 起从 hibernate-ctl 全面改名，首次启动自动迁移旧目录；自动升级通道同步改指 `dormouse-paired.exe`（czblog 侧重新登记）。目前仍是**未发布的早期拆分版**。远控 3.26 起开放音量族三条（绝对音量 / 步进 / 静音）；其他旧客户端远控命令暂不支持。
+睡鼠管家是 Windows 托盘工具，可在本机设置休眠与定时唤醒、管理显示器亮度和音量，并使用热键与截图。程序名与配置目录（`%APPDATA%\dormouse`）自 3.26.0 起从 hibernate-ctl 全面改名，首次启动自动迁移旧目录；自动升级通道自 3.29.0 起直连本仓库的 GitHub Releases，不再需要任何发布登记。目前仍是**未发布的早期拆分版**。远控 3.26 起开放音量族三条（绝对音量 / 步进 / 静音）；其他旧客户端远控命令暂不支持。
 
 ## 先在本机运行
 
@@ -24,14 +24,18 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 |---|---|---|
 | `dormouse-<v>-windows-x64.zip` + `.sha256` | 纯离线版（默认构建） | 手动下载解压运行 |
 | `dormouse-<v>-windows-x64-paired.zip` + `.sha256` | 远控版（编译期写入 czblog Supabase 实例） | 需要网页远控的用户 |
-| `dormouse.exe` | 裸 EXE（固定名，不带版本后缀，**离线构建**） | 仅手动取用。该构建不含升级模块（`DORMOUSE_SUPABASE_URL` 为空，`updater::enabled()` 为 false），**不能**当自动升级通道 |
-| `dormouse-paired.exe` | 裸 EXE（远控构建，与 `-paired.zip` 内的 exe 相同） | 内置自动升级通道：客户端把下载文件直接改名自替换，因此发布记录的 `download_url` 必须指向这个 EXE 而非 zip |
+| `dormouse.exe` | 裸 EXE（固定名，不带版本后缀，**离线构建**） | 仅手动取用。该构建不含升级模块（`updater::enabled()` 要求远控变体且仓库非空，离线构建两条都不满足），**不能**当自动升级通道 |
+| `dormouse-paired.exe` | 裸 EXE（远控构建，与 `-paired.zip` 内的 exe 相同） | 内置自动升级通道：客户端把下载文件直接改名自替换，因此升级通道按**资产名精确匹配**这个 EXE（`DORMOUSE_UPDATE_ASSET`），匹配不到就报错而不是退化成挑别的 EXE |
 
-**发布后必须点 Publish release**（流水线创建的是 draft）——draft 资产对匿名用户 404，依赖本仓库资产的站点登记流水线也会拒绝登记。
+**发布后必须点 Publish release**（流水线创建的是 draft）——draft 对匿名 API 不可见，`/releases/latest` 不会返回它，客户端因此看不到新版。
 
 paired 包的实例地址是编译期常量（`DORMOUSE_SUPABASE_URL` / `KEY`），只面向 czblog 实例；如需连其他后端，按[插件说明](cloud/README.md)自行构建。
 
-**自动升级通道路由**：发布记录（`get_latest_release`）只下发「`https://` 且不以 `.zip` 结尾」的 `download_url`，因此登记时必须填 `dormouse-paired.exe` 的 Release 直链（czblog 侧为发版登记工作流的 `legacy_download_url` 输入）。离线版客户端没有升级模块，本来就不会走这条通道；paired 客户端只会查询自己编译期那份实例的发布记录，不存在被其它实例「劫持升级」的路径。留空 `download_url` 即等于关闭内置自动升级（当前默认状态）。
+**自动升级通道**（3.29.0 起）：paired 客户端直接查 `https://api.github.com/repos/<owner>/<name>/releases/latest`（匿名），从 `assets` 里按文件名精确挑出 `dormouse-paired.exe`，用 `browser_download_url` 下载、用 `size` 与 `digest`（sha256）校验。**发版无需任何登记**：Release 一 Publish，客户端下次检查即可感知。
+
+- 匿名配额 60 次/小时/IP；客户端缓存 ETag，版本没变时走 `304 Not Modified`，**304 不消耗配额**，因此 24 小时一次的自动检查几乎零成本。
+- 仓库地址与资产名是编译期常量（`DORMOUSE_UPDATE_REPO` / `DORMOUSE_UPDATE_ASSET`），留空仓库即关闭内置自动升级。离线构建即使配了仓库也拿不到升级模块——否则它会去下载 paired EXE，把纯离线用户悄悄换成带远控的构建（发版流水线里有断言钉住这条）。
+- 代价：失去了「后台停用某条发布记录」的紧急撤回能力。要撤回只能删 Release（tag 仍在）。
 
 ## 许可
 

@@ -140,6 +140,71 @@ class WinHttpSession {
     }
   }
 
+  // GitHub REST GET：带 Accept 与可选 If-None-Match，回读 ETag 响应头。
+  // 重定向沿用 WinHTTP 默认策略（默认禁止 https→http 降级），不额外放宽。
+  bool get_json(const std::string& etag, unsigned long& out_status, std::string& out_body,
+                std::string& out_etag) {
+    DWORD request_flags = ep_.secure ? WINHTTP_FLAG_SECURE : 0;
+    request_ = WinHttpOpenRequest(connect_, L"GET", ep_.path.c_str(), nullptr,
+                                  WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                  request_flags);
+    if (request_ == nullptr) {
+      return false;
+    }
+    std::string headers = "Accept: application/vnd.github+json\r\n";
+    if (!etag.empty()) headers += "If-None-Match: " + etag + "\r\n";
+    std::wstring wheaders;
+    {
+      int size = MultiByteToWideChar(CP_UTF8, 0, headers.c_str(), -1, nullptr, 0);
+      wheaders.resize(static_cast<size_t>(size) - 1);
+      MultiByteToWideChar(CP_UTF8, 0, headers.c_str(), -1, &wheaders[0], size);
+    }
+    if (!WinHttpSendRequest(request_, wheaders.c_str(), static_cast<DWORD>(wheaders.size()),
+                            WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) {
+      return false;
+    }
+    if (!WinHttpReceiveResponse(request_, nullptr)) {
+      return false;
+    }
+    DWORD status = 0;
+    DWORD status_size = sizeof(status);
+    if (!WinHttpQueryHeaders(request_, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+      return false;
+    }
+    out_status = status;
+
+    // ETag 响应头（含引号原样保留，回送 If-None-Match 时必须连引号一起带）。
+    out_etag.clear();
+    DWORD etag_len = 0;
+    if (WinHttpQueryHeaders(request_, WINHTTP_QUERY_ETAG, WINHTTP_HEADER_NAME_BY_INDEX, nullptr,
+                            &etag_len, WINHTTP_NO_HEADER_INDEX) &&
+        etag_len > 0) {
+      std::wstring buf(etag_len / sizeof(wchar_t) + 1, L'\0');
+      DWORD got = static_cast<DWORD>(buf.size() * sizeof(wchar_t));
+      if (WinHttpQueryHeaders(request_, WINHTTP_QUERY_ETAG, WINHTTP_HEADER_NAME_BY_INDEX,
+                              &buf[0], &got, WINHTTP_NO_HEADER_INDEX)) {
+        buf.resize(got / sizeof(wchar_t));
+        while (!buf.empty() && buf.back() == L'\0') buf.pop_back();
+        out_etag = to_narrow(buf);
+      }
+    }
+
+    out_body.clear();
+    DWORD avail = 0;
+    do {
+      if (!WinHttpQueryDataAvailable(request_, &avail)) return false;
+      if (avail == 0) break;
+      if (avail > 1024 * 1024 - out_body.size()) return false;
+      std::vector<char> buf(avail);
+      DWORD read = 0;
+      if (!WinHttpReadData(request_, buf.data(), avail, &read) || read == 0) return false;
+      out_body.append(buf.data(), read);
+    } while (true);
+    return true;
+  }
+
   // WinHTTP 匿名 RPC 请求：apikey + Bearer + Prefer header，POST JSON body。
   bool post_rpc(const std::string& rpc_path, const std::string& json_body,
                 const std::string& key, unsigned long& out_status,
@@ -219,6 +284,15 @@ class WinHttpSession {
     return w;
   }
 
+  static std::string to_narrow(const std::wstring& s) {
+    if (s.empty()) return std::string();
+    int size = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (size <= 1) return std::string();
+    std::string out(static_cast<size_t>(size) - 1, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, s.c_str(), -1, &out[0], size, nullptr, nullptr);
+    return out;
+  }
+
   Endpoint ep_;
   HINTERNET session_ = nullptr;
   HINTERNET connect_ = nullptr;
@@ -283,10 +357,50 @@ bool device_rpc(const std::string& name, const nlohmann::json& body, nlohmann::j
 
 // ---- 升级推送 ----
 
-bool get_latest_release(std::string& out_body, std::string& out_error) {
-  nlohmann::json body;
-  body["channel"] = "cpp";
-  return post_rpc_json("get_latest_release", body, out_body, &out_error);
+bool github_latest_release(const std::string& repo, std::string& inout_etag,
+                           bool& out_not_modified, std::string& out_body,
+                           std::string& out_error) {
+  out_not_modified = false;
+  out_body.clear();
+  if (repo.empty() || repo.find('/') == std::string::npos) {
+    out_error = "update repo is not configured";
+    return false;
+  }
+  // 固定走 api.github.com 的 REST 端点。刻意不拼接任何用户可控的前缀：repo 只出现在
+  // 路径中段，且必须是 owner/name 两段 —— 少一段说明配置写错了，直接失败而不是
+  // 打到一个意外的地址上去。
+  Endpoint ep;
+  if (!parse_endpoint("https://api.github.com/repos/" + repo + "/releases/latest", ep) ||
+      !ep.secure) {
+    out_error = "invalid update endpoint";
+    return false;
+  }
+  try {
+    WinHttpSession session(ep);
+    unsigned long status = 0;
+    std::string etag;
+    if (!session.get_json(inout_etag, status, out_body, etag)) {
+      out_error = "network request failed";
+      return false;
+    }
+    // 304：内容没变，**不消耗匿名配额**。调用方据此沿用自己的缓存。
+    if (status == 304) {
+      out_not_modified = true;
+      out_body.clear();
+      return true;
+    }
+    if (!is_success_http_status(status)) {
+      out_error = "HTTP " + std::to_string(status);
+      if (!out_body.empty()) out_error += ": " + out_body;
+      out_body.clear();
+      return false;
+    }
+    if (!etag.empty()) inout_etag = etag;
+    return true;
+  } catch (const std::exception& error) {
+    out_error = error.what();
+    return false;
+  }
 }
 
 namespace {

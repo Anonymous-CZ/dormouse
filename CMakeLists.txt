@@ -19,10 +19,13 @@ set(DORMOUSE_SUPABASE_URL "" CACHE STRING
 set(DORMOUSE_SUPABASE_KEY "" CACHE STRING
     "Supabase publishable / anon key（仅可公开的密钥，勿填 service_role）")
 
-# 升级推送：发布记录里 download_url 写成相对路径（"/downloads/dormouse.exe"）时
-# 拼接用的站点 Origin。留空时，更新记录必须提供绝对 HTTPS 地址。
-set(DORMOUSE_SITE_URL "" CACHE STRING
-    "可选站点 Origin，用于解析相对 download_url")
+# 升级推送：直连 GitHub Releases（3.29.0 起，不再经过任何自建后端）。
+# 仓库留空 = 不编入升级模块（纯离线构建即如此）。必须用 set(... CACHE STRING ...)：
+# option() 会把 "-D...=owner/name" 折叠成 ON。
+set(DORMOUSE_UPDATE_REPO "" CACHE STRING
+    "自动升级查询的 GitHub 仓库（owner/name，如 Anonymous-CZ/dormouse）；留空则不编入升级模块")
+set(DORMOUSE_UPDATE_ASSET "dormouse-paired.exe" CACHE STRING
+    "自动升级下载的资产文件名（必须与 Release 里的资产名精确一致；远控构建用 dormouse-paired.exe）")
 
 # 远控后端（可选插件）：none = 默认纯离线构建（不编译任何云端代码）；
 # supabase = 官方 v2 插件（配套 cloud/supabase 迁移与 cloud/web 控制台）。
@@ -370,10 +373,12 @@ if(DORMOUSE_SUPABASE_KEY)
   target_compile_definitions(dormouse PRIVATE
     "DORMOUSE_SUPABASE_KEY=\"${DORMOUSE_SUPABASE_KEY}\"")
 endif()
-if(DORMOUSE_SITE_URL)
+if(DORMOUSE_UPDATE_REPO)
   target_compile_definitions(dormouse PRIVATE
-    "DORMOUSE_SITE_URL=\"${DORMOUSE_SITE_URL}\"")
+    "DORMOUSE_UPDATE_REPO=\"${DORMOUSE_UPDATE_REPO}\"")
 endif()
+target_compile_definitions(dormouse PRIVATE
+  "DORMOUSE_UPDATE_ASSET=\"${DORMOUSE_UPDATE_ASSET}\"")
 
 if(MSVC)
   set_target_properties(dormouse PROPERTIES RUNTIME_OUTPUT_DIRECTORY

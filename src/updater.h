@@ -1,8 +1,9 @@
 // dormouse 升级推送：云端版本检查 → 提示用户 → 一键下载并自替换。
 //
-// 数据源：Supabase 匿名 RPC get_latest_release('cpp')（与网页下载页同一张
-// hibernate_releases 表；后台发布新版本后客户端即可感知）。端点未编译进
-// 二进制（离线构建）时模块整体禁用。
+// 数据源：GitHub Releases API（GET /repos/{owner}/{name}/releases/latest，匿名）。
+// 3.29.0 起不再经过任何自建后端 —— 发版流水线产出 Release 即自动可达，无需再登记
+// 发布记录。资产按**精确文件名**挑选（编译期 DORMOUSE_UPDATE_ASSET），因此升级通道
+// 只会拿到与自身构建变体一致的那个 EXE。仓库未编译进二进制时模块整体禁用。
 //
 // 线程模型（与 cloud_link 的 ack worker 同款）：
 //  - 单个常驻工作线程串行处理「检查」「安装」两类任务；
@@ -26,13 +27,13 @@
 
 namespace updater {
 
-// 云端发布信息（get_latest_release 返回字段的子集）。
+// 云端发布信息（GitHub release + 目标资产的字段子集）。
 struct ReleaseInfo {
-  std::string version;   // 如 "3.3.0"（容忍 "v" 前缀）
-  std::string notes;     // changelog，可为空
-  std::string url;       // 下载直链（已解析为绝对 https 地址）
+  std::string version;   // 如 "3.3.0"（tag 形如 "v3.3.0"，v 前缀由比较方容忍）
+  std::string notes;     // release body，可为空
+  std::string url;       // 资产下载直链（已校验为绝对 https 地址）
   uint64_t size = 0;     // 期望字节数，0 = 未知
-  std::string sha256;    // 期望哈希（表里暂无此字段；出现即校验），空则跳过
+  std::string sha256;    // 期望哈希（资产 digest 给出时），空则跳过
 };
 
 // ---- 纯函数（test_updater 覆盖，无任何外部依赖）----
@@ -45,22 +46,29 @@ bool parse_version(const std::string& text, int (&nums)[4]);
 // 任一解析失败返回 false。
 bool is_newer_version(const std::string& candidate, const std::string& current);
 
-// 解析 get_latest_release RPC 响应体。容忍对象与单元素数组两种形态
-// （PostgREST 对 RETURNS TABLE 的返回形态依 Accept 头而定），字段缺失报错。
-bool parse_release_json(const std::string& body, ReleaseInfo& out, std::string& error);
-
-// 发布列表是否为空（trim 后恰为 "[]"）。站点有意停止托管本程序时
-// get_latest_release 返回空集，调用方应按「无更新」处理而不是报错。
-// 空串不算空列表（那是网络/解析错误，仍走错误分支）。
-bool is_empty_release_list(const std::string& body);
+// 解析 GitHub Releases API 的单个 release 对象，从 assets 里按**精确文件名**挑出
+// asset_name 那一个，填好 version / notes / url / size / sha256。
+//
+// 为什么必须精确匹配：升级是「下载文件直接改名自替换」，挑错资产等于把用户换成
+// 另一个构建变体（例如把离线版换成远控版）。因此宁可解析失败，也不能退化成
+// 「随便挑一个 EXE」或「按后缀模糊匹配」。
+//
+// 以下情况返回 false（error 携带原因）：不是对象、draft / prerelease（/latest 理论上
+// 不会返回，但发布后被改成 draft 时要挡住）、缺 tag_name、找不到该资产、
+// 资产缺 browser_download_url、下载直链不是 https、digest 不是 sha256 开头。
+bool parse_github_release(const std::string& body, const std::string& asset_name,
+                          ReleaseInfo& out, std::string& error);
 
 // 相对路径 download_url（"/downloads/x.exe"）按 site_url 拼成绝对地址；
 // 已是绝对 https 地址则原样返回；http 明文或无法解析返回空串。
+// GitHub 通道下资产直链恒为绝对 https，这个函数退化为一道 https 护栏。
 std::string resolve_download_url(const std::string& download_url, const std::string& site_url);
 
 // ---- 模块开关 ----
 
-// 升级推送可用（Supabase 端点已编译进二进制）。
+// 升级推送可用（GitHub 仓库与资产名已编译进二进制，且本构建是远控变体）。
+// 离线构建必须为 false：否则它会去下载 paired EXE，把一个纯离线用户悄悄换成
+// 带远控的构建（见 updater.cpp 里 enabled() 的说明）。
 bool enabled();
 
 // ---- 工作线程 ----
@@ -75,8 +83,8 @@ void stop_worker();
 void request_check();
 
 // 请求执行下载 + 校验 + 自替换（升级对话框「立即升级」）。
-// info 只是 UI 里的缓存快照：工作线程在真正下载前会重新拉一次 get_latest_release
-// （download_url 是固定文件名，缓存里的 file_size / sha256 在跨版本升级时必然过期），
+// info 只是 UI 里的缓存快照：工作线程在真正下载前会重新拉一次发布记录
+// （资产是固定文件名，缓存里的 file_size / sha256 在跨版本升级时必然过期），
 // 用云端最新记录覆盖它；拉取失败才退回用 info。
 void request_install(const ReleaseInfo& info);
 

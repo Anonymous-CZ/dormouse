@@ -1232,7 +1232,7 @@ bool create_repeat_wake(UiState& st, scheduler::SchedulerApp& app) {
 
 void request_update_check(UiState& st) {
   if (!updater::enabled()) {
-    toast_queue().push("当前构建未内置云端端点，无法检查更新", Tone::Caution);
+    toast_queue().push("当前构建未内置自动升级，无法检查更新", Tone::Caution);
     runtime::invalidate();
     return;
   }

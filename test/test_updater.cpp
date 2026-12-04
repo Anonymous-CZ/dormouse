@@ -85,94 +85,134 @@ void test_is_newer_version() {
         "3.3.0 与 3.3.0-rc1 同段 -> false（预发布不视为更新）");
 }
 
-// ── 发布清单 JSON ──
+// ── GitHub 发布记录 JSON ──
+//
+// 这些断言防的是「静默升级错东西」：升级是下载文件改名自替换，挑错资产、或把一个
+// draft / 预发布版本当成正式版推给用户，用户侧只会看到「升级成功」，直到远控行为
+// 变了才有人发现。因此资产必须精确匹配、draft/prerelease 必须拒绝。
 
-void test_parse_release_json_object() {
+const char* const kAsset = "dormouse-paired.exe";
+
+void test_parse_github_release_basic() {
   const std::string body = R"json({
-    "id": 7,
-    "version": "3.3.0",
-    "changelog": "新增升级推送：启动后自动检查版本，一键升级",
-    "download_url": "/downloads/dormouse.exe",
-    "file_size": 710144,
-    "published_at": "2026-09-17T08:00:00+00:00"
+    "tag_name": "v3.28.0",
+    "draft": false,
+    "prerelease": false,
+    "body": "远控恢复电源与计划七条",
+    "assets": [
+      {"name": "dormouse.exe", "size": 1937408,
+       "browser_download_url": "https://github.com/o/r/releases/download/v3.28.0/dormouse.exe"},
+      {"name": "dormouse-paired.exe", "size": 2023936,
+       "digest": "sha256:d5fefcbe4c3bffb221c60d0e42cf310e246d00c06c11e6f5a09205ff6bc2bf78",
+       "browser_download_url": "https://github.com/o/r/releases/download/v3.28.0/dormouse-paired.exe"}
+    ]
   })json";
   updater::ReleaseInfo info;
   std::string error;
-  CHECK(updater::parse_release_json(body, info, error), "解析对象形态发布记录");
-  CHECK(info.version == "3.3.0", "version 提取");
-  CHECK(info.notes.find("一键升级") != std::string::npos, "changelog → notes");
-  CHECK(info.url == "/downloads/dormouse.exe", "download_url 提取");
-  CHECK(info.size == 710144, "file_size 提取");
-  CHECK(info.sha256.empty(), "缺少 sha256 时为空（跳过校验）");
+  CHECK(updater::parse_github_release(body, kAsset, info, error), "解析 GitHub 发布记录");
+  CHECK(info.version == "v3.28.0", "tag_name → version（保留 v 前缀，由比较方容忍）");
+  CHECK(info.notes.find("电源与计划") != std::string::npos, "body → notes");
+  CHECK(info.url == "https://github.com/o/r/releases/download/v3.28.0/dormouse-paired.exe",
+        "精确挑中 paired 资产（而不是同 Release 里的离线 EXE）");
+  CHECK(info.size == 2023936, "资产 size → 期望体积");
+  CHECK(info.sha256 == "d5fefcbe4c3bffb221c60d0e42cf310e246d00c06c11e6f5a09205ff6bc2bf78",
+        "digest 去掉 sha256: 前缀 → 期望哈希");
 }
 
-void test_parse_release_json_array() {
-  // PostgREST 对 RETURNS TABLE 的返回形态依 Accept 头而定，两种都要认。
-  const std::string body = R"json([{"version":"3.4.0","download_url":"https://cdn.example.com/h.exe"}])json";
+void test_parse_github_release_optional_fields() {
+  // 没有 digest / body / size 时不得整条解析失败：体积未知则跳过体积校验，哈希空则跳过。
+  const std::string body = R"json({
+    "tag_name": "v3.29.0",
+    "assets": [{"name": "dormouse-paired.exe",
+                "browser_download_url": "https://example.invalid/dormouse-paired.exe"}]
+  })json";
   updater::ReleaseInfo info;
   std::string error;
-  CHECK(updater::parse_release_json(body, info, error), "解析数组形态发布记录");
-  CHECK(info.version == "3.4.0", "数组形态 version");
-  CHECK(info.url == "https://cdn.example.com/h.exe", "数组形态 download_url");
-  CHECK(info.size == 0, "缺少 file_size -> 0（体积未知）");
+  CHECK(updater::parse_github_release(body, kAsset, info, error), "缺可选字段仍可解析");
+  CHECK(info.size == 0, "缺 size -> 0（体积未知）");
+  CHECK(info.sha256.empty(), "缺 digest -> 空（跳过哈希校验）");
+  CHECK(info.notes.empty(), "缺 body -> 空 notes");
 
-  // 可选字段给字符串而非数字时按「未提供」处理，不能让整条记录解析失败
-  const std::string loose = R"json({"version":"3.4.0","download_url":"/x.exe","file_size":"710144"})json";
-  updater::ReleaseInfo loose_info;
+  // digest 是别的算法时必须忽略：拿非 sha256 的值去和本地 sha256 比会恒定 mismatch。
+  const std::string other = R"json({
+    "tag_name": "v3.29.0",
+    "assets": [{"name": "dormouse-paired.exe", "digest": "sha512:abcd",
+                "browser_download_url": "https://example.invalid/dormouse-paired.exe"}]
+  })json";
+  updater::ReleaseInfo other_info;
   error.clear();
-  CHECK(updater::parse_release_json(loose, loose_info, error), "file_size 为字符串仍可解析");
-  CHECK(loose_info.size == 0, "file_size 非数字 -> 0");
-
-  // sha256 字段当前表里没有，但出现即应被取出（向前兼容）
-  const std::string hashed =
-      R"json({"version":"3.4.0","download_url":"/x.exe","sha256":"AABBCC"})json";
-  updater::ReleaseInfo hash_info;
-  error.clear();
-  CHECK(updater::parse_release_json(hashed, hash_info, error), "带 sha256 的记录可解析");
-  CHECK(hash_info.sha256 == "AABBCC", "sha256 提取（大小写由校验方归一）");
+  CHECK(updater::parse_github_release(other, kAsset, other_info, error), "非 sha256 digest 仍可解析");
+  CHECK(other_info.sha256.empty(), "非 sha256 digest 被忽略（不参与校验）");
 }
 
-void test_parse_release_json_rejects() {
+void test_parse_github_release_rejects() {
   updater::ReleaseInfo info;
   std::string error;
 
+  // 资产名不存在：宁可失败，也不能退化成「挑一个 EXE」——那会把用户换成另一个变体。
   error.clear();
-  CHECK(!updater::parse_release_json("[]", info, error), "空数组拒绝");
-  CHECK(!error.empty(), "空数组有错误摘要");
+  CHECK(!updater::parse_github_release(
+            R"json({"tag_name":"v3.28.0","assets":[{"name":"dormouse.exe","browser_download_url":"https://x.invalid/a.exe"}]})json",
+            kAsset, info, error),
+        "找不到目标资产拒绝");
+  CHECK(!error.empty(), "找不到资产有错误摘要");
+
+  // 只有 zip 资产（历史版本如此）：必须拒绝，否则升级会下载 zip 去自替换，直接自毁。
+  error.clear();
+  CHECK(!updater::parse_github_release(
+            R"json({"tag_name":"v3.28.0","assets":[{"name":"dormouse-3.28.0-windows-x64-paired.zip","browser_download_url":"https://x.invalid/a.zip"}]})json",
+            kAsset, info, error),
+        "只有 zip 资产时拒绝");
+
+  // draft / prerelease：/releases/latest 理论上不返回，但发布后被改回 draft 时要挡住。
+  error.clear();
+  CHECK(!updater::parse_github_release(
+            R"json({"tag_name":"v3.28.0","draft":true,"assets":[{"name":"dormouse-paired.exe","browser_download_url":"https://x.invalid/a.exe"}]})json",
+            kAsset, info, error),
+        "draft 拒绝");
+  error.clear();
+  CHECK(!updater::parse_github_release(
+            R"json({"tag_name":"v3.28.0","prerelease":true,"assets":[{"name":"dormouse-paired.exe","browser_download_url":"https://x.invalid/a.exe"}]})json",
+            kAsset, info, error),
+        "prerelease 拒绝");
 
   error.clear();
-  CHECK(!updater::parse_release_json(R"json({"download_url":"/x.exe"})json", info, error),
-        "缺 version 拒绝");
-  CHECK(!error.empty(), "缺 version 有错误摘要");
+  CHECK(!updater::parse_github_release(R"json({"assets":[]})json", kAsset, info, error),
+        "缺 tag_name 拒绝");
+  CHECK(!error.empty(), "缺 tag_name 有错误摘要");
 
   error.clear();
-  CHECK(!updater::parse_release_json(R"json({"version":"3.4.0"})json", info, error),
-        "缺 download_url 拒绝");
+  CHECK(!updater::parse_github_release(R"json({"tag_name":"","assets":[]})json", kAsset, info,
+                                      error),
+        "tag_name 为空串拒绝");
+
+  // 资产没有 browser_download_url：没有可下载的地址，不能编一个。
+  error.clear();
+  CHECK(!updater::parse_github_release(
+            R"json({"tag_name":"v3.28.0","assets":[{"name":"dormouse-paired.exe"}]})json",
+            kAsset, info, error),
+        "资产缺 browser_download_url 拒绝");
+
+  // 资产名必须精确匹配：旧名 hibernate-ctl-paired.exe 不得被当成目标资产。
+  error.clear();
+  CHECK(!updater::parse_github_release(
+            R"json({"tag_name":"v3.25.2","assets":[{"name":"hibernate-ctl-paired.exe","browser_download_url":"https://x.invalid/a.exe"}]})json",
+            kAsset, info, error),
+        "旧资产名不算目标资产（不做模糊匹配）");
 
   error.clear();
-  CHECK(!updater::parse_release_json(R"json({"version":"","download_url":"/x.exe"})json", info,
-                                     error),
-        "version 为空串拒绝");
-
-  error.clear();
-  CHECK(!updater::parse_release_json("not json at all", info, error), "非法 JSON 拒绝");
+  CHECK(!updater::parse_github_release("not json at all", kAsset, info, error),
+        "非法 JSON 拒绝");
   CHECK(!error.empty(), "非法 JSON 有错误摘要");
 
   error.clear();
-  CHECK(!updater::parse_release_json("42", info, error), "标量 JSON 拒绝");
-}
+  CHECK(!updater::parse_github_release("[]", kAsset, info, error), "数组形态拒绝");
+  CHECK(!updater::parse_github_release("42", kAsset, info, error), "标量 JSON 拒绝");
 
-// ── 空发布列表（站点停止托管时的「无更新」语义） ──
-
-void test_is_empty_release_list() {
-  CHECK(updater::is_empty_release_list("[]"), "裸空数组");
-  CHECK(updater::is_empty_release_list("  []  "), "带前后空白的空数组");
-  CHECK(updater::is_empty_release_list("\r\n\t[]\n"), "混合空白 + 空数组");
-  CHECK(!updater::is_empty_release_list(""), "空串不算空列表（网络/解析错误）");
-  CHECK(!updater::is_empty_release_list("  "), "纯空白不算空列表");
-  CHECK(!updater::is_empty_release_list("[{\"version\":\"3.4.0\"}]"), "非空数组");
-  CHECK(!updater::is_empty_release_list("{\"version\":\"3.4.0\"}"), "对象形态");
-  CHECK(!updater::is_empty_release_list("not json"), "非法 JSON");
+  // 资产名未配置：一律拒绝，绝不「挑第一个 EXE」。
+  error.clear();
+  CHECK(!updater::parse_github_release(R"json({"tag_name":"v3.28.0"})json", "", info, error),
+        "资产名为空拒绝");
 }
 
 // ── 下载地址拼接 ──
@@ -208,10 +248,9 @@ int main() {
   test_parse_version_accepts();
   test_parse_version_rejects();
   test_is_newer_version();
-  test_parse_release_json_object();
-  test_parse_release_json_array();
-  test_parse_release_json_rejects();
-  test_is_empty_release_list();
+  test_parse_github_release_basic();
+  test_parse_github_release_optional_fields();
+  test_parse_github_release_rejects();
   test_resolve_download_url();
   if (g_fail == 0) {
     std::printf("\n全部升级推送测试通过\n");
