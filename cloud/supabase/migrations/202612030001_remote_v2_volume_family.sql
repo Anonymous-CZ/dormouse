@@ -7,6 +7,10 @@ begin;
 -- 回执结果：小对象，<=4KB。旧行 result 为 null，兼容 3.25 客户端。
 alter table dormouse_private.commands add column if not exists result jsonb;
 
+-- 基础迁移的 commands_command_check 只允许 volume_set；放宽到音量族三条，
+-- 否则 volume_step / volume_mute 入队即违反约束（CI 实测）。
+alter table dormouse_private.commands drop constraint if exists commands_command_check;
+
 -- 能力白名单：本期只放音量族。去重 + 固定顺序，客户端与数据库用同一顺序，
 -- 避免每次轮询都把能力重写一遍并取消在途命令。
 create or replace function dormouse_private.check_caps(caps text[]) returns text[] language plpgsql immutable set search_path = pg_catalog as $$
