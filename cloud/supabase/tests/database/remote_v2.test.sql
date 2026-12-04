@@ -61,10 +61,10 @@ reset role;
 update dormouse_private.commands set expires_at = clock_timestamp() - interval '1 second' where id = current_setting('test.cmd')::uuid;
 select dormouse_private.expire_commands(current_setting('test.device')::uuid);
 select is((select status from dormouse_private.commands where id=current_setting('test.cmd')::uuid),'unknown','delivery without receipt has unknown outcome');
--- 回执结果落库并在历史里回读；3.25 不传结果仍兼容。
+-- 回执结果落库并在历史里回读；3.25 不传结果仍兼容。持久化经 list_commands_v2
+-- （security definer）回读，不直接查私有表 —— anon 角色对 dormouse_private 无权限。
 set local role anon;
 select is(public.ack_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),current_setting('test.cmd')::uuid,'succeeded','{"reason":"applied"}')->>'result','{"reason":"applied"}'::jsonb::text,'result stored on receipt');
-select is((select result from dormouse_private.commands where id=current_setting('test.cmd')::uuid),'{"reason":"applied"}'::jsonb,'result persisted');
 set local role authenticated;
 select is((select item->>'result' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.cmd')),'{"reason":"applied"}'::jsonb::text,'history returns result');
 set local role anon;
