@@ -1,7 +1,10 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions, pg_catalog;
-select plan(67);
+-- 断言条数必须与下面这句一致：每条以 select ok/is/throws_ok/matches 开头的语句算一条。
+-- 增删断言后请重新数一遍（本仓库踩过 plan 与实际不符：plan 写 67 而只有 63 条，
+-- 表现为 "You planned 67 tests but ran 63"，全部通过也会判 FAIL）。
+select plan(63);
 
 -- Fixed users and transaction-local settings keep the fixture independent of existing data.
 insert into auth.users(id) values ('4a000000-0000-4000-8000-000000000001'), ('4a000000-0000-4000-8000-000000000002');
