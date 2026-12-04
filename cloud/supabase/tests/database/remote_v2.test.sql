@@ -38,25 +38,6 @@ select throws_ok($$select public.send_command_v2(current_setting('test.device'):
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":"10"}')$$,'22023','invalid payload','number cannot be string');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":0.5}')$$,'22023','invalid level','fraction rejected');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":101}')$$,'22023','invalid level','out-of-range level rejected');
--- 音量族：volume_step 与 volume_mute 也放行，白名单外仍非法。先把能力放宽到音量三条。
-set local role anon;
-select is(public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),array['volume_set','volume_step','volume_mute']),null::jsonb,'volume family accepted by check_caps');
-reset role;
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_step','{"delta":5,"extra":1}')$$,'22023','invalid payload','step rejects extra fields');
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_step','{"delta":101}')$$,'22023','invalid delta','step out of range rejected');
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_step','{"delta":0.5}')$$,'22023','invalid delta','fraction delta rejected');
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_mute','{"mute":"true"}')$$,'22023','invalid mute','mute must be boolean');
-select is(public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_mute','{}')->>'status','queued','mute without field enqueues');
--- 显示族：先把能力放宽到显示五条（白名单外仍非法）。
-set local role anon;
-select is(public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),array['volume_set','volume_step','volume_mute','monitor_off','monitor_on','set_brightness','get_brightness','diagnose_power']),null::jsonb,'display family accepted by check_caps');
-reset role;
--- 显示族：空对象命令与 set_brightness 的 level / monitorIndex 校验。
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'monitor_off','{"x":1}')$$,'22023','invalid payload','monitor_off rejects extra fields');
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'set_brightness','{"level":101}')$$,'22023','invalid level','brightness out of range');
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'set_brightness','{"level":40,"monitorIndex":32}')$$,'22023','invalid monitorIndex','monitorIndex out of range');
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'set_brightness','{"level":"40"}')$$,'22023','invalid payload','brightness level cannot be string');
-select is(public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'set_brightness','{"level":40,"monitorIndex":-1}'->>'status','queued','brightness with monitorIndex -1 enqueues');
 do $$declare c jsonb := public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":0}'); begin
   perform set_config('test.cmd',c->>'command_id',true);
 end$$;
@@ -128,6 +109,22 @@ update dormouse_private.commands set created_at = clock_timestamp() - interval '
 set local role authenticated;
 do $$begin for i in 1..9 loop perform public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_set','{"level":25}'); end loop; end$$;
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_set','{"level":5}')$$,'54000','device command limit reached','eleventh outstanding command rejected');
+-- 音量与显示族（3.26 / 3.27）：放在限额断言之后、撤销之前 —— 这里队列状态已不再被
+-- 长度断言依赖，用独立 request_id 避免与原流程冲突。能力先经 poll 放宽（poll 会顺带
+-- 取回一条在途命令，返回值不看）。
+set local role anon;
+do $$begin perform public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),array['volume_set','volume_step','volume_mute','monitor_off','monitor_on','set_brightness','get_brightness','diagnose_power']); end$$;
+reset role;
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_step','{"delta":5,"extra":1}')$$,'22023','invalid payload','step rejects extra fields');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_step','{"delta":101}')$$,'22023','invalid delta','step out of range rejected');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_step','{"delta":0.5}')$$,'22023','invalid delta','fraction delta rejected');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_mute','{"mute":"true"}')$$,'22023','invalid mute','mute must be boolean');
+select is(public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'volume_mute','{}')->>'status','queued','mute without field enqueues');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'monitor_off','{"x":1}')$$,'22023','invalid payload','monitor_off rejects extra fields');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":101}')$$,'22023','invalid level','brightness out of range');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":40,"monitorIndex":32}')$$,'22023','invalid monitorIndex','monitorIndex out of range');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":"40"}')$$,'22023','invalid payload','brightness level cannot be string');
+select is(public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_brightness','{"level":40,"monitorIndex":-1}'->>'status'),'queued','brightness with monitorIndex -1 enqueues');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'owner revokes device');
 select is((select item->>'status' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.delivered')),'unknown','revoking after delivery preserves uncertainty');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'repeated revocation succeeds');

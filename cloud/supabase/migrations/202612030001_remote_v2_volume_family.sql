@@ -82,6 +82,9 @@ begin
 end $$;
 
 -- 回执带可选结果：3.25 客户端不传 p_result 仍能回执。result 仅在写入回执时落库。
+-- create or replace 对参数签名不同的旧重载无效：基础迁移的 4 参版本不会被替换，
+-- 会与 5 参新版并存（同名不同参是合法重载，4 参调用会静默走旧版丢 result），必须显式 drop。
+drop function if exists public.ack_command_v2(uuid,text,uuid,text);
 create or replace function public.ack_command_v2(p_device_id uuid,p_device_token text,p_command_id uuid,p_status text,p_result jsonb default null) returns jsonb language plpgsql security definer set search_path = pg_catalog as $$
 declare d dormouse_private.devices := dormouse_private.check_device(p_device_id,p_device_token);
         c dormouse_private.commands;
