@@ -347,12 +347,20 @@ void post_rpc_silent(const std::string& rpc, const nlohmann::json& body) {
 
 }  // namespace
 
-bool device_rpc(const std::string& name, const nlohmann::json& body, nlohmann::json& response) {
-  if (endpoint_url().rfind("https://", 0) != 0) return false;
+bool device_rpc(const std::string& name, const nlohmann::json& body, nlohmann::json& response,
+                std::string* out_error) {
+  if (endpoint_url().rfind("https://", 0) != 0) {
+    if (out_error != nullptr) *out_error = "cloud endpoint is not https";
+    return false;
+  }
   std::string text;
-  if (!post_rpc_json(name, body, text)) return false;
+  if (!post_rpc_json(name, body, text, out_error)) return false;
   response = text.empty() ? nlohmann::json(nullptr) : nlohmann::json::parse(text, nullptr, false);
-  return !response.is_discarded();
+  if (response.is_discarded()) {
+    if (out_error != nullptr) *out_error = "invalid response body";
+    return false;
+  }
+  return true;
 }
 
 // ---- 升级推送 ----

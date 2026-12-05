@@ -67,9 +67,9 @@ SQL 基线为 czblog 旧站的 `20261102080606_input_lock_command.sql`（该迁�
 | `get_brightness` | `DisplayPanel.vue` 138 有事件类型，未找到发出该事件的按钮；页面也读取心跳亮度 | 141，空对象 | 665，回传显示器列表，无显示器回 `no_monitor` |
 | `diagnose_power` | `DisplayPanel.vue` 99 | 141，空对象 | 669，回传 `idle_ms`、`requests` 和诊断状态 |
 | `set_wake_keep_awake` | 设备页 1336 | 143，整数 `minutes` 0–720 | 346，修改后续唤醒的保持清醒时长，0 为关闭 |
-| `set_thermal_guard` | `MetricsPanel.vue` 689 | 175，必需 `enabled`，可选温度、风扇阈值、动作和提醒等字段 | 674，更新高温保护设置 |
-| `kill_process` | `MetricsPanel.vue` 718 | 222，必需 `pid` 和 `expected_name`，禁止 PID 0、4 | 749，核对进程名，异步受理回 `accepted`；最终操作结果在本机产生 |
-| `set_input_lock` | `InputLockPanel.vue` 188 | 151，`mouse`、`keyboard` 至少一个布尔值；可选整数 `minutes` 1–120 | 376，两者均为假时解除；其余请求按时长启用，回传实际状态和剩余时间 |
+| `set_thermal_guard` | `MetricsPanel.vue` 689 | 175，必需 `enabled`，可选温度、风扇阈值、动作和提醒等字段 | 674，更新高温保护设置（**客户端尚未实现**，暂不上报该能力） |
+| `kill_process` | `MetricsPanel.vue` 718 | 222，必需 `pid` 和 `expected_name`，禁止 PID 0、4 | 749，核对进程名，异步受理回 `accepted`；最终操作结果在本机产生（**客户端尚未实现**，暂不上报该能力） |
+| `set_input_lock` | `InputLockPanel.vue` 188 | 151，`mouse`、`keyboard` 至少一个布尔值；可选整数 `minutes` 1–120 | 376，两者均为假时解除；其余请求按时长启用，回传实际状态和剩余时间（**客户端尚未实现**，暂不上报该能力） |
 
 以上对照来自代码和迁移文件。旧版实例联调、目标服务的授权验证及真实 Windows 操作分别需要运行证据，网页入队成功仅说明队列已接收请求。
 

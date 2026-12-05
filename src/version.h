@@ -148,9 +148,12 @@
 // 3.31.1 软件族远程负载按数据库白名单收窄：计划命令只认 program_id + trigger，配置命令
 //        只认 program_id + config_revision，多带的 label、时间或配置字段在网页与客户端
 //        两侧直接拒绝（此前会发出一条注定被判 invalid payload 的命令）。
+// 3.31.2 远程能力开关改为即时同步：切换后立刻唤醒轮询并回显同步结果，未配对或云端拒绝
+//        （站点 check_caps 白名单未升级）时给出原因，不再静默失败；性能与键鼠锁定两组
+//        开关撤下，等对应命令实现后再放开（此前开关能开但命令必然执行失败）。
 #pragma once
 
-#define DORMOUSE_VERSION "3.31.1"
+#define DORMOUSE_VERSION "3.31.2"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

@@ -29,6 +29,9 @@ std::string pending_pair;
 std::string status = "远程控制已关闭";
 uint64_t generation = 0;
 bool initialized = false;
+// 设置页刚改过能力、还没被云端确认。下一次 poll 的结果决定是提示「已同步」还是
+// 把云端拒绝的原因显示出来 —— 静默失败会让开关看起来「点了没反应」。
+bool caps_pending = false;
 
 std::wstring state_path() { return config_store::data_file_path(L"dormouse-remote-v2.dpapi"); }
 
@@ -238,7 +241,29 @@ void cycle() {
     std::lock_guard<std::mutex> lock(state_mutex);
     auth["p_capabilities"] = caps_of(session);
   }
-  if (!http_client::device_rpc("poll_command_v2", auth, reply) || !reply.is_object()) return;
+  std::string poll_error;
+  if (!http_client::device_rpc("poll_command_v2", auth, reply, &poll_error)) {
+    // 云端会整条拒绝这次轮询（例如上报的能力里有一条不在 check_caps 白名单，
+    // 数据库直接抛 invalid capabilities）。静默放弃会让设置页停在「正在同步」，
+    // 而网页端永远拿不到授权 —— 必须把原因摆到界面上。
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (!current(epoch)) return;
+    if (caps_pending) {
+      std::string reason = poll_error.empty() ? "云端无响应" : poll_error;
+      if (reason.size() > 140) reason = reason.substr(0, 140) + "…";
+      set_status("远程能力同步失败：" + reason);
+    }
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(state_mutex);
+    if (!current(epoch)) return;
+    if (caps_pending) {
+      caps_pending = false;
+      set_status("远程能力已同步到云端");
+    }
+  }
+  if (!reply.is_object()) return;  // 无待取命令（poll 正常返回 null）
   std::lock_guard<std::mutex> lock(state_mutex);
   if (!current(epoch)) return;
   const std::string id = reply.value("command_id", "");
@@ -381,6 +406,9 @@ void cycle() {
 }  // namespace
 
 // 全量能力顺序（与数据库 check_caps 的 allowed 顺序一致；追加迁移往这里补）。
+// 只列**客户端真正实现**的命令：数据库 allowed 已提前放行 set_thermal_guard /
+// kill_process / set_input_lock，但 remote_dispatch 还没有对应的解析与执行分支，
+// 上报它们只会让网页端拿到一个注定失败的能力。等命令实现后按同样顺序追到这里。
 const char* const kAllCaps[] = {
     "volume_set", "volume_step", "volume_mute",
     "monitor_off", "monitor_on", "set_brightness", "get_brightness", "diagnose_power",
@@ -388,18 +416,16 @@ const char* const kAllCaps[] = {
     "set_wake_keep_awake",
     "program_start", "program_stop", "program_schedule_upsert", "program_schedule_delete",
     "program_config_upsert", "program_config_delete",
-    "set_thermal_guard", "kill_process", "set_input_lock",
 };
 
-// 能力组 → 命令列表（设置页按组开关）。
+// 能力组 → 命令列表（设置页按组开关）。组与 kAllCaps 必须一一对应：有组的命令
+// 一定在 kAllCaps 里，kAllCaps 里的命令也一定有归属的组。
 const char* const kGroupCommands[static_cast<size_t>(CapGroup::Count)][8] = {
     {"monitor_off", "monitor_on", "set_brightness", "get_brightness", "diagnose_power", nullptr},
     {"hibernate", "sleep", "wake", "schedule_create", "schedule_cancel", "status_refresh",
      "set_wake_keep_awake", nullptr},
     {"program_start", "program_stop", "program_schedule_upsert", "program_schedule_delete",
      "program_config_upsert", "program_config_delete", nullptr},
-    {"set_thermal_guard", "kill_process", nullptr},
-    {"set_input_lock", nullptr},
 };
 
 // 按固定顺序重建能力数组（增删后调用），保证与数据库顺序一致 —— PostgreSQL 数组
@@ -429,7 +455,11 @@ bool capability_group_enabled(CapGroup group) {
 void set_capability_group(CapGroup group, bool enabled) {
   std::lock_guard<std::mutex> lock(state_mutex);
   initialize_locked();
-  if (session.is_null()) return;
+  if (session.is_null()) {
+    // 未配对时没有任何可上报的凭据：开关点了也只会静默落空，必须说清楚。
+    set_status("请先完成远程配对，再开启远程能力");
+    return;
+  }
   Json caps = caps_of(session);
   for (int i = 0; kGroupCommands[static_cast<size_t>(group)][i] != nullptr; ++i) {
     const std::string cmd = kGroupCommands[static_cast<size_t>(group)][i];
@@ -442,7 +472,11 @@ void set_capability_group(CapGroup group, bool enabled) {
     set_status("授权保存失败，请检查本机存储");
     return;
   }
-  set_status(enabled ? "远程能力已更新，下次轮询生效" : "远程能力已收窄，未授权命令将不再下发");
+  // 立刻唤醒轮询线程，不等下一个 10~86400 秒的节拍：开关的可见效果是网页端能否
+  // 立刻下发该组命令，等 50 秒（默认间隔）会让人以为开关没生效。
+  caps_pending = true;
+  set_status(enabled ? "远程能力已更新，正在同步到云端" : "远程能力已收窄，正在同步到云端");
+  if (runtime::claim_event) SetEvent(runtime::claim_event);
 }
 
 std::string status_text() {

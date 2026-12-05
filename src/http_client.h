@@ -19,7 +19,11 @@ bool is_success_http_status(unsigned long status_code);
 std::string rpc_base_url(const std::string& endpoint_url);
 
 // 返回已解析的成功响应；设备凭据仅通过 HTTPS 传输。
-bool device_rpc(const std::string& name, const nlohmann::json& body, nlohmann::json& response);
+// out_error 非空时写入失败原因（"HTTP 400: {"code":"22023","message":"invalid
+// capabilities"}" 这类摘要）—— 云端会整条拒绝请求（例如能力列表里有一条不在
+// check_caps 白名单），调用方需要把原因显示给用户，否则表现为「点了没反应」。
+bool device_rpc(const std::string& name, const nlohmann::json& body, nlohmann::json& response,
+                std::string* out_error = nullptr);
 
 // 执行前持久化 unknown。进程中断后，同一命令仅补发回执。
 using Json = nlohmann::json;
