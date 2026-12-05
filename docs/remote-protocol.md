@@ -54,9 +54,9 @@ SQL 基线为 czblog 旧站的 `20261102080606_input_lock_command.sql`（该迁�
 | `shutdown` | 设备页 964 有历史标签，未找到发送按钮 | 通用 | 781，落入 `unknown_command` |
 | `program_start` | 设备页 1342 | 250，`program_id` | 479，按已配置的软件 ID 请求启动 |
 | `program_stop` | 设备页 1343 | 250，`program_id` | 479，按已配置的软件 ID 请求停止 |
-| `program_schedule_upsert` | 设备页 1385 | 260，`program_id`、触发和时间字段；`once`、`daily`、`weekly` | 601，新建或更新软件计划；分支另识别 `weekdays`，该值不通过此版 SQL |
+| `program_schedule_upsert` | 设备页 1385 | 260，仅 `program_id` + `trigger`（`once`、`daily`、`weekly`） | 601，新建或更新软件计划；时间字段与重复细节由本机计划页维护，网页与客户端多带任何键都会被判 `invalid payload` |
 | `program_schedule_delete` | 设备页 968 有历史标签，未找到直接发送按钮 | 255，`schedule_id` | 577，删除指定软件计划 |
-| `program_config_upsert` | 设备页 1359 | 280，`program_id`、`config_revision`、`name`、`executable_path`，其余可用字段见 283–286 | 489，校验并写入软件配置 |
+| `program_config_upsert` | 设备页 1359 | 280，仅 `program_id` + `config_revision` | 489，校验并写入软件配置；`name`、`executable_path` 等配置字段不随本命令下发 |
 | `program_config_delete` | 设备页 1367 | 280，`program_id`、`config_revision` | 546，校验并删除软件配置 |
 | `volume_set` | `VolumePanel.vue` 182 | 102，`level` 0–100 | 640，设置主音量，回 `ok` 或 `unavailable` |
 | `volume_step` | `VolumePanel.vue` 70、77 | 111，`delta` −100 至 100 | 640，增减主音量 |

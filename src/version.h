@@ -1,7 +1,7 @@
 // dormouse C++ 版本常量（构建期单一定义源）
 // API 语义与 Rust 版对齐；版本号独立演进。
-// 这里只记**大的版本变动与新增功能**（每个版本 1~3 行；小版本修复直接并入对应 .x 主版本，
-// 不再单开条目）；单个缺陷的成因、踩坑与约束写在对应模块的头文件注释里（例如
+// 这里只记**大的版本变动与新增功能**（每个版本 1~3 行）；行为有变的修复也要提版本号并记
+// 1 行，**不要复用旧版本号追加条目**。单个缺陷的成因、踩坑与约束写在对应模块的头文件注释里（例如
 // wake_repeat.h 的重复语义、gui/edit_fields.h 的子控件契约），不要再往这里堆细节 ——
 // 历史注释曾累积到上百行，反而没人读。
 //
@@ -145,9 +145,12 @@
 // 3.31.0 远控恢复软件族六条（program_start / program_stop / program_schedule_upsert /
 //        program_schedule_delete / program_config_upsert / program_config_delete），
 //        配置写入校验 config_revision 防旧覆盖。
+// 3.31.1 软件族远程负载按数据库白名单收窄：计划命令只认 program_id + trigger，配置命令
+//        只认 program_id + config_revision，多带的 label、时间或配置字段在网页与客户端
+//        两侧直接拒绝（此前会发出一条注定被判 invalid payload 的命令）。
 #pragma once
 
-#define DORMOUSE_VERSION "3.31.0"
+#define DORMOUSE_VERSION "3.31.1"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

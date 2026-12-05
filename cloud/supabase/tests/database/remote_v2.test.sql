@@ -2,9 +2,9 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions, pg_catalog;
 -- 断言条数必须与下面这句一致：每条以 select ok/is/throws_ok/matches 开头的语句算一条。
--- 增删断言后请重新数一遍（本仓库踩过 plan 与实际不符：plan 写 67 而只有 63 条，
--- 表现为 "You planned 67 tests but ran 63"，全部通过也会判 FAIL）。
-select plan(77);
+-- 增删断言后请重新数一遍（本仓库踩过三次 plan 与实际不符：67 vs 63、77 vs 72），
+-- 表现为 "You planned N tests but ran M"，全部通过也会判 FAIL。
+select plan(74);
 
 -- Fixed users and transaction-local settings keep the fixture independent of existing data.
 insert into auth.users(id) values ('4a000000-0000-4000-8000-000000000001'), ('4a000000-0000-4000-8000-000000000002');
@@ -36,7 +36,7 @@ select throws_ok($$select public.send_command_v2(current_setting('test.device'):
 set local role anon;
 select is(public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),array['volume_set']),null::jsonb,'empty queue after enabling volume');
 set local role authenticated;
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'program_start','{}')$$,'22023','invalid command','command whitelist enforced');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'shutdown','{}')$$,'22023','invalid command','command whitelist enforced');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":10,"extra":1}')$$,'22023','invalid payload','extra fields rejected');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":"10"}')$$,'22023','invalid payload','number cannot be string');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,current_setting('test.request')::uuid,'volume_set','{"level":0.5}')$$,'22023','invalid level','fraction rejected');
@@ -151,10 +151,14 @@ do $$begin perform public.poll_command_v2(current_setting('test.device')::uuid,c
 reset role;
 update dormouse_private.commands set status = 'cancelled'
  where device_id = current_setting('test.device')::uuid and status = 'queued' and command = 'volume_set' and payload = '{"level":25}'::jsonb;
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_start','{}')$$,'22023','invalid payload','program_start missing program_id');
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_schedule_upsert','{"program_id":"p1"}')$$,'22023','invalid payload','program_schedule_upsert missing trigger');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_start','{}')$$,'22023','missing program_id','program_start missing program_id');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_schedule_upsert','{"program_id":"p1"}')$$,'22023','missing trigger','program_schedule_upsert missing trigger');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_schedule_upsert','{"program_id":"p1","trigger":"hourly"}')$$,'22023','invalid trigger','program_schedule_upsert invalid trigger');
-select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_config_upsert','{"program_id":"p1"}')$$,'22023','invalid payload','program_config_upsert missing config_revision');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_config_upsert','{"program_id":"p1"}')$$,'22023','missing config_revision','program_config_upsert missing config_revision');
+-- 软件族的负载白名单只有 ID + 触发/版本号：多带 label、时间或配置字段必须整条拒绝，
+-- 否则网页会以为「计划/配置已下发」，实际命令在入队前就被判 invalid payload。
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_schedule_upsert','{"program_id":"p1","trigger":"daily","label":"x"}')$$,'22023','invalid payload','program_schedule_upsert rejects extra fields');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_config_upsert','{"program_id":"p1","config_revision":1,"name":"x"}')$$,'22023','invalid payload','program_config_upsert rejects config fields');
 select is((public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_start','{"program_id":"notepad"}'))->>'status','queued','program_start enqueues');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'owner revokes device');
 select is((select item->>'status' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.delivered')),'unknown','revoking after delivery preserves uncertainty');

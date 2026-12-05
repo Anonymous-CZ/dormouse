@@ -129,11 +129,14 @@ void test_parse_program() {
 
   CHECK(parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "daily"}})).action == Action::ProgramScheduleUpsert, "program_schedule_upsert 动作");
   CHECK(parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "daily"}})).trigger == "daily", "trigger 提取");
-  CHECK(parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "weekly"}})).ok, "trigger weekly 客户端放行（数据库校验 weekdays）");
+  CHECK(parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "weekly"}})).ok, "trigger weekly 客户端放行");
   CHECK(!parse(cmd("program_schedule_upsert", {{"trigger", "daily"}})).ok, "program_schedule_upsert 缺 program_id");
   CHECK(!parse(cmd("program_schedule_upsert", {{"program_id", "p1"}})).ok, "program_schedule_upsert 缺 trigger");
   CHECK(!parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "hourly"}})).ok, "trigger 非法值");
-  CHECK(!parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "daily"},{"x", 1}})).ok, "program_schedule_upsert 多余字段");
+  // 数据库白名单只有 program_id + trigger：label / once_at_ms 等曾经在客户端被放行，
+  // 结果整条命令在入队前被判 invalid payload —— 客户端必须同步拒绝，不能发出注定失败的命令。
+  CHECK(!parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "daily"},{"label", "x"}})).ok, "program_schedule_upsert 拒绝 label");
+  CHECK(!parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "daily"},{"weekdays", 1}})).ok, "program_schedule_upsert 拒绝 weekdays");
 
   CHECK(parse(cmd("program_schedule_delete", {{"schedule_id", "s1"}})).action == Action::ProgramScheduleDelete, "program_schedule_delete 动作");
   CHECK(parse(cmd("program_schedule_delete", {{"schedule_id", "s1"}})).schedule_id == "s1", "schedule_id 提取");
@@ -145,6 +148,8 @@ void test_parse_program() {
   CHECK(parse(cmd("program_config_delete", {{"program_id", "p1"},{"config_revision", 3}})).action == Action::ProgramConfigDelete, "program_config_delete 动作");
   CHECK(!parse(cmd("program_config_upsert", {{"program_id", "p1"}})).ok, "program_config_upsert 缺 config_revision");
   CHECK(!parse(cmd("program_config_upsert", {{"program_id", "p1"},{"config_revision", 0.5}})).ok, "config_revision 小数");
+  // 同上：name / executable_path 之类的配置字段不能随本命令下发（数据库整条拒绝）。
+  CHECK(!parse(cmd("program_config_upsert", {{"program_id", "p1"},{"config_revision", 3},{"name", "x"}})).ok, "program_config_upsert 拒绝配置字段");
   CHECK(!parse(cmd("program_config_delete", {{"config_revision", 3}})).ok, "program_config_delete 缺 program_id");
 }
 

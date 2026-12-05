@@ -25,7 +25,7 @@
 | 3.27.0 | `monitor_off`、`monitor_on`、`set_brightness`、`get_brightness`、`diagnose_power` | 显示面板；无对应能力时不显示 |
 | 3.28.0 | `hibernate`、`sleep`、`wake`、`schedule_create`、`schedule_cancel`、`status_refresh`、`set_wake_keep_awake` | 电源与计划面板 |
 | 3.29.0 | （无新命令；补全 3.28 电源族负载解析：wake / schedule 完整字段与 SchedulerApp 交互） | 无需动作，负载解析补全 |
-| 3.31.0 | `program_start`、`program_stop`、`program_schedule_upsert`、`program_schedule_delete`、`program_config_upsert`、`program_config_delete` | 软件面板；不接受旧 SQL 未放行的 `weekdays` |
+| 3.31.0 | `program_start`、`program_stop`、`program_schedule_upsert`、`program_schedule_delete`、`program_config_upsert`、`program_config_delete` | 软件面板；计划命令只带 `program_id` + `trigger`，配置命令只带 `program_id` + `config_revision`，时间与配置字段留在本机 |
 | 3.32.0 | `set_thermal_guard`、`kill_process`、`set_input_lock` | 单独的危险操作面板，文案写明后果 |
 
 已配对、只同意过音量的设备，升级后不会自动获得电源、软件、结束进程或键鼠锁定。**不恢复从未发出去的 `shutdown`，也不把 v1 客户端做回来**。
@@ -52,9 +52,9 @@
 | `status_refresh` | 空对象 | 回 `succeeded`；快照通过上报链路读取 |
 | `program_start` | `program_id` | 按已配置的软件 ID 请求启动 |
 | `program_stop` | `program_id` | 按已配置的软件 ID 请求停止 |
-| `program_schedule_upsert` | `program_id`、触发和时间字段；`once`、`daily`、`weekly` | 新建或更新软件计划 |
+| `program_schedule_upsert` | 仅 `program_id` + `trigger`（`once`、`daily`、`weekly`） | 新建或更新软件计划；时间与重复细节由本机计划页维护 |
 | `program_schedule_delete` | `schedule_id` | 删除指定软件计划 |
-| `program_config_upsert` | `program_id`、`config_revision`、`name`、`executable_path`，其余可用字段见下 | 校验并写入软件配置 |
+| `program_config_upsert` | 仅 `program_id` + `config_revision` | 校验并写入软件配置 |
 | `program_config_delete` | `program_id`、`config_revision` | 校验并删除软件配置 |
 | `set_wake_keep_awake` | `minutes` 0–720 整数 | 修改后续唤醒的保持清醒时长，0 为关闭 |
 | `set_thermal_guard` | 必需 `enabled`，可选温度、风扇阈值、动作和提醒等字段 | 更新高温保护设置 |
@@ -70,7 +70,8 @@
 ## 负载规则（czblog 与 dormouse 共用同一套校验）
 
 - 空对象命令不允许额外字段。
-- `program_schedule_upsert` 只接受 `once`、`daily`、`weekly`；旧 SQL 未放行的 `weekdays` 一律拒绝。
+- `program_schedule_upsert` 的负载只允许 `program_id` + `trigger`（`once`、`daily`、`weekly`）；`label`、时间字段、`weekdays` 等一律判 `invalid payload`。
+- `program_config_upsert` 的负载只允许 `program_id` + `config_revision`；`name`、`executable_path` 等配置字段不随本命令下发。
 - `kill_process` 禁止 PID 0 和 4，且必须带期望进程名。
 - 输入锁至少要有鼠标或键盘之一；两者都为假表示解除。
 - 软件配置仍校验 `config_revision`，避免网页用旧配置覆盖本机刚改过的项。

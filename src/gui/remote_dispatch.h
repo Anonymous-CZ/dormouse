@@ -159,22 +159,18 @@ inline Parsed parse(const Json& command) {
     out.action = cmd == "program_start" ? Action::ProgramStart : Action::ProgramStop;
     out.program_id = pid.get<std::string>();
   } else if (cmd == "program_schedule_upsert") {
-    // 允许键：program_id / trigger / once_at_ms / local_time / weekdays /
-    // repeat_remaining / enabled / label。
-    for (auto it = payload.begin(); it != payload.end(); ++it) {
-      const std::string key = it.key();
-      if (key != "program_id" && key != "trigger" && key != "once_at_ms" && key != "local_time" &&
-          key != "weekdays" && key != "repeat_remaining" && key != "enabled" && key != "label") {
-        out.error = "payload"; return out;
-      }
+    // 只允许 program_id + trigger：数据库迁移（202612030004_remote_v2_program.sql）的负载
+    // 白名单就是这两个键，多带 label / 时间字段会在入队前被判 invalid payload。客户端提前
+    // 拒绝是为了让回执直接给 failed，而不是让一条注定失败的命令占掉队列与限额。
+    if (payload.size() != 2 || !payload.contains("program_id") || !payload.contains("trigger")) {
+      out.error = "payload"; return out;
     }
-    if (!payload.contains("program_id") || !payload.at("program_id").is_string()) { out.error = "program_id"; return out; }
-    if (!payload.contains("trigger") || !payload.at("trigger").is_string()) { out.error = "trigger"; return out; }
-    out.trigger = payload.at("trigger").get<std::string>();
+    if (!payload.at("program_id").is_string()) { out.error = "program_id"; return out; }
+    const auto& trigger = payload.at("trigger");
+    if (!trigger.is_string()) { out.error = "trigger"; return out; }
+    out.trigger = trigger.get<std::string>();
     if (out.trigger != "once" && out.trigger != "daily" && out.trigger != "weekly") { out.error = "trigger"; return out; }
     out.program_id = payload.at("program_id").get<std::string>();
-    if (payload.contains("label") && payload.at("label").is_string()) out.label = payload.at("label").get<std::string>();
-    if (payload.contains("once_at_ms") && payload.at("once_at_ms").is_number_unsigned()) out.countdown_sec = 0;  // once_at_ms 由 UI 侧解析
     out.ok = true; out.action = Action::ProgramScheduleUpsert;
   } else if (cmd == "program_schedule_delete") {
     if (payload.size() != 1 || !payload.contains("schedule_id")) { out.error = "payload"; return out; }
@@ -182,7 +178,9 @@ inline Parsed parse(const Json& command) {
     if (!sid.is_string()) { out.error = "schedule_id"; return out; }
     out.ok = true; out.action = Action::ProgramScheduleDelete; out.schedule_id = sid.get<std::string>();
   } else if (cmd == "program_config_upsert" || cmd == "program_config_delete") {
-    if (payload.size() < 2 || !payload.contains("program_id") || !payload.contains("config_revision")) {
+    // 同样按数据库白名单收窄：只认 program_id + config_revision，name / executable_path
+    // 之类的配置字段不能随这条命令下发（数据库会整条判 invalid payload）。
+    if (payload.size() != 2 || !payload.contains("program_id") || !payload.contains("config_revision")) {
       out.error = "payload"; return out;
     }
     const auto& pid = payload.at("program_id");

@@ -1488,13 +1488,13 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case remote::Action::ProgramScheduleUpsert: {
           // program_schedule_upsert：新建或更新软件计划（复用 program_host::add_program_schedule）。
+          // 负载只有 program_id + trigger（数据库白名单，见 remote_dispatch.h）：具体时间由
+          // 本机计划页设置，远程只能指定「按哪种触发方式建一条」，不能凭空给出到点时刻。
           program_host::ScheduleInput input;
           input.program_id = req->p.program_id;
           input.trigger = req->p.trigger == "daily" ? program_store::Trigger::Daily
                        : req->p.trigger == "weekly" ? program_store::Trigger::Weekly
                        : program_store::Trigger::Once;
-          if (!req->p.label.empty()) input.label = req->p.label;
-          if (req->p.countdown_sec > 0) input.once_at_ms = now_ms() + static_cast<int64_t>(req->p.countdown_sec) * 1000;
           const auto result = program_host::add_program_schedule(g_ui, input);
           req->result = result;
           req->ok = result.value("status", "") == "ok";

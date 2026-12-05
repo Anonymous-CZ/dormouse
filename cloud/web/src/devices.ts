@@ -113,9 +113,14 @@ export function sendProgramStop(id: string, requestId: string, programId: string
     p_device_id: id, p_request_id: requestId, p_command: 'program_stop', p_payload: { program_id: programId },
   })
 }
-export function sendProgramScheduleUpsert(id: string, requestId: string, payload: Record<string, unknown>) {
+// program_schedule_upsert 只接受 program_id + trigger：数据库迁移的负载白名单如此，
+// 时间字段与重复细节由客户端本机计划页维护，网页多带任何一个键都会被整条判 invalid payload。
+export function sendProgramScheduleUpsert(
+  id: string, requestId: string, programId: string, trigger: 'once' | 'daily' | 'weekly',
+) {
   return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
-    p_device_id: id, p_request_id: requestId, p_command: 'program_schedule_upsert', p_payload: payload,
+    p_device_id: id, p_request_id: requestId, p_command: 'program_schedule_upsert',
+    p_payload: { program_id: programId, trigger },
   })
 }
 export function sendProgramScheduleDelete(id: string, requestId: string, scheduleId: string) {
@@ -123,10 +128,10 @@ export function sendProgramScheduleDelete(id: string, requestId: string, schedul
     p_device_id: id, p_request_id: requestId, p_command: 'program_schedule_delete', p_payload: { schedule_id: scheduleId },
   })
 }
-export function sendProgramConfigUpsert(id: string, requestId: string, programId: string, configRevision: number, extra: Record<string, unknown> = {}) {
+export function sendProgramConfigUpsert(id: string, requestId: string, programId: string, configRevision: number) {
   return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
     p_device_id: id, p_request_id: requestId, p_command: 'program_config_upsert',
-    p_payload: { program_id: programId, config_revision: configRevision, ...extra },
+    p_payload: { program_id: programId, config_revision: configRevision },
   })
 }
 export function sendProgramConfigDelete(id: string, requestId: string, programId: string, configRevision: number) {
