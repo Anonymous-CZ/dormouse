@@ -30,6 +30,13 @@
 
 已配对、只同意过音量的设备，升级后不会自动获得电源、软件、结束进程或键鼠锁定。**不恢复从未发出去的 `shutdown`，也不把 v1 客户端做回来**。
 
+### 发版登记必须保住旧客户端的升级通道
+
+3.29.0 起客户端直连 GitHub Releases，登记只写 `asset_url`（离线 zip）就够新客户端用。但 **3.28.0 及更早的客户端仍走 `get_latest_release('cpp')`**，该函数只返回 `download_url` 非空、`https`、且不以 `.zip` 结尾的最新记录：登记时把 `download_url` 覆盖成 `null`，旧客户端就会永远显示「已是最新版本」。
+
+- 迁移 `202612050001_dormouse_releases_keep_legacy_url` 起，`admin_upsert_dormouse_release` 对未提供的 `download_url` / `file_size` / `asset_*` **保留原值**，并在缺省时从 `asset_url` 派生同一条 release 的 `dormouse-paired.exe` 直链。
+- 只要还可能有旧客户端在线，发布记录里就不要手写成 zip 地址（函数会拒绝 `.zip`），也不要把 `download_url` 手工清空。
+
 ## 24 条命令全量对照
 
 回执只有 `succeeded`、`failed`、`unknown`、`expired` 四种。旧网页的 `scheduled`、`accepted`、`ok` 不能写入 v2 回执：倒计时已经开始、结束进程已经受理，记为 `succeeded`，细节放进结果；找不到计划、没有显示器、音量设备不可用，记为 `failed`，用结果里的简短原因区分。
