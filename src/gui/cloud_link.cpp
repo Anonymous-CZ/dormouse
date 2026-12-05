@@ -337,6 +337,38 @@ void cycle() {
         delete req;
         return false;
       }
+      case remote::Action::ProgramStart:
+      case remote::Action::ProgramStop:
+      case remote::Action::ProgramScheduleUpsert:
+      case remote::Action::ProgramScheduleDelete:
+      case remote::Action::ProgramConfigUpsert:
+      case remote::Action::ProgramConfigDelete: {
+        // 软件族需要 UiState + program_store（UI 线程独占）。PostMessage + 有界等结果。
+        struct ProgReq { remote::Parsed p; Json result; HANDLE event; bool ok; };
+        auto* req = new ProgReq{p, Json::object(), CreateEventW(nullptr, TRUE, FALSE, nullptr), false};
+        if (const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed)) {
+          PostMessageW(hwnd, kMsgRemoteCmd, reinterpret_cast<WPARAM>(req), 0);
+          const int64_t deadline = now_ms() + 10000;  // 启停含 UAC / 30s 关闭等待，留足余量
+          while (now_ms() < deadline) {
+            const DWORD w = WaitForSingleObject(req->event, 50);
+            if (w == WAIT_OBJECT_0) {
+              out = std::move(req->result);
+              const bool ok = req->ok;
+              CloseHandle(req->event);
+              delete req;
+              return ok;
+            }
+          }
+          out["reason"] = "ui_timeout";
+          CloseHandle(req->event);
+          delete req;
+          return false;
+        }
+        out["reason"] = "ui_unavailable";
+        CloseHandle(req->event);
+        delete req;
+        return false;
+      }
       default:
         out["reason"] = "unknown_command";
         return false;

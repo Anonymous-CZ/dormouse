@@ -4,7 +4,7 @@ set local search_path = public, extensions, pg_catalog;
 -- 断言条数必须与下面这句一致：每条以 select ok/is/throws_ok/matches 开头的语句算一条。
 -- 增删断言后请重新数一遍（本仓库踩过 plan 与实际不符：plan 写 67 而只有 63 条，
 -- 表现为 "You planned 67 tests but ran 63"，全部通过也会判 FAIL）。
-select plan(67);
+select plan(77);
 
 -- Fixed users and transaction-local settings keep the fixture independent of existing data.
 insert into auth.users(id) values ('4a000000-0000-4000-8000-000000000001'), ('4a000000-0000-4000-8000-000000000002');
@@ -145,6 +145,17 @@ select throws_ok($$select public.send_command_v2(current_setting('test.device'):
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'schedule_cancel','{}')$$,'22023','missing id','schedule_cancel missing id');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_wake_keep_awake','{"minutes":721}')$$,'22023','invalid minutes','keep awake out of range');
 select is((public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'hibernate','{}'))->>'status','queued','hibernate enqueues');
+-- 软件族（3.31）：能力再放宽到全量 24 条。校验类断言不入队；成功入队前先清 queued。
+set local role anon;
+do $$begin perform public.poll_command_v2(current_setting('test.device')::uuid,current_setting('test.token'),array['volume_set','volume_step','volume_mute','monitor_off','monitor_on','set_brightness','get_brightness','diagnose_power','hibernate','sleep','wake','schedule_create','schedule_cancel','status_refresh','set_wake_keep_awake','program_start','program_stop','program_schedule_upsert','program_schedule_delete','program_config_upsert','program_config_delete','set_thermal_guard','kill_process','set_input_lock']); end$$;
+reset role;
+update dormouse_private.commands set status = 'cancelled'
+ where device_id = current_setting('test.device')::uuid and status = 'queued' and command = 'volume_set' and payload = '{"level":25}'::jsonb;
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_start','{}')$$,'22023','invalid payload','program_start missing program_id');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_schedule_upsert','{"program_id":"p1"}')$$,'22023','invalid payload','program_schedule_upsert missing trigger');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_schedule_upsert','{"program_id":"p1","trigger":"hourly"}')$$,'22023','invalid trigger','program_schedule_upsert invalid trigger');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_config_upsert','{"program_id":"p1"}')$$,'22023','invalid payload','program_config_upsert missing config_revision');
+select is((public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_start','{"program_id":"notepad"}'))->>'status','queued','program_start enqueues');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'owner revokes device');
 select is((select item->>'status' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.delivered')),'unknown','revoking after delivery preserves uncertainty');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'repeated revocation succeeds');

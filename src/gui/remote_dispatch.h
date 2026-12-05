@@ -20,6 +20,8 @@ enum class Action {
   MonitorOff, MonitorOn, SetBrightness, GetBrightness, DiagnosePower,
   Hibernate, Sleep, Wake, ScheduleCreate, ScheduleCancel, StatusRefresh,
   SetWakeKeepAwake,
+  ProgramStart, ProgramStop, ProgramScheduleUpsert, ProgramScheduleDelete,
+  ProgramConfigUpsert, ProgramConfigDelete,
   Unknown,
 };
 
@@ -38,6 +40,10 @@ struct Parsed {
   int countdown_sec = 0;
   std::string action_str;   // schedule_create 的动作（hibernate / sleep / wake）
   std::string label;
+  std::string program_id;   // program_start / stop / schedule_upsert / config_*
+  std::string schedule_id;  // program_schedule_delete
+  std::string trigger;     // program_schedule_upsert（once / daily / weekly）
+  int config_revision = 0; // program_config_*
   std::string error;        // 非法时的简短原因（进回执结果）
 };
 
@@ -145,6 +151,48 @@ inline Parsed parse(const Json& command) {
     const auto& minutes = payload.at("minutes");
     if (!minutes.is_number_integer() || minutes < 0 || minutes > 720) { out.error = "minutes"; return out; }
     out.ok = true; out.action = Action::SetWakeKeepAwake; out.minutes = minutes.get<int>();
+  } else if (cmd == "program_start" || cmd == "program_stop") {
+    if (payload.size() != 1 || !payload.contains("program_id")) { out.error = "payload"; return out; }
+    const auto& pid = payload.at("program_id");
+    if (!pid.is_string() || pid.get<std::string>().empty()) { out.error = "program_id"; return out; }
+    out.ok = true;
+    out.action = cmd == "program_start" ? Action::ProgramStart : Action::ProgramStop;
+    out.program_id = pid.get<std::string>();
+  } else if (cmd == "program_schedule_upsert") {
+    // 允许键：program_id / trigger / once_at_ms / local_time / weekdays /
+    // repeat_remaining / enabled / label。
+    for (auto it = payload.begin(); it != payload.end(); ++it) {
+      const std::string key = it.key();
+      if (key != "program_id" && key != "trigger" && key != "once_at_ms" && key != "local_time" &&
+          key != "weekdays" && key != "repeat_remaining" && key != "enabled" && key != "label") {
+        out.error = "payload"; return out;
+      }
+    }
+    if (!payload.contains("program_id") || !payload.at("program_id").is_string()) { out.error = "program_id"; return out; }
+    if (!payload.contains("trigger") || !payload.at("trigger").is_string()) { out.error = "trigger"; return out; }
+    out.trigger = payload.at("trigger").get<std::string>();
+    if (out.trigger != "once" && out.trigger != "daily" && out.trigger != "weekly") { out.error = "trigger"; return out; }
+    out.program_id = payload.at("program_id").get<std::string>();
+    if (payload.contains("label") && payload.at("label").is_string()) out.label = payload.at("label").get<std::string>();
+    if (payload.contains("once_at_ms") && payload.at("once_at_ms").is_number_unsigned()) out.countdown_sec = 0;  // once_at_ms 由 UI 侧解析
+    out.ok = true; out.action = Action::ProgramScheduleUpsert;
+  } else if (cmd == "program_schedule_delete") {
+    if (payload.size() != 1 || !payload.contains("schedule_id")) { out.error = "payload"; return out; }
+    const auto& sid = payload.at("schedule_id");
+    if (!sid.is_string()) { out.error = "schedule_id"; return out; }
+    out.ok = true; out.action = Action::ProgramScheduleDelete; out.schedule_id = sid.get<std::string>();
+  } else if (cmd == "program_config_upsert" || cmd == "program_config_delete") {
+    if (payload.size() < 2 || !payload.contains("program_id") || !payload.contains("config_revision")) {
+      out.error = "payload"; return out;
+    }
+    const auto& pid = payload.at("program_id");
+    if (!pid.is_string()) { out.error = "program_id"; return out; }
+    const auto& rev = payload.at("config_revision");
+    if (!rev.is_number_integer() || rev < 0) { out.error = "config_revision"; return out; }
+    out.ok = true;
+    out.action = cmd == "program_config_upsert" ? Action::ProgramConfigUpsert : Action::ProgramConfigDelete;
+    out.program_id = pid.get<std::string>();
+    out.config_revision = rev.get<int>();
   } else {
     out.error = "unknown_command";
   }

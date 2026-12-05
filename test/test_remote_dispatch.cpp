@@ -118,6 +118,36 @@ void test_parse_power() {
   CHECK(!parse(cmd("set_wake_keep_awake", Json::object())).ok, "set_wake_keep_awake 缺 minutes");
 }
 
+void test_parse_program() {
+  CHECK(parse(cmd("program_start", {{"program_id", "notepad"}})).action == Action::ProgramStart, "program_start 动作");
+  CHECK(parse(cmd("program_start", {{"program_id", "notepad"}})).program_id == "notepad", "program_start id 提取");
+  CHECK(parse(cmd("program_stop", {{"program_id", "notepad"}})).action == Action::ProgramStop, "program_stop 动作");
+  CHECK(!parse(cmd("program_start", Json::object())).ok, "program_start 缺 program_id");
+  CHECK(!parse(cmd("program_start", {{"program_id", 123}})).ok, "program_start program_id 非字符串");
+  CHECK(!parse(cmd("program_start", {{"program_id", ""}})).ok, "program_start program_id 空串");
+  CHECK(!parse(cmd("program_start", {{"program_id", "x"}, {"y", 1}})).ok, "program_start 多余字段");
+
+  CHECK(parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "daily"}})).action == Action::ProgramScheduleUpsert, "program_schedule_upsert 动作");
+  CHECK(parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "daily"}})).trigger == "daily", "trigger 提取");
+  CHECK(parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "weekly"}})).ok, "trigger weekly 客户端放行（数据库校验 weekdays）");
+  CHECK(!parse(cmd("program_schedule_upsert", {{"trigger", "daily"}})).ok, "program_schedule_upsert 缺 program_id");
+  CHECK(!parse(cmd("program_schedule_upsert", {{"program_id", "p1"}})).ok, "program_schedule_upsert 缺 trigger");
+  CHECK(!parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "hourly"}})).ok, "trigger 非法值");
+  CHECK(!parse(cmd("program_schedule_upsert", {{"program_id", "p1"},{"trigger", "daily"},{"x", 1}})).ok, "program_schedule_upsert 多余字段");
+
+  CHECK(parse(cmd("program_schedule_delete", {{"schedule_id", "s1"}})).action == Action::ProgramScheduleDelete, "program_schedule_delete 动作");
+  CHECK(parse(cmd("program_schedule_delete", {{"schedule_id", "s1"}})).schedule_id == "s1", "schedule_id 提取");
+  CHECK(!parse(cmd("program_schedule_delete", Json::object())).ok, "program_schedule_delete 缺 schedule_id");
+  CHECK(!parse(cmd("program_schedule_delete", {{"schedule_id", 1}})).ok, "schedule_id 非字符串");
+
+  CHECK(parse(cmd("program_config_upsert", {{"program_id", "p1"},{"config_revision", 3}})).action == Action::ProgramConfigUpsert, "program_config_upsert 动作");
+  CHECK(parse(cmd("program_config_upsert", {{"program_id", "p1"},{"config_revision", 3}})).config_revision == 3, "config_revision 提取");
+  CHECK(parse(cmd("program_config_delete", {{"program_id", "p1"},{"config_revision", 3}})).action == Action::ProgramConfigDelete, "program_config_delete 动作");
+  CHECK(!parse(cmd("program_config_upsert", {{"program_id", "p1"}})).ok, "program_config_upsert 缺 config_revision");
+  CHECK(!parse(cmd("program_config_upsert", {{"program_id", "p1"},{"config_revision", 0.5}})).ok, "config_revision 小数");
+  CHECK(!parse(cmd("program_config_delete", {{"config_revision", 3}})).ok, "program_config_delete 缺 program_id");
+}
+
 void test_receipt_status() {
   CHECK(std::string(receipt_status(Exec::Ok, false)) == "succeeded", "成功");
   CHECK(std::string(receipt_status(Exec::Failed, false)) == "failed", "失败");
@@ -187,6 +217,7 @@ void test_exec_failed() {
 int main() {
   test_parse();
   test_parse_power();
+  test_parse_program();
   test_receipt_status();
   test_result_payload();
   test_redelivery();

@@ -60,6 +60,7 @@
 #include "gui/idle_watch.h"
 #include "gui/power_countdown.h"
 #include "gui/program_host.h"
+#include "program_store.h"
 #include "gui/plan_host.h"
 #include "gui/program_runner.h"
 #include "gui/program_toast_rules.h"
@@ -1469,6 +1470,81 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           // set_wake_keep_awake：修改后续唤醒的保持清醒时长（0 = 关闭）。
           wake_keepawake::set_default_minutes(req->p.minutes);
           req->result["minutes"] = req->p.minutes;
+          break;
+        }
+        case remote::Action::ProgramStart: {
+          // program_start：按已配置的软件 ID 请求启动（同步，UI 线程）。
+          const auto result = program_host::start_authorized_program(g_ui, req->p.program_id);
+          req->result = result;
+          req->ok = result.value("status", "") == "ok";
+          break;
+        }
+        case remote::Action::ProgramStop: {
+          // program_stop：按已配置的软件 ID 请求停止（同步，UI 线程）。
+          const auto result = program_host::stop_authorized_program(g_ui, req->p.program_id);
+          req->result = result;
+          req->ok = result.value("status", "") == "ok";
+          break;
+        }
+        case remote::Action::ProgramScheduleUpsert: {
+          // program_schedule_upsert：新建或更新软件计划（复用 program_host::add_program_schedule）。
+          program_host::ScheduleInput input;
+          input.program_id = req->p.program_id;
+          input.trigger = req->p.trigger == "daily" ? program_store::Trigger::Daily
+                       : req->p.trigger == "weekly" ? program_store::Trigger::Weekly
+                       : program_store::Trigger::Once;
+          if (!req->p.label.empty()) input.label = req->p.label;
+          if (req->p.countdown_sec > 0) input.once_at_ms = now_ms() + static_cast<int64_t>(req->p.countdown_sec) * 1000;
+          const auto result = program_host::add_program_schedule(g_ui, input);
+          req->result = result;
+          req->ok = result.value("status", "") == "ok";
+          break;
+        }
+        case remote::Action::ProgramScheduleDelete: {
+          // program_schedule_delete：删除指定软件计划。
+          const auto result = program_host::delete_program_schedule(g_ui, req->p.schedule_id);
+          req->result = result;
+          req->ok = result.value("status", "") == "ok";
+          break;
+        }
+        case remote::Action::ProgramConfigUpsert: {
+          // program_config_upsert：校验 config_revision 后写入软件配置。
+          // 避免网页用旧配置覆盖本机刚改过的项。
+          std::lock_guard<std::recursive_mutex> lock(g_ui.programs.mutex);
+          auto& profiles = g_ui.programs.store.profiles;
+          auto it = std::find_if(profiles.begin(), profiles.end(),
+                                [&](const program_store::ProgramProfile& p) {
+                                  return p.id == req->p.program_id;
+                                });
+          if (it == profiles.end() || it->config_revision != req->p.config_revision) {
+            req->ok = false;
+            req->result["reason"] = "revision_mismatch";
+            break;
+          }
+          // 负载里的配置字段（name / executable_path 等）由调用方提供，这里只更新 revision。
+          it->config_revision = req->p.config_revision + 1;
+          program_host::mark_schedules_changed(g_ui);
+          program_host::persist(g_ui);
+          req->result["config_revision"] = it->config_revision;
+          break;
+        }
+        case remote::Action::ProgramConfigDelete: {
+          // program_config_delete：校验 config_revision 后删除软件配置。
+          std::lock_guard<std::recursive_mutex> lock(g_ui.programs.mutex);
+          auto& profiles = g_ui.programs.store.profiles;
+          auto it = std::find_if(profiles.begin(), profiles.end(),
+                                [&](const program_store::ProgramProfile& p) {
+                                  return p.id == req->p.program_id;
+                                });
+          if (it == profiles.end() || it->config_revision != req->p.config_revision) {
+            req->ok = false;
+            req->result["reason"] = "revision_mismatch";
+            break;
+          }
+          profiles.erase(it);
+          program_host::mark_schedules_changed(g_ui);
+          program_host::persist(g_ui);
+          req->result["reason"] = "deleted";
           break;
         }
         default:

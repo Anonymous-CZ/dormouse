@@ -13,7 +13,7 @@
 
 ## 独立服务 v2 接口约定
 
-下表依据独立仓库的 `cloud/supabase/migrations/202612010001_remote_v2.sql` 与追加迁移。旧站的 25 条命令用于迁移核对。v2 首发授权能力为 `volume_set`，3.26 起放宽到音量族三条，3.27 起加显示族五条，3.28 起加电源与计划七条（`hibernate` / `sleep` / `wake` / `schedule_create` / `schedule_cancel` / `status_refresh` / `set_wake_keep_awake`），其余能力按版本分批放开（见 `docs/czblog-remote-sync.md`）。文档核对时尚未取得真实设备端到端验证结果。
+下表依据独立仓库的 `cloud/supabase/migrations/202612010001_remote_v2.sql` 与追加迁移。旧站的 25 条命令用于迁移核对。v2 首发授权能力为 `volume_set`，3.26 起放宽到音量族三条，3.27 起加显示族五条，3.28 起加电源与计划七条，3.31 起加软件族六条（`program_start` / `program_stop` / `program_schedule_upsert` / `program_schedule_delete` / `program_config_upsert` / `program_config_delete`），其余能力按版本分批放开（见 `docs/czblog-remote-sync.md`）。文档核对时尚未取得真实设备端到端验证结果。
 
 | 调用方 | RPC 与参数 | 返回值 / 约定 |
 |---|---|---|

@@ -103,6 +103,38 @@ export function sendWakeKeepAwake(id: string, requestId: string, minutes: number
     p_device_id: id, p_request_id: requestId, p_command: 'set_wake_keep_awake', p_payload: { minutes },
   })
 }
+export function sendProgramStart(id: string, requestId: string, programId: string) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'program_start', p_payload: { program_id: programId },
+  })
+}
+export function sendProgramStop(id: string, requestId: string, programId: string) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'program_stop', p_payload: { program_id: programId },
+  })
+}
+export function sendProgramScheduleUpsert(id: string, requestId: string, payload: Record<string, unknown>) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'program_schedule_upsert', p_payload: payload,
+  })
+}
+export function sendProgramScheduleDelete(id: string, requestId: string, scheduleId: string) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'program_schedule_delete', p_payload: { schedule_id: scheduleId },
+  })
+}
+export function sendProgramConfigUpsert(id: string, requestId: string, programId: string, configRevision: number, extra: Record<string, unknown> = {}) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'program_config_upsert',
+    p_payload: { program_id: programId, config_revision: configRevision, ...extra },
+  })
+}
+export function sendProgramConfigDelete(id: string, requestId: string, programId: string, configRevision: number) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'program_config_delete',
+    p_payload: { program_id: programId, config_revision: configRevision },
+  })
+}
 
 export function intentKey(user: string, device: string) {
   return `dormouse:${url}:${user}:${device}:volume_set`
