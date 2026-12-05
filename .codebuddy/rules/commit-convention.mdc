@@ -1,5 +1,5 @@
 ---
-description: 本仓库的提交信息约定（type: 中文描述）、DCO 签名、提交粒度与提交前检查。
+description: 本仓库的提交信息约定（type: 中文描述）、DCO 签名、提交必须携带版本号修改、AI 的提交权限（可本地提交、不可 push/打 tag）、提交粒度与提交前检查。
 alwaysApply: false
 ---
 
@@ -28,7 +28,14 @@ alwaysApply: false
 ## 强制项
 
 - **DCO**：`git commit -s`，提交信息末尾必须带 `Signed-off-by`（`CONTRIBUTING.md` 的入仓条件，不允许省略）。
-- 版本号、相关文档、测试要与功能改动在**同一次提交**内保持自洽，不要留「下个提交补」。
-- 改远控契约时，客户端 / 数据库测试 / 网页 / `docs/remote-protocol.md` 四处同一次提交内同步（见 `project-baseline` 规则）。
+- **必须携带版本号修改**：`feat` / `fix` / `refactor` 这类会改变用户可见行为的提交，要在同一个提交里改 `src/version.h`（提版本号 + 按机器可解析格式追写条目，细则见 `versioning-and-release`）。纯 `docs` / 纯 CI 配置 / 纯测试断言修正可以不动版本号。
+- 相关文档、测试要与功能改动在**同一次提交**内保持自洽，不要留「下个提交补」。
+- 改远控契约时，客户端 / 数据库测试 / 网页 / `docs/remote-protocol.md` / `docs/czblog-remote-sync.md` 同一次提交内同步（见 `project-baseline` 规则）。
 - 不要为了「看起来干净」把一次逻辑改动拆成多个空提交；也不要反把无关改动混进同一次提交。
-- 只有用户明确要求时才执行 `git commit` / `git push`；不要自行提交。
+
+## AI 的提交权限
+
+- **允许**：`git add` + `git commit -s`（即「暂存提交」），做完一个自洽的改动单元后可以直接提交，不必每次先问。
+- **不允许**：`git push`、打 tag、创建/发布 Release、改 git 配置、`reset --hard`、`commit --amend` 别人的提交。这些仍然需要用户明确要求。
+- 提交前必须自查：`src/version.h` 是否已按规则处理、Debug/Release 是否都能构建并过 ctest、有没有把 `build*/` 或 `node_modules/` 误加进来。
+- 提交信息里不要写「由 AI 生成」之类的元信息，保持与历史提交同款简短语。

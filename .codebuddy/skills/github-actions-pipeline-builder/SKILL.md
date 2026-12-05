@@ -17,9 +17,11 @@ description: 睡鼠管家（dormouse）的 GitHub Actions 技能。用于修改 
 
 ## 本项目专属坑（都踩过）
 
-- **draft 必须手动 Publish**。流水线 `gh release create ... --draft`，draft 资产对匿名用户 404，czblog 侧发版登记流水线也会拒绝登记。README 写明这条，改流水线时不要去掉 `--draft`（那是刻意的：打包失败不该产生可见的坏版本）。
-- **paired 构建缺 secret 必须硬失败**。`CZBLOG_SUPABASE_URL` / `CZBLOG_SUPABASE_KEY` 缺失时 `throw`，不能降级成离线包——悄悄发出连不上后端的 paired 包比不发更糟。并且要校验这两个字面量真的编进了 PE（现有做法是按 Latin1 读二进制做子串查找）。
-- **裸 EXE 有两个变体，别混**。`dormouse.exe` 是离线构建（无升级模块），`dormouse-paired.exe` 才走自动升级通道。发布记录 `download_url` 只能指向后者，且必须是 `https` 且**不以 `.zip` 结尾**（客户端自升级是下载文件改名自替换，指向 zip 会自毁）。
+- **draft 必须手动 Publish**。流水线 `gh release create ... --draft`，draft 对匿名 API 不可见、`/releases/latest` 不返回它，客户端因此看不到新版。改流水线时不要去掉 `--draft`（那是刻意的：打包失败不该产生可见的坏版本）。
+- **paired 构建缺 secret 必须硬失败**。`CZBLOG_SUPABASE_URL` / `CZBLOG_SUPABASE_KEY` 缺失时 `throw`，不能降级成离线包——悄悄发出连不上后端的 paired 包比不发更糟。并且要校验这些字面量真的编进了 PE（按 Latin1 读二进制做子串查找）。
+- **裸 EXE 有两个变体，别混**。`dormouse.exe` 是离线构建（无升级模块），`dormouse-paired.exe` 才走自动升级通道。
+- **自动升级直连 GitHub Releases**（3.29.0 起，不再经 Supabase RPC）：客户端查 `/releases/latest`，按资产名精确匹配 `DORMOUSE_UPDATE_ASSET`（`dormouse-paired.exe`），用 `browser_download_url` 下载并以 `size` + `digest` 校验。所以**资产名不能改**、不能换成 zip（客户端是下载文件改名自替换），**发版也不需要任何登记**。
+- **离线产物必须断言不含升级模块**：流水线在离线 exe 里找 `DORMOUSE_UPDATE_REPO` 字面量，找到就失败——否则离线构建会去下载 paired EXE，把纯离线用户悄悄换成带远控的构建。这条断言不要删。
 - **版本校验要早**。tag 与 `src/version.h` 不一致时必须在前面几步就失败，不要等到打包末尾（十分钟白跑 + paired 构建浪费）。新增步骤时保持这个顺序。
 - **`database` job 的工作目录是 `cloud/`**，不是 `cloud/supabase/`：Supabase CLI 在项目目录找其下的 `supabase/config.toml` 与 `migrations/`。改过两次才对，别再"修正"它。
 - **`cloud.yml` 用 paths 过滤**，只在 `cloud/**` 变化时跑；`ci.yml` 不跑云代码，离线构建也不依赖云。给 `ci.yml` 加 `cloud/**` 依赖是错的。

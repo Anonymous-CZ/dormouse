@@ -13,8 +13,9 @@ description: 睡鼠管家（dormouse）的 CMake 构建技能。用于修改根�
 - `CMAKE_CXX_STANDARD 17` + `CMAKE_CXX_STANDARD_REQUIRED ON`。
 - `CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"`（Release /MT）。
 - 唯一产物目标 `dormouse`，源文件来自 `DORMOUSE_SOURCES` 列表。
-- 约 48 个测试目标，每个 `add_executable(test_xxx test/test_xxx.cpp)` + `add_test(...)`。
+- 约 50 个测试目标（当前 `test/` 下 49 个 `.cpp`），每个 `add_executable(test_xxx test/test_xxx.cpp)` + `add_test(...)`。
 - 依赖只有系统库（WinSock2、bcrypt、winhttp、advapi32、powrprof）与 `third_party/nlohmann/json.hpp`。
+- `app.rc` 不再手写：配置期从 `src/version.h` 解析 `DORMOUSE_VERSION` 后 `configure_file` 生成（历史 bug：手写版本号没跟着走，发出去的 3.7.0 产物属性里仍显示 3.5.0）。
 
 ## 常用命令
 
@@ -55,6 +56,13 @@ add_test(NAME test_xxx COMMAND test_xxx)
 - 测试目标不链接主程序，只链接它需要的 `.cpp`（纯头文件测试无需链接任何 `.cpp`）。
 - `--no-tests=error` 意味着漏写 `add_test` 会被当失败处理；**不要**只 `add_executable` 不注册。
 - 测试文件头注释写清「这条断言防的是什么症状」。
+
+### 版本号与更新历史由这里解析 version.h
+
+`CMakeLists.txt` 会读 `src/version.h` 的头部注释，生成应用内「更新历史」（`HC_HISTORY_VERSIONS` / `HC_HISTORY_TEXTS`，最终编进 exe）。两个易错点：
+
+- 用 `file(READ)` + 手动按 `\n` 切行，**不要改回 `file(STRINGS)`**：它把无 BOM 的 UTF-8 文件按本地代码页解释，实测中文整段丢失、一行被拆成一串空行，且不同 CMake 版本行为还不一致。
+- 解析正则 `^// ([0-9][^ ]*) +(.+)$`、续行规则、遇到非注释行即结束，全部都写在 `CMakeLists.txt` 的注释里。**改 `version.h` 的书写格式必须同步改这段解析**；条目说明里含半角 `;` 会 `FATAL_ERROR`（CMake 列表分隔符）。
 
 ### 不要做的事
 

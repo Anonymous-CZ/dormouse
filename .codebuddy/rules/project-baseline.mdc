@@ -5,7 +5,7 @@ alwaysApply: true
 
 # 项目基线
 
-Windows x64 托盘工具（C++17 + Win32），云控制台是 `cloud/web`（Vue 3 + TS + Vite），后端是 `cloud/supabase`，发布走 GitHub Actions。程序名 `dormouse.exe` / `dormouse-paired.exe`（3.26.0 由 hibernate-ctl 全面改名，配置目录 `%APPDATA%\dormouse` 首次启动自动迁移旧目录；自动升级通道由 czblog 侧重新登记指向 paired 新名）。改名已完成，**不要**再轻易改动可执行文件名。
+Windows x64 托盘工具（C++17 + Win32），云控制台是 `cloud/web`（Vue 3 + TS + Vite），后端是 `cloud/supabase`，发布走 GitHub Actions。程序名 `dormouse.exe` / `dormouse-paired.exe`、配置目录 `%APPDATA%\dormouse`、宏与 CMake 选项前缀 `DORMOUSE_`（3.26.0 由 hibernate-ctl 全面改名，首次启动自动整体迁移旧配置目录）。旧名只作为迁移来源出现在代码里，**不要**新增对 hibernate-ctl 的引用，也不要再改动可执行文件名。
 
 ## 构建与验证
 
@@ -30,15 +30,16 @@ CI 矩阵跑 Debug 与 Release 两套（`windows-2022`），**两套都必须能
 - 一个 `test/test_*.cpp` 对应一个 `add_executable` + `add_test`，逐个 `add_test(NAME x COMMAND test_x)` 注册。新增测试必须在 `CMakeLists.txt` 里注册，否则 CI 视为无测试。
 - 测试文件的头注释要写清「这条断言防的是什么症状」，因为很多错误在离屏截图和无硬件机器上根本看不出来。
 
-## 远控契约同步范围（改一处等于改四处）
+## 远控契约同步范围（改一处等于改五处）
 
 改动任何远控命令、字段或权限时，必须同时改：
 1. 客户端：`src/`（`cloud_poll_config.*`、`device_auth.*` 及相关命令处理）
 2. 数据库与测试：`cloud/supabase/`（migrations + `tests/*.mjs`）
 3. 网页：`cloud/web/`
-4. 文档：`docs/remote-protocol.md`
+4. 协议文档：`docs/remote-protocol.md`
+5. 跨仓库对接表：`docs/czblog-remote-sync.md`（v2 分批放开的版本表与上线顺序）
 
-远控首发只开放「本机配对后远程设置绝对音量」一条命令；其余旧客户端命令是**刻意不支持**，不要顺手补全。
+能力**按版本分批放开**（3.26 音量族 → 3.27 显示族 → 3.28 电源与计划 → 3.29 软件计划 → 3.30 危险操作），分批表以 `docs/czblog-remote-sync.md` 为准。不要提前放开下一批、不要恢复从未发出去的 `shutdown`、也不要把 v1 客户端做回来；已配对且只同意过音量的设备升级后不会自动获得更高危能力（新能力须本机单独打开）。
 
 ## 默认离线
 
