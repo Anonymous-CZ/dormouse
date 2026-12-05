@@ -135,6 +135,8 @@
 //        diagnose_power），设置页新增「远程能力」分组开关（危险组默认关闭、开启前确认）。
 // 3.28.0 远控恢复电源与计划七条（hibernate / sleep / wake / schedule_create /
 //        schedule_cancel / status_refresh / set_wake_keep_awake），倒计时投 UI 线程执行。
+// 3.30.0 补全 3.28 简化项：wake / schedule_create / schedule_cancel 完整负载解析
+//        （at / countdownSec / action / label）与 SchedulerApp 交互；set_wake_keep_awake 落配置。
 // 3.29.0 自动升级改为直连 GitHub Releases（不再经过 Supabase RPC，发版无需登记发布记录）：
 //        按资产名精确挑 dormouse-paired.exe，用 size + digest(sha256) 校验；ETag 缓存让
 //        304（不消耗匿名配额）覆盖绝大多数检查。编译期开关换成 DORMOUSE_UPDATE_REPO /
@@ -142,7 +144,7 @@
 //        纯离线用户换成远控构建）。代价：失去后台停用发布记录的紧急撤回能力。
 #pragma once
 
-#define DORMOUSE_VERSION "3.29.0"
+#define DORMOUSE_VERSION "3.30.0"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

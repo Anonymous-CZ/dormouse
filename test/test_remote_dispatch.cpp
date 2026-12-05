@@ -87,11 +87,24 @@ void test_parse_power() {
   CHECK(parse(cmd("status_refresh", Json::object())).action == Action::StatusRefresh, "status_refresh 动作");
   CHECK(!parse(cmd("hibernate", {{"x", 1}})).ok, "hibernate 拒绝多余字段");
 
-  CHECK(parse(cmd("wake", Json::object())).action == Action::Wake, "wake 动作");
-  CHECK(parse(cmd("wake", {{"at", "2026-12-04T10:00:00Z"}})).ok, "wake 带 at 字段");
+  CHECK(!parse(cmd("wake", Json::object())).ok, "wake 空对象缺时间拒绝");
+  CHECK(parse(cmd("wake", {{"at", "08:30"}})).action == Action::Wake, "wake 动作");
+  CHECK(parse(cmd("wake", {{"at", "08:30"}})).ok, "wake 带 at");
+  CHECK(parse(cmd("wake", {{"at", "08:30"}})).at == "08:30", "wake at 提取");
+  CHECK(parse(cmd("wake", {{"countdownSec", 300}})).countdown_sec == 300, "wake countdownSec 提取");
+  CHECK(parse(cmd("wake", {{"label", "明早唤醒"}})).label == "明早唤醒", "wake label 提取");
+  CHECK(!parse(cmd("wake", {{"x", 1}})).ok, "wake 拒绝未知字段");
+  CHECK(!parse(cmd("wake", {{"at", 123}})).ok, "wake at 必须字符串");
+  CHECK(!parse(cmd("wake", {{"countdownSec", -1}})).ok, "wake countdownSec 越界");
 
-  CHECK(parse(cmd("schedule_create", Json::object())).action == Action::ScheduleCreate, "schedule_create 动作");
-  CHECK(parse(cmd("schedule_create", {{"action", "hibernate"},{"at", 1000}})).ok, "schedule_create 带字段");
+  CHECK(parse(cmd("schedule_create", {{"action", "hibernate"},{"at", "22:00"}})).action == Action::ScheduleCreate, "schedule_create 动作");
+  CHECK(parse(cmd("schedule_create", {{"action", "hibernate"},{"at", "22:00"}})).action_str == "hibernate", "schedule_create action 提取");
+  CHECK(parse(cmd("schedule_create", {{"action", "sleep"},{"countdownSec", 600}})).ok, "schedule_create countdownSec");
+  CHECK(parse(cmd("schedule_create", {{"action", "wake"},{"at", "07:00"},{"label", "起床"}})).label == "起床", "schedule_create label");
+  CHECK(!parse(cmd("schedule_create", {{"at", "22:00"}})).ok, "schedule_create 缺 action");
+  CHECK(!parse(cmd("schedule_create", {{"action", "shutdown"},{"at", "22:00"}})).ok, "schedule_create 非法 action");
+  CHECK(!parse(cmd("schedule_create", {{"action", "hibernate"}})).ok, "schedule_create 缺时间");
+  CHECK(!parse(cmd("schedule_create", {{"action", "hibernate"},{"at", "22:00"},{"x", 1}})).ok, "schedule_create 拒绝未知字段");
 
   CHECK(parse(cmd("schedule_cancel", {{"id", "abc"}})).action == Action::ScheduleCancel, "schedule_cancel 动作");
   CHECK(parse(cmd("schedule_cancel", {{"id", "abc"}})).id == "abc", "schedule_cancel id");

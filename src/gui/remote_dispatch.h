@@ -33,6 +33,11 @@ struct Parsed {
   int monitor_index = -1;   // set_brightness 的 monitorIndex（缺省 -1 = 全部屏）
   int minutes = 0;          // set_wake_keep_awake
   std::string id;           // schedule_cancel 的 id
+  // wake / schedule_create：at（本地墙钟表达式）、countdownSec（秒）、action、label。
+  std::string at;
+  int countdown_sec = 0;
+  std::string action_str;   // schedule_create 的动作（hibernate / sleep / wake）
+  std::string label;
   std::string error;        // 非法时的简短原因（进回执结果）
 };
 
@@ -97,12 +102,39 @@ inline Parsed parse(const Json& command) {
     out.action = cmd == "hibernate" ? Action::Hibernate
                : cmd == "sleep" ? Action::Sleep
                : Action::StatusRefresh;
-  } else if (cmd == "wake") {
-    if (payload.size() > 4) { out.error = "payload"; return out; }
-    out.ok = true; out.action = Action::Wake;
-  } else if (cmd == "schedule_create") {
-    if (payload.size() > 8) { out.error = "payload"; return out; }
-    out.ok = true; out.action = Action::ScheduleCreate;
+  } else if (cmd == "wake" || cmd == "schedule_create") {
+    // 允许键：at（本地墙钟表达式）/ countdownSec（秒）/ action（schedule_create）/ label。
+    for (auto it = payload.begin(); it != payload.end(); ++it) {
+      const std::string key = it.key();
+      if (key != "at" && key != "countdownSec" && key != "action" && key != "label") {
+        out.error = "payload"; return out;
+      }
+    }
+    if (cmd == "schedule_create") {
+      if (!payload.contains("action") || !payload.at("action").is_string()) { out.error = "action"; return out; }
+      const std::string action = payload.at("action").get<std::string>();
+      if (action != "hibernate" && action != "sleep" && action != "wake") { out.error = "action"; return out; }
+      out.action_str = action;
+    }
+    if (payload.contains("at")) {
+      const auto& at = payload.at("at");
+      if (!at.is_string()) { out.error = "at"; return out; }
+      out.at = at.get<std::string>();
+    }
+    if (payload.contains("countdownSec")) {
+      const auto& sec = payload.at("countdownSec");
+      if (!sec.is_number_integer() || sec < 0 || sec > 86400) { out.error = "countdownSec"; return out; }
+      out.countdown_sec = sec.get<int>();
+    }
+    if (payload.contains("label")) {
+      const auto& label = payload.at("label");
+      if (!label.is_string()) { out.error = "label"; return out; }
+      out.label = label.get<std::string>();
+    }
+    // 至少要有一个时间来源；两者都给时以 at 为准。
+    if (out.at.empty() && out.countdown_sec == 0) { out.error = "time"; return out; }
+    out.ok = true;
+    out.action = cmd == "wake" ? Action::Wake : Action::ScheduleCreate;
   } else if (cmd == "schedule_cancel") {
     if (payload.size() != 1 || !payload.contains("id")) { out.error = "payload"; return out; }
     const auto& id = payload.at("id");

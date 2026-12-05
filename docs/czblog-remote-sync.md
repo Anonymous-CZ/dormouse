@@ -24,8 +24,9 @@
 | 3.26.0 | `volume_step`、`volume_mute`（`volume_set` 已有）；回执结果字段 | 追加迁移；配对页增加步进和静音；`src/api/dormouse.ts` 放行音量族 |
 | 3.27.0 | `monitor_off`、`monitor_on`、`set_brightness`、`get_brightness`、`diagnose_power` | 显示面板；无对应能力时不显示 |
 | 3.28.0 | `hibernate`、`sleep`、`wake`、`schedule_create`、`schedule_cancel`、`status_refresh`、`set_wake_keep_awake` | 电源与计划面板 |
-| 3.29.0 | `program_start`、`program_stop`、`program_schedule_upsert`、`program_schedule_delete`、`program_config_upsert`、`program_config_delete` | 软件面板；不接受旧 SQL 未放行的 `weekdays` |
-| 3.30.0 | `set_thermal_guard`、`kill_process`、`set_input_lock` | 单独的危险操作面板，文案写明后果 |
+| 3.29.0 | （无新命令；补全 3.28 电源族负载解析：wake / schedule 完整字段与 SchedulerApp 交互） | 无需动作，负载解析补全 |
+| 3.30.0 | `program_start`、`program_stop`、`program_schedule_upsert`、`program_schedule_delete`、`program_config_upsert`、`program_config_delete` | 软件面板；不接受旧 SQL 未放行的 `weekdays` |
+| 3.31.0 | `set_thermal_guard`、`kill_process`、`set_input_lock` | 单独的危险操作面板，文案写明后果 |
 
 已配对、只同意过音量的设备，升级后不会自动获得电源、软件、结束进程或键鼠锁定。**不恢复从未发出去的 `shutdown`，也不把 v1 客户端做回来**。
 

@@ -79,6 +79,8 @@
 #include "gui/widgets.h"
 #include "power.h"
 #include "power_remind.h"
+#include "scheduler.h"
+#include "wake_keepawake.h"
 #include "sound_lock.h"
 #include "sound_lock_math.h"
 #include "timeutil.h"
@@ -1410,24 +1412,62 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           begin_power_countdown(g_ui, "sleep", /*from_remote=*/true);
           break;
         case remote::Action::Wake: {
-          // wake：创建唤醒定时器。负载里有 at / countdownSec 等字段，客户端用默认值。
-          // 简化：创建一个 1 分钟后唤醒的计划（实际负载解析在 3.29 补全）。
-          req->result["reason"] = "wake_received";
+          // wake：创建唤醒定时器（负载 at / countdownSec / label，3.29 补全）。
+          try {
+            const int64_t now = now_ms();
+            int64_t due = 0;
+            if (!req->p.at.empty()) {
+              due = timeutil::resolve_at(req->p.at, now, power::local_offset_ms());
+            } else {
+              due = now + static_cast<int64_t>(req->p.countdown_sec) * 1000;
+            }
+            const scheduler::Schedule s = g_app->create_schedule(scheduler::Action::Wake, due,
+                                                                 req->p.label.empty() ? "远程唤醒" : req->p.label);
+            req->result["id"] = s.id;
+            req->result["due_at_ms"] = s.due_at_ms;
+          } catch (const std::exception& e) {
+            req->ok = false;
+            req->result["reason"] = e.what();
+          }
+          break;
+        }
+        case remote::Action::ScheduleCreate: {
+          // schedule_create：校验动作和时间，登记计划并返回 ID（负载 action / at / label）。
+          try {
+            const int64_t now = now_ms();
+            const scheduler::Action action = req->p.action_str == "hibernate"
+                                                ? scheduler::Action::Hibernate
+                                                : req->p.action_str == "sleep" ? scheduler::Action::Sleep
+                                                                             : scheduler::Action::Wake;
+            int64_t due = 0;
+            if (!req->p.at.empty()) {
+              due = timeutil::resolve_at(req->p.at, now, power::local_offset_ms());
+            } else {
+              due = now + static_cast<int64_t>(req->p.countdown_sec) * 1000;
+            }
+            const scheduler::Schedule s = g_app->create_schedule(
+                action, due, req->p.label.empty() ? "远程计划" : req->p.label);
+            req->result["id"] = s.id;
+            req->result["due_at_ms"] = s.due_at_ms;
+          } catch (const std::exception& e) {
+            req->ok = false;
+            req->result["reason"] = e.what();
+          }
           break;
         }
         case remote::Action::ScheduleCancel: {
-          // schedule_cancel：按 id 撤销计划。需要 SchedulerApp。
-          if (g_app) {
-            // 查找计划并撤销（简化：遍历计划列表找 id）
-            req->result["reason"] = "schedule_cancel_received";
+          // schedule_cancel：按单条 ID 撤销（找不到回 failed）。
+          if (g_app && g_app->cancel_schedule(req->p.id)) {
+            req->result["reason"] = "cancelled";
           } else {
             req->ok = false;
-            req->result["reason"] = "no_scheduler";
+            req->result["reason"] = "not_found";
           }
           break;
         }
         case remote::Action::SetWakeKeepAwake: {
-          // set_wake_keep_awake：修改保持清醒时长。简化：记录到 UiState。
+          // set_wake_keep_awake：修改后续唤醒的保持清醒时长（0 = 关闭）。
+          wake_keepawake::set_default_minutes(req->p.minutes);
           req->result["minutes"] = req->p.minutes;
           break;
         }
