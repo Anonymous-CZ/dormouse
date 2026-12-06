@@ -140,6 +140,26 @@ export function sendProgramConfigDelete(id: string, requestId: string, programId
     p_payload: { program_id: programId, config_revision: configRevision },
   })
 }
+export function sendThermalGuard(id: string, requestId: string, enabled: boolean, extra: Record<string, unknown> = {}) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'set_thermal_guard',
+    p_payload: { enabled, ...extra },
+  })
+}
+export function sendKillProcess(id: string, requestId: string, pid: number, expectedName: string) {
+  if (!Number.isInteger(pid) || pid < 0) throw new Error('pid 必须为非负整数')
+  if (!expectedName) throw new Error('必须提供 expected_name 用于二次校验')
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'kill_process',
+    p_payload: { pid, expected_name: expectedName },
+  })
+}
+export function sendInputLock(id: string, requestId: string, mouse: boolean, keyboard: boolean, minutes?: number) {
+  return rpc<Pick<Command, 'command_id' | 'status'>>('send_command_v2', {
+    p_device_id: id, p_request_id: requestId, p_command: 'set_input_lock',
+    p_payload: minutes === undefined ? { mouse, keyboard } : { mouse, keyboard, minutes },
+  })
+}
 
 export function intentKey(user: string, device: string) {
   return `dormouse:${url}:${user}:${device}:volume_set`

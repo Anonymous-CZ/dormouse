@@ -153,6 +153,35 @@ void test_parse_program() {
   CHECK(!parse(cmd("program_config_delete", {{"config_revision", 3}})).ok, "program_config_delete 缺 program_id");
 }
 
+void test_parse_dangerous() {
+  CHECK(parse(cmd("set_thermal_guard", {{"enabled", true}})).action == Action::SetThermalGuard, "set_thermal_guard 动作");
+  CHECK(parse(cmd("set_thermal_guard", {{"enabled", true}})).guard_enabled, "guard_enabled 提取");
+  CHECK(parse(cmd("set_thermal_guard", {{"enabled", true},{"cpu_max_c", 85},{"gpu_max_c", 80},{"notify_sec", 30}})).cpu_max_c == 85, "cpu_max_c 提取");
+  CHECK(parse(cmd("set_thermal_guard", {{"enabled", true},{"action", "sleep"}})).guard_action == "sleep", "guard_action 提取");
+  CHECK(!parse(cmd("set_thermal_guard", Json::object())).ok, "set_thermal_guard 缺 enabled");
+  CHECK(!parse(cmd("set_thermal_guard", {{"enabled", "true"}})).ok, "enabled 非布尔");
+  CHECK(!parse(cmd("set_thermal_guard", {{"enabled", true},{"action", "reboot"}})).ok, "guard_action 非法");
+  CHECK(!parse(cmd("set_thermal_guard", {{"enabled", true},{"cpu_max_c", 85.5}})).ok, "cpu_max_c 小数");
+
+  CHECK(parse(cmd("kill_process", {{"pid", 1234},{"expected_name", "notepad.exe"}})).action == Action::KillProcess, "kill_process 动作");
+  CHECK(parse(cmd("kill_process", {{"pid", 1234},{"expected_name", "notepad.exe"}})).pid == 1234, "pid 提取");
+  CHECK(parse(cmd("kill_process", {{"pid", 1234},{"expected_name", "notepad.exe"}})).expected_name == "notepad.exe", "expected_name 提取");
+  CHECK(!parse(cmd("kill_process", {{"pid", 1234}})).ok, "kill_process 缺 expected_name");
+  CHECK(!parse(cmd("kill_process", {{"expected_name", "x"}})).ok, "kill_process 缺 pid");
+  CHECK(!parse(cmd("kill_process", {{"pid", 1234},{"expected_name", ""}})).ok, "expected_name 空串");
+  CHECK(!parse(cmd("kill_process", {{"pid", -1},{"expected_name", "x"}})).ok, "pid 负数");
+
+  CHECK(parse(cmd("set_input_lock", {{"mouse", true},{"keyboard", false}})).action == Action::SetInputLock, "set_input_lock 动作");
+  CHECK(parse(cmd("set_input_lock", {{"mouse", true},{"keyboard", false}})).lock_mouse, "lock_mouse 提取");
+  CHECK(parse(cmd("set_input_lock", {{"mouse", false},{"keyboard", true},{"minutes", 30}})).lock_keyboard, "lock_keyboard 提取");
+  CHECK(parse(cmd("set_input_lock", {{"mouse", false},{"keyboard", true},{"minutes", 30}})).lock_minutes == 30, "lock_minutes 提取");
+  CHECK(parse(cmd("set_input_lock", {{"mouse", false},{"keyboard", false}})).ok, "两者都假 = 解除");
+  CHECK(!parse(cmd("set_input_lock", {{"mouse", true}})).ok, "set_input_lock 缺 keyboard");
+  CHECK(!parse(cmd("set_input_lock", {{"mouse", "true"},{"keyboard", false}})).ok, "mouse 非布尔");
+  CHECK(!parse(cmd("set_input_lock", {{"mouse", true},{"keyboard", false},{"minutes", 0}})).ok, "minutes 越界");
+  CHECK(!parse(cmd("set_input_lock", {{"mouse", true},{"keyboard", false},{"minutes", 200}})).ok, "minutes 超上限");
+}
+
 void test_receipt_status() {
   CHECK(std::string(receipt_status(Exec::Ok, false)) == "succeeded", "成功");
   CHECK(std::string(receipt_status(Exec::Failed, false)) == "failed", "失败");
@@ -223,6 +252,7 @@ int main() {
   test_parse();
   test_parse_power();
   test_parse_program();
+  test_parse_dangerous();
   test_receipt_status();
   test_result_payload();
   test_redelivery();

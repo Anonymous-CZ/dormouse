@@ -145,6 +145,8 @@
 // 3.31.0 远控恢复软件族六条（program_start / program_stop / program_schedule_upsert /
 //        program_schedule_delete / program_config_upsert / program_config_delete），
 //        配置写入校验 config_revision 防旧覆盖。
+// 3.31.2 远控恢复危险操作三条（set_thermal_guard / kill_process / set_input_lock），
+//        结束进程沿用「核对名字后异步受理」，回执表示已受理。
 // 3.31.1 软件族远程负载按数据库白名单收窄：计划命令只认 program_id + trigger，配置命令
 //        只认 program_id + config_revision，多带的 label、时间或配置字段在网页与客户端
 //        两侧直接拒绝（此前会发出一条注定被判 invalid payload 的命令）。

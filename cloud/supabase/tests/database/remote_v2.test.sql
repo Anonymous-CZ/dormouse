@@ -4,7 +4,7 @@ set local search_path = public, extensions, pg_catalog;
 -- 断言条数必须与下面这句一致：每条以 select ok/is/throws_ok/matches 开头的语句算一条。
 -- 增删断言后请重新数一遍（本仓库踩过三次 plan 与实际不符：67 vs 63、77 vs 72），
 -- 表现为 "You planned N tests but ran M"，全部通过也会判 FAIL。
-select plan(74);
+select plan(83);
 
 -- Fixed users and transaction-local settings keep the fixture independent of existing data.
 insert into auth.users(id) values ('4a000000-0000-4000-8000-000000000001'), ('4a000000-0000-4000-8000-000000000002');
@@ -160,6 +160,15 @@ select throws_ok($$select public.send_command_v2(current_setting('test.device'):
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_schedule_upsert','{"program_id":"p1","trigger":"daily","label":"x"}')$$,'22023','invalid payload','program_schedule_upsert rejects extra fields');
 select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_config_upsert','{"program_id":"p1","config_revision":1,"name":"x"}')$$,'22023','invalid payload','program_config_upsert rejects config fields');
 select is((public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'program_start','{"program_id":"notepad"}'))->>'status','queued','program_start enqueues');
+-- 危险操作族（3.31.2）：check_caps 已在 3.31 放行全量，本段只验负载校验。
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_thermal_guard','{}')$$,'22023','invalid payload','set_thermal_guard missing enabled');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_thermal_guard','{"enabled":"true"}')$$,'22023','invalid enabled','set_thermal_guard enabled must be boolean');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_thermal_guard','{"enabled":true,"action":"reboot"}')$$,'22023','invalid action','set_thermal_guard invalid action');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'kill_process','{"pid":1234}')$$,'22023','invalid payload','kill_process missing expected_name');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'kill_process','{"pid":-1,"expected_name":"x.exe"}')$$,'22023','invalid pid','kill_process negative pid');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_input_lock','{"mouse":true}')$$,'22023','invalid payload','set_input_lock missing keyboard');
+select throws_ok($$select public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_input_lock','{"mouse":true,"keyboard":false,"minutes":200}')$$,'22023','invalid minutes','set_input_lock minutes out of range');
+select is((public.send_command_v2(current_setting('test.device')::uuid,gen_random_uuid(),'set_thermal_guard','{"enabled":true,"cpu_max_c":85}'))->>'status','queued','set_thermal_guard enqueues');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'owner revokes device');
 select is((select item->>'status' from jsonb_array_elements(public.list_commands_v2(current_setting('test.device')::uuid)) item where item->>'command_id'=current_setting('test.delivered')),'unknown','revoking after delivery preserves uncertainty');
 select ok(public.revoke_device_v2(current_setting('test.device')::uuid),'repeated revocation succeeds');

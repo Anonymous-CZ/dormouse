@@ -394,6 +394,36 @@ void cycle() {
         delete req;
         return false;
       }
+      case remote::Action::SetThermalGuard:
+      case remote::Action::KillProcess:
+      case remote::Action::SetInputLock: {
+        // 危险操作族：set_thermal_guard 要 UiState + 落盘；kill_process 走 metrics_host
+        // 后台执行器；set_input_lock 原子量生效。三者都需 UI 线程上下文（UiState / 锁）。
+        struct DangerReq { remote::Parsed p; Json result; HANDLE event; bool ok; };
+        auto* req = new DangerReq{p, Json::object(), CreateEventW(nullptr, TRUE, FALSE, nullptr), false};
+        if (const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed)) {
+          PostMessageW(hwnd, kMsgRemoteCmd, reinterpret_cast<WPARAM>(req), 0);
+          const int64_t deadline = now_ms() + 8000;
+          while (now_ms() < deadline) {
+            const DWORD w = WaitForSingleObject(req->event, 50);
+            if (w == WAIT_OBJECT_0) {
+              out = std::move(req->result);
+              const bool ok = req->ok;
+              CloseHandle(req->event);
+              delete req;
+              return ok;
+            }
+          }
+          out["reason"] = "ui_timeout";
+          CloseHandle(req->event);
+          delete req;
+          return false;
+        }
+        out["reason"] = "ui_unavailable";
+        CloseHandle(req->event);
+        delete req;
+        return false;
+      }
       default:
         out["reason"] = "unknown_command";
         return false;
@@ -406,9 +436,6 @@ void cycle() {
 }  // namespace
 
 // 全量能力顺序（与数据库 check_caps 的 allowed 顺序一致；追加迁移往这里补）。
-// 只列**客户端真正实现**的命令：数据库 allowed 已提前放行 set_thermal_guard /
-// kill_process / set_input_lock，但 remote_dispatch 还没有对应的解析与执行分支，
-// 上报它们只会让网页端拿到一个注定失败的能力。等命令实现后按同样顺序追到这里。
 const char* const kAllCaps[] = {
     "volume_set", "volume_step", "volume_mute",
     "monitor_off", "monitor_on", "set_brightness", "get_brightness", "diagnose_power",
@@ -416,6 +443,7 @@ const char* const kAllCaps[] = {
     "set_wake_keep_awake",
     "program_start", "program_stop", "program_schedule_upsert", "program_schedule_delete",
     "program_config_upsert", "program_config_delete",
+    "set_thermal_guard", "kill_process", "set_input_lock",
 };
 
 // 能力组 → 命令列表（设置页按组开关）。组与 kAllCaps 必须一一对应：有组的命令

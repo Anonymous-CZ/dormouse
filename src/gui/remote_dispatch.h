@@ -22,6 +22,7 @@ enum class Action {
   SetWakeKeepAwake,
   ProgramStart, ProgramStop, ProgramScheduleUpsert, ProgramScheduleDelete,
   ProgramConfigUpsert, ProgramConfigDelete,
+  SetThermalGuard, KillProcess, SetInputLock,
   Unknown,
 };
 
@@ -44,6 +45,16 @@ struct Parsed {
   std::string schedule_id;  // program_schedule_delete
   std::string trigger;     // program_schedule_upsert（once / daily / weekly）
   int config_revision = 0; // program_config_*
+  // set_thermal_guard：enabled 必需；cpu_max_c / gpu_max_c / fan_max_rpm / notify_sec 可选。
+  bool guard_enabled = false;
+  int cpu_max_c = 0, gpu_max_c = 0, fan_max_rpm = 0, notify_sec = 0;
+  std::string guard_action;  // hibernate / sleep（可选）
+  // kill_process：pid + expected_name 必需（禁止 PID 0 / 4 由执行侧判定）。
+  uint32_t pid = 0;
+  std::string expected_name;
+  // set_input_lock：mouse / keyboard 至少一个为真的请求才启用；两者都假 = 解除。
+  bool lock_mouse = false, lock_keyboard = false;
+  int lock_minutes = 0;    // 可选 1–120；缺省用本机默认（15 分钟）
   std::string error;        // 非法时的简短原因（进回执结果）
 };
 
@@ -191,6 +202,58 @@ inline Parsed parse(const Json& command) {
     out.action = cmd == "program_config_upsert" ? Action::ProgramConfigUpsert : Action::ProgramConfigDelete;
     out.program_id = pid.get<std::string>();
     out.config_revision = rev.get<int>();
+  } else if (cmd == "set_thermal_guard") {
+    // enabled 必需；可选 cpu_max_c / gpu_max_c / fan_max_rpm / notify_sec / action。
+    if (payload.size() < 1 || !payload.contains("enabled")) { out.error = "payload"; return out; }
+    const auto& enabled = payload.at("enabled");
+    if (!enabled.is_boolean()) { out.error = "enabled"; return out; }
+    out.guard_enabled = enabled.get<bool>();
+    int* fields[] = {&out.cpu_max_c, &out.gpu_max_c, &out.fan_max_rpm, &out.notify_sec};
+    const char* names[] = {"cpu_max_c", "gpu_max_c", "fan_max_rpm", "notify_sec"};
+    for (int i = 0; i < 4; ++i) {
+      if (payload.contains(names[i])) {
+        const auto& v = payload.at(names[i]);
+        if (!v.is_number_integer() || v.get<int>() < 0) { out.error = names[i]; return out; }
+        *fields[i] = v.get<int>();
+      }
+    }
+    if (payload.contains("action")) {
+      const auto& a = payload.at("action");
+      if (!a.is_string()) { out.error = "action"; return out; }
+      out.guard_action = a.get<std::string>();
+      if (out.guard_action != "hibernate" && out.guard_action != "sleep") { out.error = "action"; return out; }
+    }
+    out.ok = true; out.action = Action::SetThermalGuard;
+  } else if (cmd == "kill_process") {
+    // pid + expected_name 必需；PID 0 / 4 由执行侧拒绝（系统进程）。
+    if (payload.size() != 2 || !payload.contains("pid") || !payload.contains("expected_name")) {
+      out.error = "payload"; return out;
+    }
+    const auto& pid = payload.at("pid");
+    // is_number_unsigned 对 int 构造的 JSON 为 false；用整数 + 非负判定（0 / 4 由执行侧拒绝）。
+    if (!pid.is_number_integer() || pid.get<int64_t>() < 0) { out.error = "pid"; return out; }
+    const auto& want_name = payload.at("expected_name");
+    if (!want_name.is_string() || want_name.get<std::string>().empty()) { out.error = "expected_name"; return out; }
+    out.ok = true; out.action = Action::KillProcess;
+    out.pid = pid.get<uint32_t>();
+    out.expected_name = want_name.get<std::string>();
+  } else if (cmd == "set_input_lock") {
+    // mouse / keyboard 必需（至少一个为真的请求才启用；两者都假 = 解除）。
+    if (payload.size() > 3 || !payload.contains("mouse") || !payload.contains("keyboard")) {
+      out.error = "payload"; return out;
+    }
+    const auto& mouse = payload.at("mouse");
+    if (!mouse.is_boolean()) { out.error = "mouse"; return out; }
+    const auto& keyboard = payload.at("keyboard");
+    if (!keyboard.is_boolean()) { out.error = "keyboard"; return out; }
+    out.lock_mouse = mouse.get<bool>();
+    out.lock_keyboard = keyboard.get<bool>();
+    if (payload.contains("minutes")) {
+      const auto& minutes = payload.at("minutes");
+      if (!minutes.is_number_integer() || minutes < 1 || minutes > 120) { out.error = "minutes"; return out; }
+      out.lock_minutes = minutes.get<int>();
+    }
+    out.ok = true; out.action = Action::SetInputLock;
   } else {
     out.error = "unknown_command";
   }

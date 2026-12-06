@@ -46,7 +46,9 @@
 #include "gui/app_icon.h"
 #include "gui/hotkey_host.h"
 #include "gui/input_lock.h"
+#include "gui/input_lock_math.h"
 #include "gui/metrics_host.h"
+#include "metrics_math.h"
 #include "metrics.h"
 #include "gui/overlays.h"
 #include "gui/thermal_guard.h"
@@ -1545,6 +1547,80 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           program_host::mark_schedules_changed(g_ui);
           program_host::persist(g_ui);
           req->result["reason"] = "deleted";
+          break;
+        }
+        case remote::Action::SetThermalGuard: {
+          // set_thermal_guard：更新高温守卫配置（enabled + 阈值 + 动作），落盘。
+          auto& m = g_ui.metrics;
+          m.guard_enabled = req->p.guard_enabled;
+          if (req->p.cpu_max_c > 0) m.cpu_max_c = req->p.cpu_max_c;
+          if (req->p.gpu_max_c > 0) m.gpu_max_c = req->p.gpu_max_c;
+          if (req->p.fan_max_rpm > 0) m.fan_max_rpm = req->p.fan_max_rpm;
+          if (req->p.notify_sec > 0) m.notify_sec = req->p.notify_sec;
+          if (!req->p.guard_action.empty()) {
+            m.guard_action = metrics_math::guard_action_from_key(req->p.guard_action);
+          }
+          settings_host::persist(g_ui);
+          req->result["guard_enabled"] = m.guard_enabled;
+          break;
+        }
+        case remote::Action::KillProcess: {
+          // kill_process：核对名字后异步受理（回执表示已受理，不表示进程已退出）。
+          // PID 0 / 4 与黑名单由 evaluate_kill 拦下（与界面同一份判据）。
+          if (req->p.pid == 0 || req->p.pid == 4) {
+            req->ok = false;
+            req->result["reason"] = "system_process";
+            break;
+          }
+          metrics_math::KillTarget target;
+          target.pid = req->p.pid;
+          target.name = req->p.expected_name;
+          target.name_matches = true;  // 名字二次校验在 request_kill 的工作线程里做
+          target.is_self = req->p.pid == GetCurrentProcessId();
+          const metrics_math::KillDecision decision = metrics_math::evaluate_kill(target);
+          if (!decision.allowed) {
+            req->ok = false;
+            req->result["reason"] = decision.reason;
+            break;
+          }
+          if (metrics_host::kill_in_flight()) {
+            req->ok = false;
+            req->result["reason"] = "kill_in_flight";
+            break;
+          }
+          if (!metrics_host::request_kill(req->p.pid, req->p.expected_name)) {
+            req->ok = false;
+            req->result["reason"] = "request_failed";
+            break;
+          }
+          // 有界等结果（宽限 3s + 终止，最多 8s）。
+          const int64_t deadline = now_ms() + 8000;
+          metrics_host::KillResult kr;
+          while (now_ms() < deadline) {
+            if (metrics_host::take_kill_result(kr)) {
+              req->result["accepted"] = kr.ok;
+              req->result["reason"] = kr.ok ? "accepted" : kr.message;
+              req->ok = kr.ok;
+              break;
+            }
+            Sleep(50);
+          }
+          if (!req->result.contains("accepted")) {
+            req->ok = false;
+            req->result["reason"] = "kill_timeout";
+          }
+          break;
+        }
+        case remote::Action::SetInputLock: {
+          // set_input_lock：两者都为假 = 解除；其余按时长启用（紧急组合仍可解锁）。
+          // minutes 缺省用本机默认（input_lock_math 默认 15 分钟）。
+          int minutes = req->p.lock_minutes > 0
+                           ? req->p.lock_minutes
+                           : input_lock_math::kDefaultMinutes;
+          input_lock::apply(req->p.lock_mouse, req->p.lock_keyboard, minutes);
+          req->result["mouse"] = req->p.lock_mouse;
+          req->result["keyboard"] = req->p.lock_keyboard;
+          req->result["minutes"] = minutes;
           break;
         }
         default:
