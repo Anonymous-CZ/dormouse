@@ -1,8 +1,9 @@
 // dormouse C++ 版本常量（构建期单一定义源）
 // API 语义与 Rust 版对齐；版本号独立演进。
-// 这里只记**大的版本变动与新增功能**（每个版本 1~3 行）；行为有变的修复也要提版本号并记
-// 1 行，**不要复用旧版本号追加条目**。单个缺陷的成因、踩坑与约束写在对应模块的头文件注释里（例如
-// wake_repeat.h 的重复语义、gui/edit_fields.h 的子控件契约），不要再往这里堆细节 ——
+// 这里只记**大的版本变动与新增功能**（每个版本 1~3 行）。同一个 MINOR 内的所有 PATCH 修复
+// **合并成一条 `3.31.x`**、一句话概括，不逐条列明细（`DORMOUSE_VERSION` 仍是具体三段号，
+// 提升版本号不代表这里要多一条记录）。单个缺陷的成因、踩坑与约束写在对应模块的头文件注释里
+// （例如 wake_repeat.h 的重复语义、gui/edit_fields.h 的子控件契约），不要再往这里堆细节 ——
 // 历史注释曾累积到上百行，反而没人读。
 //
 // 1.0.0  C++ 重写版：替换 Rust 实现，API 语义与之一致
@@ -124,9 +125,8 @@
 //        编译开关（默认 none 纯离线）；软件更名「睡鼠管家」，EXE 文件名保持 dormouse.exe
 //        （单实例锁与自动更新兼容）。外部 v1 协议后端（如 czblog 旧站适配）由各自仓库实现，
 //        契约见 docs/remote-backends.md。
-// 3.25.2 发行资产补 paired 裸 EXE（dormouse-paired.exe）：内置自动升级通道改由远控构建
-//        承接，paired 版重新可升级（此前 Release 里唯一的裸 EXE 是离线构建，不含升级模块）。
-//        发布流水线改为构建后立刻校验 tag 与版本号，避免「忘了改本文件却打了 tag」跑到打包才失败。
+// 3.25.x 发行资产补 paired 裸 EXE（原先 Release 里唯一的裸 EXE 是离线构建，不含升级模块），
+//        paired 版重新可升级；发布流水线改为构建后立刻校验 tag 与版本号。
 // 3.26.0 全面改名：程序与配置目录从 hibernate-ctl 改为 dormouse（EXE 为 dormouse.exe /
 //        dormouse-paired.exe，配置目录 %APPDATA%\dormouse，首次启动自动迁移旧目录）。
 //        paired 远控恢复音量族三条（volume_set 之外补 volume_step / volume_mute），回执带结果字段。
@@ -145,15 +145,9 @@
 // 3.31.0 远控恢复软件族六条（program_start / program_stop / program_schedule_upsert /
 //        program_schedule_delete / program_config_upsert / program_config_delete），
 //        配置写入校验 config_revision 防旧覆盖。
-// 3.31.2 远控恢复危险操作三条（set_thermal_guard / kill_process / set_input_lock），
-//        结束进程沿用「核对名字后异步受理」，回执表示已受理。
-// 3.31.1 软件族远程负载按数据库白名单收窄：计划命令只认 program_id + trigger，配置命令
-//        只认 program_id + config_revision，多带的 label、时间或配置字段在网页与客户端
-//        两侧直接拒绝（此前会发出一条注定被判 invalid payload 的命令）。
-// 3.31.2 远程能力开关改为即时同步：切换后立刻唤醒轮询并回显同步结果，未配对或云端拒绝
-//        （站点 check_caps 白名单未升级）时给出原因，不再静默失败；性能与键鼠锁定两组
-//        开关撤下，等对应命令实现后再放开（此前开关能开但命令必然执行失败）。站点发版
-//        登记不再清空旧客户端所用的 download_url，缺省时派生 paired 裸 EXE 直链。
+// 3.31.x 软件族负载按数据库白名单收窄；远控补危险操作三条（结束进程为异步受理）；远程能力
+//        开关改为即时同步并回显结果（性能与键鼠锁定两组先撤下）；站点发版登记不再清空旧
+//        download_url，缺省时派生 paired 裸 EXE 直链。
 #pragma once
 
 #define DORMOUSE_VERSION "3.31.2"
