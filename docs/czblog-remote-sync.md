@@ -34,7 +34,8 @@
 
 3.29.0 起客户端直连 GitHub Releases，登记只写 `asset_url`（离线 zip）就够新客户端用。但 **3.28.0 及更早的客户端仍走 `get_latest_release('cpp')`**，该函数只返回 `download_url` 非空、`https`、且不以 `.zip` 结尾的最新记录：登记时把 `download_url` 覆盖成 `null`，旧客户端就会永远显示「已是最新版本」。
 
-- 迁移 `202612050001_dormouse_releases_keep_legacy_url` 起，`admin_upsert_dormouse_release` 对未提供的 `download_url` / `file_size` / `asset_*` **保留原值**，并在缺省时从 `asset_url` 派生同一条 release 的 `dormouse-paired.exe` 直链。
+- 站点迁移 `202612050001_dormouse_releases_keep_legacy_url`（**只加在 czblog 仓库，已应用于站点**）把 `admin_upsert_dormouse_release` 改成：未提供的 `download_url` / `file_size` / `asset_*` **保留原值**；最终仍为空时，从 `asset_url` 派生同一条 release 的 `dormouse-paired.exe` 直链。
+- 该迁移**不要**放进本仓库的 `cloud/supabase/migrations/`：本地 `supabase start` 会从零建库，`dormouse_releases` 属于 czblog 的 schema，函数签名里的 `RETURNS public.dormouse_releases` 在创建时就会报 `type "public.dormouse_releases" does not exist (42704)`，整条 Cloud plugin 流水线在 `supabase start` 就挂掉（3.31.2 发版时实际踩到）。
 - 只要还可能有旧客户端在线，发布记录里就不要手写成 zip 地址（函数会拒绝 `.zip`），也不要把 `download_url` 手工清空。
 
 ## 24 条命令全量对照
