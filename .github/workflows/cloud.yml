@@ -2,7 +2,10 @@
 # 默认 CI（ci.yml）只验证 C++ 客户端，纯离线构建不依赖本工作流。
 name: Cloud plugin
 on:
+  # 只对分支推送触发：tag 指向的提交在 main 上已经跑过这套测试，tag 再跑一遍是纯重复
+  # （每打一次 tag 会多出 Cloud plugin + Verify 两条 run）。
   push:
+    branches: ['**']
     paths:
       - 'cloud/**'
       - '.github/workflows/cloud.yml'

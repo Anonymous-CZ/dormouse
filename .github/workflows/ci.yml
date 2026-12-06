@@ -1,5 +1,11 @@
 name: Verify
-on: [push, pull_request, workflow_call]
+on:
+  # 只对分支推送触发。tag 推送由 release.yml 触发，它用 workflow_call 复用本工作流验证
+  # 同一个提交；这里若也监听 tag，每打一次 tag 就会把同一份 Debug/Release 矩阵跑两遍。
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_call:
 permissions:
   contents: read
 jobs:
