@@ -145,12 +145,12 @@
 // 3.31.0 远控恢复软件族六条（program_start / program_stop / program_schedule_upsert /
 //        program_schedule_delete / program_config_upsert / program_config_delete），
 //        配置写入校验 config_revision 防旧覆盖。
-// 3.31.x 软件族负载按数据库白名单收窄；远控补危险操作三条（结束进程为异步受理）；远程能力
-//        开关改为即时同步并回显结果；站点发版登记不再清空旧 download_url，缺省时派生
-//        paired 裸 EXE 直链。危险族负载白名单补全可选字段（阈值 / 动作 / 锁定分钟数）。
+// 3.31.x 软件族负载按数据库白名单收窄并补全危险族可选字段；远控补危险操作三条（结束进程为
+//        异步受理）、能力开关即时同步回显；发版登记不再清空旧 download_url，缺省派生 paired
+//        裸 EXE 直链；升级下载支持断点续传与指数退避重试，慢网断流不再直接失败。
 #pragma once
 
-#define DORMOUSE_VERSION "3.31.3"
+#define DORMOUSE_VERSION "3.31.4"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

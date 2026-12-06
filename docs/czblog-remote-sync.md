@@ -91,7 +91,7 @@
 |---|---|
 | 新迁移副本，文件名晚于 `202612020002`，内容与 dormouse 追加迁移一致，并写上上游提交号 | 追加迁移 |
 | `src/api/dormouse.ts` | 能力类型从「只有 `volume_set`」放宽到当期白名单；命令结果类型从只有 `level` 扩展到各命令回读内容 |
-| `src/view/hibernate/pairing/index.vue` | 按能力显示面板；危险项默认不勾、文案写明后果 |
+| `src/view/dormouse/pairing/index.vue` | 按能力显示面板；危险项默认不勾、文案写明后果 |
 | `src/api/devices.ts` 与旧设备页 | **不改**，继续走旧 RPC |
 | 发版登记 | `legacy_download_url` 指向同版本 `dormouse-paired.exe` |
 

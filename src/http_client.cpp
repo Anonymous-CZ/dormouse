@@ -1,12 +1,15 @@
 // WinHTTP 实现。
 #include "http_client.h"
 
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <windows.h>
 #include <winhttp.h>
 
+#include "download_retry.h"
 #include "nlohmann/json.hpp"
 #include "version.h"
 
@@ -425,6 +428,73 @@ struct ScopedWinHttp {
   HINTERNET request = nullptr;
 };
 
+std::wstring query_response_header(HINTERNET request, const wchar_t* name) {
+  // 响应头最多读 4 KiB：Content-Range / ETag 都是短头，避免畸形服务器让客户端
+  // 为一条响应头分配无界内存。
+  constexpr DWORD kMaxHeaderBytes = 4096;
+  DWORD len = 0;
+  if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, name, nullptr, &len,
+                           WINHTTP_NO_HEADER_INDEX) &&
+      len == 0) {
+    return std::wstring();
+  }
+  if (len == 0 || len > kMaxHeaderBytes) return std::wstring();
+  std::wstring value(len / sizeof(wchar_t), L'\0');
+  DWORD got = len;
+  if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_CUSTOM, name, &value[0], &got,
+                           WINHTTP_NO_HEADER_INDEX)) {
+    return std::wstring();
+  }
+  value.resize(got / sizeof(wchar_t));
+  while (!value.empty() &&
+         (value.back() == L'\0' || value.back() == L'\r' || value.back() == L'\n')) {
+    value.pop_back();
+  }
+  return value;
+}
+
+std::string wide_to_utf8(const std::wstring& value) {
+  if (value.empty()) return std::string();
+  int size = WideCharToMultiByte(CP_UTF8, 0, value.c_str(), -1, nullptr, 0, nullptr, nullptr);
+  if (size <= 1) return std::string();
+  std::string out(static_cast<std::size_t>(size) - 1, '\0');
+  WideCharToMultiByte(CP_UTF8, 0, value.c_str(), -1, &out[0], size, nullptr, nullptr);
+  return out;
+}
+
+bool truncate_file(HANDLE file, uint64_t& done) {
+  LARGE_INTEGER zero{};
+  zero.QuadPart = 0;
+  if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN) || !SetEndOfFile(file)) return false;
+  done = 0;
+  return true;
+}
+
+bool seek_to_end(HANDLE file) {
+  LARGE_INTEGER zero{};
+  zero.QuadPart = 0;
+  return SetFilePointerEx(file, zero, nullptr, FILE_END) != FALSE;
+}
+
+bool get_file_size(HANDLE file, uint64_t& size) {
+  LARGE_INTEGER value{};
+  if (!GetFileSizeEx(file, &value) || value.QuadPart < 0) return false;
+  size = static_cast<uint64_t>(value.QuadPart);
+  return true;
+}
+
+bool wait_before_retry(unsigned int delay_ms, const std::function<bool()>& cancel) {
+  while (delay_ms > 0) {
+    if (cancel != nullptr && cancel()) return false;
+    const unsigned int step = delay_ms < 50 ? delay_ms : 50;
+    std::this_thread::sleep_for(std::chrono::milliseconds(step));
+    delay_ms -= step;
+  }
+  return cancel == nullptr || !cancel();
+}
+
+enum class AttemptResult { Success, Transient, Fatal };
+
 }  // namespace
 
 bool https_download(const std::string& url, const std::wstring& dest_path,
@@ -455,94 +525,241 @@ bool https_download(const std::string& url, const std::wstring& dest_path,
     return false;
   };
 
-  ScopedWinHttp h;
-  h.session = WinHttpOpen(L"dormouse/" DORMOUSE_VERSION,
-                          WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-                          WINHTTP_NO_PROXY_BYPASS, 0);
-  // 下载大对象：连接/发送沿用 5s；收包放宽到 15s（慢镜像不误杀）。取消检查在
-  // 数据块之间进行，因此停止工作线程的 join 至多等一个收包超时。
-  if (h.session != nullptr) {
-    WinHttpSetTimeouts(h.session, 5000, 5000, 15000, 15000);
-  }
-  if (h.session == nullptr) return fail("network session failed");
-  h.connect = WinHttpConnect(h.session, ep.host.c_str(), ep.port, 0);
-  if (h.connect == nullptr) return fail("network connection failed");
-  h.request = WinHttpOpenRequest(h.connect, L"GET", ep.path.c_str(), nullptr,
-                                 WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                 WINHTTP_FLAG_SECURE);
-  if (h.request == nullptr ||
-      !WinHttpSendRequest(h.request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                          WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
-      !WinHttpReceiveResponse(h.request, nullptr)) {
-    return fail("network request failed");
-  }
-
-  DWORD status = 0;
-  DWORD status_size = sizeof(status);
-  if (!WinHttpQueryHeaders(h.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                           WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
-                           WINHTTP_NO_HEADER_INDEX) ||
-      !is_success_http_status(status)) {
-    return fail("HTTP " + std::to_string(status));
-  }
-
-  // Content-Length 可选（分块传输拿不到 → total=0，进度条退化为不确定态）。
-  uint64_t total = 0;
-  {
-    DWORD len = 0;
-    DWORD len_size = sizeof(len);
-    if (WinHttpQueryHeaders(h.request,
-                            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
-                            WINHTTP_HEADER_NAME_BY_INDEX, &len, &len_size,
-                            WINHTTP_NO_HEADER_INDEX)) {
-      total = len;
-    }
-  }
-  if (total != 0 && total > max_bytes) {
-    return fail("download too large");
-  }
-
+  const download_retry::Config retry_cfg;
   uint64_t done = 0;
-  bool query_failed = false;
-  while (true) {
-    if (cancel != nullptr && cancel()) return fail("cancelled");
-    DWORD avail = 0;
-    if (!WinHttpQueryDataAvailable(h.request, &avail)) {
-      // 查询失败 ≠ 正常结束（正常结束返回 TRUE 且 avail==0）。记下来，等循环外
-      // 结合 Content-Length 判定：收满了才算完整。
-      query_failed = true;
-      break;
-    }
-    if (avail == 0) break;
-    if (done + avail > max_bytes) return fail("download exceeds size limit");
-    std::vector<char> buf(avail);
-    DWORD read = 0;
-    if (!WinHttpReadData(h.request, buf.data(), avail, &read)) {
-      return fail("network read failed");
-    }
-    if (read == 0) break;
-    DWORD written = 0;
-    // WriteFile 第 5 参是 OVERLAPPED*：同步写必须显式给 nullptr（没有默认实参）。
-    if (!WriteFile(file, buf.data(), read, &written, nullptr) || written != read) {
-      return fail("disk write failed");
-    }
-    done += read;
-    if (progress != nullptr) progress(done, total);
-  }
+  uint64_t total = 0;
+  std::string last_etag;
+  bool have_etag = false;
+  std::string last_reason;
+  int attempts = 0;
 
-  // 传输完整性：服务器给了 Content-Length 就必须收满。
-  // 此前只由 updater 按发布记录的 file_size 兜底，而 file_size 允许为 0（未知）——
-  // 那种情况下连接中途断开会把半截 exe 当成下载成功，自替换后直接把安装弄坏。
-  if (total != 0 && done != total) {
-    return fail("download incomplete: " + std::to_string(done) + " of " +
-                std::to_string(total) + " bytes");
+  // 单次尝试：网络断流返回 Transient，由外层退避后用 Range 续上；
+  // 本地写盘失败 / 用户取消 / 体积越界返回 Fatal，重试也没有意义。
+  const auto run_attempt = [&](std::string& reason) -> AttemptResult {
+    // 没有总长（chunked）时无法可靠续传；已写入的半截只能从头再来。
+    if (done > 0 && (total == 0 || done >= total)) {
+      if (!truncate_file(file, done)) {
+        reason = "disk write failed";
+        return AttemptResult::Fatal;
+      }
+    }
+    const bool want_resume = done > 0 && total > 0 && done < total;
+
+    ScopedWinHttp h;
+    h.session = WinHttpOpen(L"dormouse/" DORMOUSE_VERSION,
+                            WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                            WINHTTP_NO_PROXY_BYPASS, 0);
+    // 连接/发送 5s，收包 15s。慢链路每次 attempt 最多卡一个收包超时，
+    // 断流后靠下面的重试 + Range 续传恢复，不再把半截文件当成功。
+    if (h.session != nullptr) {
+      WinHttpSetTimeouts(h.session, 5000, 5000, 15000, 15000);
+    }
+    if (h.session == nullptr) {
+      reason = "network session failed";
+      return AttemptResult::Transient;
+    }
+    h.connect = WinHttpConnect(h.session, ep.host.c_str(), ep.port, 0);
+    if (h.connect == nullptr) {
+      reason = "network connection failed";
+      return AttemptResult::Transient;
+    }
+
+    std::wstring headers;
+    if (want_resume) {
+      headers = L"Range: bytes=" + std::to_wstring(static_cast<unsigned long long>(done)) + L"-\r\n";
+    }
+    LPCWSTR headers_ptr = WINHTTP_NO_ADDITIONAL_HEADERS;
+    DWORD headers_len = 0;
+    if (!headers.empty()) {
+      headers_ptr = headers.c_str();
+      headers_len = static_cast<DWORD>(headers.size());
+    }
+    h.request = WinHttpOpenRequest(h.connect, L"GET", ep.path.c_str(), nullptr,
+                                   WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                   WINHTTP_FLAG_SECURE);
+    if (h.request == nullptr ||
+        !WinHttpSendRequest(h.request, headers_ptr, headers_len, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+        !WinHttpReceiveResponse(h.request, nullptr)) {
+      reason = "network request failed";
+      return AttemptResult::Transient;
+    }
+
+    DWORD status = 0;
+    DWORD status_size = sizeof(status);
+    if (!WinHttpQueryHeaders(h.request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                             WINHTTP_NO_HEADER_INDEX)) {
+      reason = "cannot read HTTP status";
+      return AttemptResult::Transient;
+    }
+    if (status == 416) {
+      // Range 起点越界（本地文件与服务端版本错位）：清掉半截，下轮从头取。
+      if (!truncate_file(file, done)) {
+        reason = "disk write failed";
+        return AttemptResult::Fatal;
+      }
+      reason = "range not satisfiable";
+      return AttemptResult::Transient;
+    }
+    if (status != 200 && status != 206) {
+      reason = "HTTP " + std::to_string(status);
+      return AttemptResult::Transient;
+    }
+
+    // 206 的 Content-Length 是本次分片长度，整机体积必须取 Content-Range；
+    // 把分片长度当 total 会让续传后的进度与体积校验全部错位。
+    uint64_t body_length = 0;
+    {
+      DWORD len = 0;
+      DWORD len_size = sizeof(len);
+      if (WinHttpQueryHeaders(h.request,
+                              WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                              WINHTTP_HEADER_NAME_BY_INDEX, &len, &len_size,
+                              WINHTTP_NO_HEADER_INDEX)) {
+        body_length = len;
+      }
+    }
+    const std::string content_range =
+        wide_to_utf8(query_response_header(h.request, L"Content-Range"));
+    const std::string etag = wide_to_utf8(query_response_header(h.request, L"ETag"));
+    uint64_t range_start = 0;
+    uint64_t range_end = 0;
+    uint64_t range_total = 0;
+    const bool has_range = download_retry::parse_content_range(content_range, range_start,
+                                                               range_end, range_total);
+    const uint64_t declared_total = status == 206 ? (has_range ? range_total : 0) : body_length;
+
+    bool restart = false;
+    if (want_resume) {
+      if (!download_retry::can_resume(content_range, done, total) ||
+          (body_length != 0 && body_length != total - done)) {
+        restart = true;  // 服务端忽略 Range 或分片错位：这一轮不能续写
+      }
+    } else if (status == 206 && (!has_range || range_start != 0)) {
+      restart = true;  // 从 0 开始却拿到中间分片，没有可用的前半段
+    }
+    if (!etag.empty()) {
+      if (have_etag && etag != last_etag) restart = true;  // 资源中途换了，不能拼接
+      last_etag = etag;
+      have_etag = true;
+    }
+    if (declared_total != 0 && total != 0 && declared_total != total) restart = true;
+    if (restart) {
+      // 当前响应已经不可用；清空半截，下一轮不带 Range 从头取。
+      if (!truncate_file(file, done)) {
+        reason = "disk write failed";
+        return AttemptResult::Fatal;
+      }
+      total = declared_total;
+      reason = "download restarted after response mismatch";
+      return AttemptResult::Transient;
+    }
+
+    if (total == 0) total = declared_total;
+    if (total != 0 && total > max_bytes) {
+      reason = "download too large";
+      return AttemptResult::Fatal;
+    }
+    if (want_resume) {
+      uint64_t actual = 0;
+      if (!get_file_size(file, actual) || actual != done) {
+        if (!truncate_file(file, done)) {
+          reason = "disk write failed";
+          return AttemptResult::Fatal;
+        }
+        reason = "local download file size mismatch";
+        return AttemptResult::Transient;
+      }
+      if (!seek_to_end(file)) {
+        reason = "disk write failed";
+        return AttemptResult::Fatal;
+      }
+    } else {
+      LARGE_INTEGER zero{};
+      zero.QuadPart = 0;
+      if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN)) {
+        reason = "disk write failed";
+        return AttemptResult::Fatal;
+      }
+    }
+
+    bool query_failed = false;
+    while (true) {
+      if (cancel != nullptr && cancel()) {
+        reason = "cancelled";
+        return AttemptResult::Fatal;
+      }
+      DWORD avail = 0;
+      if (!WinHttpQueryDataAvailable(h.request, &avail)) {
+        // 查询失败 ≠ 正常结束（正常结束返回 TRUE 且 avail==0）。记下来，等循环外
+        // 结合 Content-Length 判定：收满了才算完整。
+        query_failed = true;
+        break;
+      }
+      if (avail == 0) break;
+      if (done + avail > max_bytes || (total != 0 && done + avail > total)) {
+        reason = "download exceeds size limit";
+        return AttemptResult::Fatal;
+      }
+      std::vector<char> buf(avail);
+      DWORD read = 0;
+      if (!WinHttpReadData(h.request, buf.data(), avail, &read)) {
+        query_failed = true;
+        break;
+      }
+      if (read == 0) break;
+      if (total != 0 && done + read > total) {
+        reason = "download exceeds expected size";
+        return AttemptResult::Fatal;
+      }
+      DWORD written = 0;
+      // WriteFile 第 5 参是 OVERLAPPED*：同步写必须显式给 nullptr（没有默认实参）。
+      if (!WriteFile(file, buf.data(), read, &written, nullptr) || written != read) {
+        reason = "disk write failed";
+        return AttemptResult::Fatal;
+      }
+      done += read;
+      if (progress != nullptr) progress(done, total);
+    }
+
+    // 传输完整性：服务器给了 Content-Length 就必须收满。
+    // 此前只由 updater 按发布记录的 file_size 兜底，而 file_size 允许为 0（未知）——
+    // 那种情况下连接中途断开会把半截 exe 当成下载成功，自替换后直接把安装弄坏。
+    if (total != 0) {
+      if (done == total) {
+        reason.clear();
+        return AttemptResult::Success;
+      }
+      reason = "download incomplete: " + std::to_string(done) + " of " +
+               std::to_string(total) + " bytes";
+      return AttemptResult::Transient;
+    }
+    // 没有 Content-Length（分块传输）时只能靠「查询失败」这个信号判断收包异常。
+    if (query_failed) {
+      reason = "network read failed";
+      return AttemptResult::Transient;
+    }
+    reason.clear();
+    return AttemptResult::Success;
+  };
+
+  while (true) {
+    ++attempts;
+    std::string reason;
+    const AttemptResult result = run_attempt(reason);
+    if (result == AttemptResult::Success) {
+      CloseHandle(file);
+      return true;
+    }
+    if (result == AttemptResult::Fatal) return fail(reason);
+
+    last_reason = reason;
+    if (!download_retry::has_attempts_left(attempts, retry_cfg)) {
+      return fail(last_reason + " after " + std::to_string(attempts) + " attempts");
+    }
+    const unsigned int delay = download_retry::backoff_ms(attempts, retry_cfg);
+    if (!wait_before_retry(delay, cancel)) return fail("cancelled");
   }
-  // 没有 Content-Length（分块传输）时只能靠「查询失败」这个信号判断收包异常。
-  if (query_failed && total == 0) {
-    return fail("network read failed");
-  }
-  CloseHandle(file);
-  return true;
 }
 
 }  // namespace http_client

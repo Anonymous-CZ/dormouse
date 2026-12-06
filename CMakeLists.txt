@@ -511,8 +511,23 @@ else()
   target_compile_options(test_edit_math PRIVATE -O2 -Wall -static)
 endif()
 
+# 升级下载续传判定单测：Content-Range 解析 / 是否可续传 / 重试预算与退避。
+# 钉死「服务端忽略 Range 返回 200 时不能把整包追加到半截文件」这条契约；
+# download_retry.h 不碰 WinHTTP / 文件系统，可独立链接。
+add_executable(test_download_retry
+  test/test_download_retry.cpp
+)
+target_include_directories(test_download_retry PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_download_retry PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_download_retry PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_download_retry PRIVATE -O2 -Wall -static)
+endif()
+
 # 升级推送纯函数单测：版本比较 / 发布清单解析 / 下载地址解析。
-# updater.cpp 的下载与自替换路径需要真实文件系统与网络，不在此覆盖。
+# updater.cpp 的下载与自替换路径需要真实文件系统与网络，不在此覆盖；
+# 续传/重试判定由 test_download_retry 单独钉死。
 # 链接 http_client 是必须的（updater.cpp 直接调用其两个入口），与 test_timeutil 同款。
 add_executable(test_updater
   test/test_updater.cpp
@@ -1180,6 +1195,7 @@ if(BUILD_TESTING)
   add_test(NAME test_tooltip_math COMMAND test_tooltip_math)
   add_test(NAME test_time_picker_math COMMAND test_time_picker_math)
   add_test(NAME test_edit_math COMMAND test_edit_math)
+  add_test(NAME test_download_retry COMMAND test_download_retry)
   add_test(NAME test_updater COMMAND test_updater)
   add_test(NAME test_toml_lite COMMAND test_toml_lite)
   add_test(NAME test_device_claim_status COMMAND test_device_claim_status)
