@@ -146,11 +146,11 @@
 //        program_schedule_delete / program_config_upsert / program_config_delete），
 //        配置写入校验 config_revision 防旧覆盖。
 // 3.31.x 软件族负载按数据库白名单收窄；远控补危险操作三条（结束进程为异步受理）；远程能力
-//        开关改为即时同步并回显结果（性能与键鼠锁定两组先撤下）；站点发版登记不再清空旧
-//        download_url，缺省时派生 paired 裸 EXE 直链。
+//        开关改为即时同步并回显结果；站点发版登记不再清空旧 download_url，缺省时派生
+//        paired 裸 EXE 直链。危险族负载白名单补全可选字段（阈值 / 动作 / 锁定分钟数）。
 #pragma once
 
-#define DORMOUSE_VERSION "3.31.2"
+#define DORMOUSE_VERSION "3.31.3"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

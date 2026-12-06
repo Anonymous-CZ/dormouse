@@ -91,7 +91,12 @@ begin
       raise exception 'invalid config_revision' using errcode = '22023';
     end if;
   elsif p_command = 'set_thermal_guard' then
-    if p_payload - 'enabled' <> '{}'::jsonb then raise exception 'invalid payload' using errcode = '22023'; end if;
+    -- 白名单必须覆盖下面全部可选分支：只写 'enabled' 会让「带阈值/动作」的合法负载
+    -- 在入口就被判 invalid payload，后面的 cpu_max_c / action 校验永远走不到。
+    if p_payload - 'enabled' - 'cpu_max_c' - 'gpu_max_c' - 'fan_max_rpm' - 'notify_sec' - 'action'
+       <> '{}'::jsonb then
+      raise exception 'invalid payload' using errcode = '22023';
+    end if;
     if not (p_payload ? 'enabled') then raise exception 'missing enabled' using errcode = '22023'; end if;
     if jsonb_typeof(p_payload->'enabled') is distinct from 'boolean' then raise exception 'invalid enabled' using errcode = '22023'; end if;
     -- 可选数值字段：cpu_max_c / gpu_max_c / fan_max_rpm / notify_sec（整数）
@@ -131,7 +136,10 @@ begin
     if jsonb_typeof(p_payload->'expected_name') is distinct from 'string' then raise exception 'invalid expected_name' using errcode = '22023'; end if;
     if length(btrim(p_payload->>'expected_name')) = 0 then raise exception 'empty expected_name' using errcode = '22023'; end if;
   elsif p_command = 'set_input_lock' then
-    if p_payload - 'mouse' - 'keyboard' <> '{}'::jsonb then raise exception 'invalid payload' using errcode = '22023'; end if;
+    -- minutes 是可选字段（1–120 分钟），白名单里漏掉它会让它的越界校验永远不触发。
+    if p_payload - 'mouse' - 'keyboard' - 'minutes' <> '{}'::jsonb then
+      raise exception 'invalid payload' using errcode = '22023';
+    end if;
     if not (p_payload ? 'mouse') then raise exception 'missing mouse' using errcode = '22023'; end if;
     if jsonb_typeof(p_payload->'mouse') is distinct from 'boolean' then raise exception 'invalid mouse' using errcode = '22023'; end if;
     if not (p_payload ? 'keyboard') then raise exception 'missing keyboard' using errcode = '22023'; end if;
