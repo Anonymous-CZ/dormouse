@@ -148,11 +148,27 @@ namespace {
 //
 // 用 `Local\` 前缀：同一台机器上的多用户会话各跑各的（各自装各自的钩子），互不干扰。
 // 句柄故意不释放 —— 活到进程退出，系统回收。
-bool acquire_single_instance() {
+//
+// wait_for_previous（升级重启时传 true）：自替换是「旧进程把自身改名 dormouse.old.exe →
+// 新文件顶上 → 启动新进程 → 旧进程才退出」，这段时间互斥体仍被旧进程持有，而旧进程的
+// 映像名已经不是 dormouse.exe，按名字枚举不到它 —— 于是新进程弹出一个「已经在运行」、
+// 里面只有「未能读取到进程路径」的框，升级后看起来像启动失败。升级重启必须先等旧进程
+// 收尾，不能把自己人当第二个实例拦下来。
+bool acquire_single_instance(bool wait_for_previous) {
   static HANDLE instance_mutex = nullptr;
-  instance_mutex = ::CreateMutexW(nullptr, TRUE, L"Local\\dormouse.instance.v1");
-  if (instance_mutex == nullptr) return true;  // 建不出来就放行：能用比拦住重要
-  if (::GetLastError() != ERROR_ALREADY_EXISTS) return true;
+  constexpr int kWaitAttempts = 100;  // 100 × 150ms = 15s，足够旧进程退出与清理
+  const int attempts = wait_for_previous ? kWaitAttempts : 1;
+  for (int attempt = 0; attempt < attempts; ++attempt) {
+    if (attempt > 0) ::Sleep(150);
+    HANDLE mutex = ::CreateMutexW(nullptr, TRUE, L"Local\\dormouse.instance.v1");
+    if (mutex == nullptr) return true;  // 建不出来就放行：能用比拦住重要
+    if (::GetLastError() != ERROR_ALREADY_EXISTS) {
+      instance_mutex = mutex;  // 故意不放：活到进程退出，系统回收
+      return true;
+    }
+    // 只是拿到了已有互斥体的引用、没有所有权：关掉自己的句柄再重试，否则会一直持有它。
+    ::CloseHandle(mutex);
+  }
 
   std::wstring list;
   HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -388,6 +404,25 @@ int run_cli(int argc, char** argv) {
     ensure_console();
   }
 
+#if !defined(DORMOUSE_NO_GUI)
+  // 单实例（3.23.3）。
+  //
+  // 为什么必须有：本程序装的是**全局**低级钩子 + 全局热键，两个实例会各自装钩、各自吞键、
+  // 各自弹全屏覆盖层 —— 表现正是「热键时灵时不灵」「关掉一个就正常了」，而用户完全看不出
+  // 有两个进程（都缩在托盘）。开机自启里留着一个旧副本时尤其容易踩：旧版本有旧版本的 bug，
+  // 新编译的这份反而被抢掉半条输入链。这里直接拦住，并把「谁在跑」告诉用户。
+  //
+  // 离屏渲染 / 调试模式全部放行：它们是短命进程，且不与正在运行的实例争钩子。
+  //
+  // 位置必须在调度线程之前：--updated 要等旧进程退出（最多 15 秒），这段时间里本进程
+  // 不该开始 tick 计划，否则新旧两个实例会同时执行到点的休眠/唤醒计划。
+  const bool headless = !screenshot_path.empty() || !screenshot_page.empty() || paint_stress > 0 ||
+                        !capture_test_path.empty() || !debug_glyphs_path.empty() || debug_snap ||
+                        force_dpi || simulate_dpi_change > 0 || debug_no_suspend_sec > 0 ||
+                        debug_thermal_sec > 0;
+  if (!headless && !acquire_single_instance(updated)) return 0;
+#endif
+
   scheduler::SchedulerApp app("", "");
 
   // 调度线程（唯一常驻工作线程，500ms 一拍）。
@@ -410,23 +445,6 @@ int run_cli(int argc, char** argv) {
   };
 
 #if !defined(DORMOUSE_NO_GUI)
-  // 单实例（3.23.3）。
-  //
-  // 为什么必须有：本程序装的是**全局**低级钩子 + 全局热键，两个实例会各自装钩、各自吞键、
-  // 各自弹全屏覆盖层 —— 表现正是「热键时灵时不灵」「关掉一个就正常了」，而用户完全看不出
-  // 有两个进程（都缩在托盘）。开机自启里留着一个旧副本时尤其容易踩：旧版本有旧版本的 bug，
-  // 新编译的这份反而被抢掉半条输入链。这里直接拦住，并把「谁在跑」告诉用户。
-  //
-  // 离屏渲染 / 调试模式全部放行：它们是短命进程，且不与正在运行的实例争钩子。
-  const bool headless = !screenshot_path.empty() || !screenshot_page.empty() || paint_stress > 0 ||
-                        !capture_test_path.empty() || !debug_glyphs_path.empty() || debug_snap ||
-                        force_dpi || simulate_dpi_change > 0 || debug_no_suspend_sec > 0 ||
-                        debug_thermal_sec > 0;
-  if (!headless && !acquire_single_instance()) {
-    stop_scheduler();
-    return 0;
-  }
-
   gui::GuiContext ctx;
   ctx.app = &app;
   ctx.start_hidden = start_tray;  // --tray：启动即隐藏到托盘
