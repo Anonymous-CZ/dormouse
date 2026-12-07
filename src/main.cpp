@@ -177,7 +177,11 @@ bool acquire_single_instance(bool wait_for_previous) {
     pe.dwSize = sizeof(pe);
     if (::Process32FirstW(snap, &pe)) {
       do {
-        if (::_wcsicmp(pe.szExeFile, L"dormouse.exe") != 0) continue;
+        // 必须同时认 paired 版：两个变体共用同一把单实例锁，只匹配 dormouse.exe 会让
+        // paired 用户永远看到「未能读取到进程路径」（它跑的进程名是 dormouse-paired.exe）。
+        const bool same_app = ::_wcsicmp(pe.szExeFile, L"dormouse.exe") == 0 ||
+                              ::_wcsicmp(pe.szExeFile, L"dormouse-paired.exe") == 0;
+        if (!same_app) continue;
         if (pe.th32ProcessID == ::GetCurrentProcessId()) continue;
         std::wstring path = pe.szExeFile;
         // QUERY_LIMITED_INFORMATION 对提权进程也够拿路径（不需要 PROCESS_VM_READ）。
