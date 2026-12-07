@@ -436,6 +436,7 @@ void cycle() {
 }  // namespace
 
 // 全量能力顺序（与数据库 check_caps 的 allowed 顺序一致；追加迁移往这里补）。
+// 必须逐条与客户端真正能执行的命令对应：多声明的能力会让网页端下发必失败的命令。
 const char* const kAllCaps[] = {
     "volume_set", "volume_step", "volume_mute",
     "monitor_off", "monitor_on", "set_brightness", "get_brightness", "diagnose_power",
@@ -447,13 +448,16 @@ const char* const kAllCaps[] = {
 };
 
 // 能力组 → 命令列表（设置页按组开关）。组与 kAllCaps 必须一一对应：有组的命令
-// 一定在 kAllCaps 里，kAllCaps 里的命令也一定有归属的组。
+// 一定在 kAllCaps 里，kAllCaps 里的命令也一定有归属的组（漏了组就等于该能力
+// 永远无法从本机授权，网页端只能看到 capability unavailable）。
 const char* const kGroupCommands[static_cast<size_t>(CapGroup::Count)][8] = {
     {"monitor_off", "monitor_on", "set_brightness", "get_brightness", "diagnose_power", nullptr},
     {"hibernate", "sleep", "wake", "schedule_create", "schedule_cancel", "status_refresh",
      "set_wake_keep_awake", nullptr},
     {"program_start", "program_stop", "program_schedule_upsert", "program_schedule_delete",
      "program_config_upsert", "program_config_delete", nullptr},
+    {"set_thermal_guard", "kill_process", nullptr},
+    {"set_input_lock", nullptr},
 };
 
 // 按固定顺序重建能力数组（增删后调用），保证与数据库顺序一致 —— PostgreSQL 数组
@@ -464,6 +468,12 @@ Json canonical_caps(const Json& caps) {
     if (std::find(caps.begin(), caps.end(), name) != caps.end()) out.push_back(name);
   }
   return out;
+}
+
+bool paired() {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  initialize_locked();
+  return !session.is_null();
 }
 
 bool capability_group_enabled(CapGroup group) {

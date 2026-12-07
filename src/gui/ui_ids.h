@@ -242,11 +242,12 @@ enum Cmd {
   CMD_SET_DISABLE_REMOTE = 58,
   CMD_SET_HISTORY_TOGGLE = 59,
   CMD_SET_POLL_INTERVAL = 60,
-  // 远控能力组开关（3.27 起）。63–67 避开既有编号；66/67 曾用于性能与键鼠锁定组，
-  // 那两条命令尚未实现（见 cloud_link.h 的能力组说明），编号留空不复用。
+  // 远控能力组开关（3.27 起；危险组点击先弹确认）。63–67 避开既有编号。
   CMD_SET_REMOTE_CAP_0 = 63,
   CMD_SET_REMOTE_CAP_1 = 64,
   CMD_SET_REMOTE_CAP_2 = 65,
+  CMD_SET_REMOTE_CAP_3 = 66,
+  CMD_SET_REMOTE_CAP_4 = 67,
   CMD_SET_OPEN_PROGRAM_CONFIG = 61,
   CMD_SET_CHECK_UPDATE = 62,
 

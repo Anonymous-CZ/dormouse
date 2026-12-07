@@ -145,9 +145,9 @@
 // 3.31.0 远控恢复软件族六条（program_start / program_stop / program_schedule_upsert /
 //        program_schedule_delete / program_config_upsert / program_config_delete），
 //        配置写入校验 config_revision 防旧覆盖。
-// 3.31.x 软件族与危险族负载按数据库白名单收窄；远控补危险操作三条（结束进程为异步受理）、
-//        能力开关即时同步回显；发版登记不再清空旧 download_url；升级下载支持断点续传与退避
-//        重试；升级重启不再被单实例检查误拦（旧进程改名后枚举不到，曾只弹「未能读取路径」）。
+// 3.31.x 软件族与危险族负载按数据库白名单收窄；远控补危险操作三条（结束进程为异步受理）与
+//        两组危险能力开关、能力开关即时同步回显；发版登记不再清空旧 download_url；升级下载
+//        支持断点续传与退避重试；升级重启不再被单实例检查误拦（旧进程改名后曾只弹「未能读取路径」）。
 #pragma once
 
 #define DORMOUSE_VERSION "3.31.4"
