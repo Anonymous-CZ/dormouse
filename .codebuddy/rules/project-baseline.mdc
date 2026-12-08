@@ -17,6 +17,8 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
 CI 矩阵跑 Debug 与 Release 两套（`windows-2022`），**两套都必须能过**；`--no-tests=error` 意味着漏注册测试也会失败。
 
+凡改变了程序行为的改动，做完构建与 ctest 后必须**主动打一份 Release 本地验收包交给用户实测**（不用等用户开口），产物命名与步骤见 `local-test-build` 规则。
+
 ## 代码约定
 
 - C++ 标准是 **C++17**（`CMAKE_CXX_STANDARD 17`）。不要引入 C++20/23 特性（concepts、ranges、`std::span` 等）。

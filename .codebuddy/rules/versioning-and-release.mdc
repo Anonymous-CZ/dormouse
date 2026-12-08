@@ -7,7 +7,7 @@ alwaysApply: false
 
 ## 版本号只有一处定义
 
-`src/version.h` 的 `DORMOUSE_VERSION` 是唯一来源，**必须写具体三段号**（当前 3.31.2）。程序版本、tag、资产文件名三者必须完全一致。宏与 CMake 选项前缀已统一为 `DORMOUSE_`（不再有 `HIBERNATE_CTL_`）。
+`src/version.h` 的 `DORMOUSE_VERSION` 是唯一来源，**必须写具体三段号**（具体值以该文件为准，规则里不要写死）。程序版本、tag、资产文件名三者必须完全一致。宏与 CMake 选项前缀已统一为 `DORMOUSE_`（不再有 `HIBERNATE_CTL_`）。
 
 ## 提交必须携带版本号修改
 

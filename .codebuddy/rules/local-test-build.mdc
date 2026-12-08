@@ -1,0 +1,70 @@
+---
+description: 本地验收包规则：每完成一次功能或修复（且构建与 ctest 通过）后，必须用 Release 配置打一份 local-review 压缩包交给用户实测，并报告路径、版本号与校验和。
+alwaysApply: true
+---
+
+# 每次改完功能都要给本地验收包
+
+用户不在开发机上验证细节，**改完代码就结束等于没交付**。凡是改变了程序行为的改动（`feat` / `fix` / `refactor`），在构建与 ctest 通过后，必须立刻打一份本地包交给用户实测，不要等用户开口要。
+
+## 什么时候打
+
+- **要打**：新增功能、修缺陷、改 UI 行为、改配置格式/迁移、改远控命令。
+- **不用打**：纯文档（`docs/`、`README`）、纯规则/技能（`.codebuddy/`）、纯 CI 配置、纯测试断言修正——这些不影响用户可执行行为，打包只会产生噪音。
+
+## 打什么
+
+默认只打**离线 Release 包**（用户日常使用的形态）。用户明确要验远控时才追加 paired 版。
+
+产物放 `release-assets/`（该目录已在 `.gitignore`，不会误提交），命名沿用先例：
+
+| 包 | 文件名 |
+|---|---|
+| 离线 | `dormouse-<ver>-local-review-windows-x64.zip` + `.sha256` |
+| 远控（按需） | `dormouse-<ver>-local-review-windows-x64-paired.zip` + `.sha256` |
+
+`<ver>` 从 `src/version.h` 的 `DORMOUSE_VERSION` 读，**不要手写版本号**（手写必然与 tag/产线包不一致）。
+
+## 怎么做
+
+```powershell
+# 1) Release 构建 + 全量测试（测试不过就不要打包，直接报失败）
+cmake -S . -B build -A x64
+cmake --build build --config Release --parallel
+if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+ctest --test-dir build -C Release --output-on-failure --no-tests=error
+if ($LASTEXITCODE -ne 0) { throw 'ctest failed' }
+
+# 2) 组装（与产线 zip 内容一致：exe + 许可 + 三方声明 + README）
+$ver = (Select-String -Path src/version.h -Pattern '^#define DORMOUSE_VERSION "([^"]+)"').Matches[0].Groups[1].Value
+$stage = "release-assets/local-review-$ver"
+Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $stage -Force | Out-Null
+Copy-Item build/bin/Release/dormouse.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md -Destination $stage -ErrorAction Stop
+
+# 3) 压缩 + sha256
+$zip = "release-assets/dormouse-$ver-local-review-windows-x64.zip"
+Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+"$hash  $(Split-Path $zip -Leaf)" | Set-Content -Encoding ascii "$zip.sha256"
+Resolve-Path $zip; $hash
+```
+
+paired 版（用户要验网页远控时）：先确认 `CZBLOG_SUPABASE_URL` / `CZBLOG_SUPABASE_KEY` 有值，再按 `release.yml` 的方式构建到 `build-paired` 并打包成 `-paired.zip`；缺 secret 就明说无法产出 paired 包，**不要**拿离线包冒充。
+
+## 打完必须报告
+
+给用户的回复里要包含四项，缺一项等于没交付：
+
+1. zip 的完整路径（可直接双击/解压）；
+2. 包内版本号（应与 `DORMOUSE_VERSION` 一致）；
+3. SHA256（贴 `.sha256` 那行）；
+4. ctest 结果（通过多少目标 / 是否全过）。
+
+## 禁止
+
+- **禁止用 `build/bin/Release/` 里的旧 exe 直接压缩**：先确认它由本次改动重新构建（看时间戳或日志末尾），陈旧产物打包出去会让用户测到上一版行为。
+- **禁止在 ctest 未通过时打包**，也禁止只跑 Debug 就打包——用户拿到的是 Release /MT 形态。
+- **禁止声称「已交付」但只给了构建日志**：没 zip 就没交付。
+- 不要把 local-review 包当发布资产上传或拿去发 Release；正式发版仍走 tag → `release.yml`。
+- 打包时只清理自己的 `release-assets/local-review-<ver>` 暂存目录，不要 `Remove-Item release-assets` 整目录（里面可能还有产线包）。
