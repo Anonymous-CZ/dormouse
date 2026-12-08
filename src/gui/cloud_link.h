@@ -11,6 +11,21 @@ void disable();
 std::string status_text();
 void cloud_worker(UiState& state);
 
+// 云端线程的资源占用采样（设置页「远程能力」的占用展示行）。
+// CPU 是该线程的累计 CPU 时间（GetThreadTimes，内核 + 用户，秒）；
+// 内存取**进程工作集**（GetProcessMemoryInfo）—— 线程本身不单独记账，它与 UI /
+// 采样线程共享同一份地址空间，工作集是「该线程可能占用」的上界口径。
+struct ThreadUsage {
+  bool has_thread = false;  // 云端线程已启动（句柄有效）
+  double cpu_sec = 0.0;     // 累计 CPU 秒
+  double mem_mb = 0.0;      // 进程工作集 MB
+};
+ThreadUsage thread_usage();
+
+// 远控是否处于活跃态（已配对且至少一条能力已授权）。能力全关或未配对时云端线程
+// 不做任何网络调用 —— 设置页占用行据此显示「远程未启用」，与能力开关实时同步。
+bool remote_active();
+
 // ── 远控能力组（设置页按组开关）──
 // 能力组 → 命令列表。顺序与数据库 check_caps 的固定顺序一致；开关一次整组生效，
 // 切换后会立刻唤醒轮询上报（轮询上报的是本机当前授权）。

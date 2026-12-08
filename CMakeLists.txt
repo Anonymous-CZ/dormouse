@@ -1189,6 +1189,21 @@ else()
   target_compile_options(test_settings_command PRIVATE -O2 -Wall -static)
   target_compile_definitions(test_settings_command PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
+
+# 远控双节奏纯逻辑单测：cloud_poll_config.h 不依赖 windows.h，可独立链接。
+# 钉住三条契约：上报间隔最低 5s（写松会把网络流量放大）、越界回退默认而不是静默钳制
+# （「显示的」与「生效的」分家）、next_cycle_sec 取小（上报 5s + 拉取 60s 时上报不被积压）。
+add_executable(test_cloud_poll_config
+  test/test_cloud_poll_config.cpp
+  src/cloud_poll_config.cpp
+)
+target_include_directories(test_cloud_poll_config PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_cloud_poll_config PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_cloud_poll_config PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_cloud_poll_config PRIVATE -O2 -Wall -static)
+endif()
 target_include_directories(test_annot_math PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(MSVC)
   target_compile_options(test_annot_math PRIVATE /W4 /utf-8)
@@ -1203,6 +1218,7 @@ if(BUILD_TESTING)
   add_test(NAME test_screenshot_naming COMMAND test_screenshot_naming)
   add_test(NAME test_annot_math COMMAND test_annot_math)
   add_test(NAME test_settings_command COMMAND test_settings_command)
+  add_test(NAME test_cloud_poll_config COMMAND test_cloud_poll_config)
   add_test(NAME test_input_lock_math COMMAND test_input_lock_math)
   add_test(NAME test_hotkey_math COMMAND test_hotkey_math)
   add_test(NAME test_process_integrity COMMAND test_process_integrity)

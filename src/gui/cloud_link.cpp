@@ -1,7 +1,9 @@
 #include "gui/cloud_link.h"
 
+#include <psapi.h>
 #include <wincrypt.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
@@ -10,6 +12,7 @@
 #include <string>
 #include <utility>
 
+#include "cloud_poll_config.h"
 #include "config_store.h"
 #include "device_auth.h"
 #include "display.h"
@@ -32,6 +35,14 @@ bool initialized = false;
 // 设置页刚改过能力、还没被云端确认。下一次 poll 的结果决定是提示「已同步」还是
 // 把云端拒绝的原因显示出来 —— 静默失败会让开关看起来「点了没反应」。
 bool caps_pending = false;
+
+// 云端线程的真实句柄（worker 启动时自开）。GetCurrentThread() 的伪句柄只在持有
+// 它的那个线程内有效，设置页要从 UI 线程读 CPU 时间，必须拿一个可跨线程使用的真句柄。
+// 原子量：worker 线程写、UI 线程读（thread_usage），裸句柄读写是数据竞争。
+std::atomic<HANDLE> g_thread_handle{nullptr};
+// 能力刚被收窄到空：下一轮即使「能力全关也跳过网络」，也要强制做一次同步，
+// 把云端的能力清空（否则网页端仍显示旧授权，直到下次重新开启）。
+bool force_sync_pending = false;
 
 std::wstring state_path() { return config_store::data_file_path(L"dormouse-remote-v2.dpapi"); }
 
@@ -160,6 +171,12 @@ int64_t expiry_ms(const Json& input) {
 
 bool current(uint64_t epoch) { return runtime::running.load() && generation == epoch; }
 
+// 远控是否活跃（已配对且至少一条能力已授权）。调用方必须已持有 state_mutex。
+bool remote_active_locked() {
+  if (session.is_null()) return false;
+  return !caps_of(session).empty();
+}
+
 void cycle() {
   uint64_t epoch;
   std::string pairing;
@@ -172,6 +189,19 @@ void cycle() {
     pairing.swap(pending_pair);
     if (pairing.empty()) {
       if (session.is_null()) return;
+      // 能力全关且无在途回执：服务器侧已无该设备可执行的命令，这一轮不做任何网络
+      // 调用 —— 轮询只是白耗流量与 CPU（设置页占用行据此显示「远程未启用」）。
+      // force_sync_pending 是「刚收窄到空」的那一次同步：它必须放行，否则云端会一直
+      // 显示旧授权，直到用户重新打开某个组。
+      if (!force_sync_pending) {
+        const Json caps = caps_of(session);
+        bool has_unsent = false;
+        for (const auto& item : session.at("receipts").items()) {
+          if (item.value().at("sent") == false) { has_unsent = true; break; }
+        }
+        if (caps.empty() && !has_unsent) return;
+      }
+      force_sync_pending = false;
       auth = {{"p_device_id", session.at("id")}, {"p_device_token", session.at("token")}};
       auto& receipts = session.at("receipts");
       const auto now = now_ms();
@@ -510,6 +540,9 @@ void set_capability_group(CapGroup group, bool enabled) {
     set_status("授权保存失败，请检查本机存储");
     return;
   }
+  // 收窄到空时留一次强制同步：下一轮即使「能力全关也跳过网络」也要放行，把云端
+  // 的能力清空（否则网页端一直显示旧授权，直到用户重新打开某个组）。
+  force_sync_pending = caps.empty();
   // 立刻唤醒轮询线程，不等下一个 10~86400 秒的节拍：开关的可见效果是网页端能否
   // 立刻下发该组命令，等 50 秒（默认间隔）会让人以为开关没生效。
   caps_pending = true;
@@ -553,17 +586,75 @@ void disable() {
 }
 
 void cloud_worker(UiState& state) {
+  // 自开本线程真句柄：GetCurrentThread() 的伪句柄只在持有它的线程内有效，
+  // 设置页要从 UI 线程读 CPU 时间，必须拿一个可跨线程使用的真句柄。
+  HANDLE handle = OpenThread(THREAD_QUERY_INFORMATION, FALSE, GetCurrentThreadId());
+  if (!handle) {
+    handle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentThreadId());
+  }
+  g_thread_handle.store(handle, std::memory_order_release);
+  int64_t last_pull_ms = 0;  // 上次走完整轮询（拉命令）的时刻
+  int64_t last_push_ms = 0;  // 上次向云端同步能力状态的时刻
   while (runtime::running.load()) {
+    const int pull_sec = std::clamp(state.settings.cloud_poll_interval_sec.load(),
+                                    cloud_poll_config::kMinIntervalSec, 86400);
+    const int push_sec = std::clamp(state.settings.cloud_push_interval_sec.load(),
+                                    cloud_poll_config::kMinPushIntervalSec, 86400);
+    HANDLE handles[] = {runtime::stop_event, runtime::claim_event};
+    if (!handles[0]) break;
+    const DWORD wait = WaitForMultipleObjects(
+        handles[1] ? 2 : 1, handles, FALSE,
+        cloud_poll_config::next_cycle_sec(pull_sec, push_sec) * 1000);
+    if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) break;
+    const int64_t now = now_ms();
+    // claim_event（能力开关刚拨动）无条件走一轮：能力状态必须即时同步，不等节拍。
+    const bool claim_wake = wait == WAIT_OBJECT_0 + 1;
+    const bool pull_due = claim_wake || now - last_pull_ms >= pull_sec * 1000LL;
+    const bool push_due = claim_wake || now - last_push_ms >= push_sec * 1000LL;
+    if (!pull_due && !push_due) continue;  // 等待已取小，正常不会走到这
+    if (pull_due) last_pull_ms = now;
+    if (push_due) last_push_ms = now;
     try { cycle(); }
     catch (const std::exception&) {
       std::lock_guard<std::mutex> lock(state_mutex);
       set_status("设备响应无效，本轮已停止");
     }
-    const int seconds = std::clamp(state.settings.cloud_poll_interval_sec.load(), 10, 86400);
-    HANDLE handles[] = {runtime::stop_event, runtime::claim_event};
-    if (!handles[0]) return;
-    auto wait = WaitForMultipleObjects(handles[1] ? 2 : 1, handles, FALSE, seconds * 1000);
-    if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) return;
+    // 远控活跃时每轮催一次重绘：设置页「线程占用」的数字随上报节奏实时刷新
+    // （能力开关的即时刷新已由 set_status → invalidate 覆盖）。读 session 必须持锁：
+    // set_capability_group（UI 线程）在锁内改写它。
+    {
+      std::lock_guard<std::mutex> lock(state_mutex);
+      if (remote_active_locked()) runtime::invalidate();
+    }
   }
+  handle = g_thread_handle.exchange(nullptr, std::memory_order_acq_rel);
+  if (handle) CloseHandle(handle);
 }
+
+ThreadUsage thread_usage() {
+  ThreadUsage out;
+  const HANDLE handle = g_thread_handle.load(std::memory_order_acquire);
+  if (!handle) return out;
+  FILETIME created, exited, kernel, user;
+  if (!GetThreadTimes(handle, &created, &exited, &kernel, &user)) return out;
+  ULARGE_INTEGER k, u;
+  k.LowPart = kernel.dwLowDateTime;
+  k.HighPart = kernel.dwHighDateTime;
+  u.LowPart = user.dwLowDateTime;
+  u.HighPart = user.dwHighDateTime;
+  out.cpu_sec = static_cast<double>(k.QuadPart + u.QuadPart) / 10000000.0;
+  PROCESS_MEMORY_COUNTERS pmc;
+  if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+    out.mem_mb = static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
+  }
+  out.has_thread = true;
+  return out;
+}
+
+bool remote_active() {
+  std::lock_guard<std::mutex> lock(state_mutex);
+  initialize_locked();
+  return remote_active_locked();
+}
+
 }  // namespace gui::cloud_link

@@ -357,6 +357,12 @@ struct SettingsState {
   std::string cloud_poll_interval_text = std::to_string(cloud_poll_config::kDefaultIntervalSec);
   std::atomic<int> cloud_poll_interval_sec{cloud_poll_config::kDefaultIntervalSec};
 
+  // 上报间隔（向云端同步能力状态）：同样两份表示，语义与拉取间隔一致。
+  // 云端线程按 min(拉取, 上报) 走一轮，任一到期即轮（见 cloud_poll_config::next_cycle_sec）。
+  std::string cloud_push_interval_text =
+      std::to_string(cloud_poll_config::kDefaultPushIntervalSec);
+  std::atomic<int> cloud_push_interval_sec{cloud_poll_config::kDefaultPushIntervalSec};
+
   // 「唤醒后保持清醒」时长（分钟，0 = 关闭）的输入框原文。
   // 刻意**不**在此再存一份生效值：真值是 wake_keepawake.h 里的进程级原子量（调度线程无锁读，
   // 见 wake_keepawake::default_minutes），存第三份副本只会引入漂移。

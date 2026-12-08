@@ -575,6 +575,7 @@ void on_settings_command(Cmd id, UiState& st, HWND hwnd) {
       break;
     }
     case CMD_SET_POLL_INTERVAL: settings_host::apply_cloud_poll_interval(st); break;
+    case CMD_SET_PUSH_INTERVAL: settings_host::apply_cloud_push_interval(st); break;
     case CMD_SET_CHECK_UPDATE: request_update_check(st); break;
     case CMD_SET_HISTORY_TOGGLE:
       // 纯展示开关（不落盘，见 SettingsState::history_expanded）：收起后只显示最新一条，

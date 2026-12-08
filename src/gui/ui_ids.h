@@ -250,6 +250,9 @@ enum Cmd {
   CMD_SET_REMOTE_CAP_2 = 65,
   CMD_SET_REMOTE_CAP_3 = 66,
   CMD_SET_REMOTE_CAP_4 = 67,
+  // 「上报间隔」应用（3.32.0）：同样落在 62 与对话框(70) 之间的空档，必须登记进
+  // is_settings_command，否则点击被计划中心兜底吃掉（悬停能命中、点击没反应）。
+  CMD_SET_PUSH_INTERVAL = 68,
   CMD_SET_OPEN_PROGRAM_CONFIG = 61,
   CMD_SET_CHECK_UPDATE = 62,
 
@@ -413,7 +416,7 @@ inline bool is_settings_command(int id) {
          id == CMD_SET_HISTORY_TOGGLE || id == CMD_SET_POLL_INTERVAL ||
          id == CMD_SET_OPEN_PROGRAM_CONFIG || id == CMD_SET_CHECK_UPDATE ||
          id == CMD_SET_REMOTE_CAP_0 || id == CMD_SET_REMOTE_CAP_1 || id == CMD_SET_REMOTE_CAP_2 ||
-         id == CMD_SET_REMOTE_CAP_3 || id == CMD_SET_REMOTE_CAP_4;
+         id == CMD_SET_REMOTE_CAP_3 || id == CMD_SET_REMOTE_CAP_4 || id == CMD_SET_PUSH_INTERVAL;
 }
 
 // 显示页的「逐行」命令段：每块屏一行亮度滑块、每个程序一行音量滑块 + 静音开关。

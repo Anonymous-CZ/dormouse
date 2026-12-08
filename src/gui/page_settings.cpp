@@ -481,6 +481,39 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
       }
     }
     y += card_h + 12;
+
+    // ── 上报间隔 + 线程资源占用（3.32.0）──
+    // 间隔行的几何与「云端轮询 / 拉取间隔」完全同款（64 宽输入框 + 68 应用按钮），
+    // 占用行常驻不跳版：用户要在点开关**之前**就看到这条链路要花多少 CPU / 内存。
+    draw_card(gfx, RectF(l_x, y, l_w, 96));
+    draw_text(gfx, "上报间隔（秒，最低 5）", l_x + 16, y + 12, 5, p.text_tertiary);
+    RectF push_input(l_x + l_w - 156, y + 8, 64, 28);
+    edit_fields::draw_frame(fc, "push_interval", push_input);
+    Button apply_push;
+    apply_push.text = "应用";
+    apply_push.style = BtnStyle::Standard;
+    apply_push.tooltip = "向云端同步能力状态的最短间隔；实际同步随拉取节奏与开关切换即时发生";
+    apply_push.rect = RectF(l_x + l_w - 84, y + 8, 68, 28);
+    draw_command_button(fc, apply_push, CMD_SET_PUSH_INTERVAL);
+    // 占用行与远程能力开关实时同步：未配对 / 能力全关时云端线程不做任何网络调用，
+    // remote_active() 为假 —— 此时显示「远程未启用」，不拿 0 冒充「空闲但仍在轮询」。
+    const cloud_link::ThreadUsage usage = cloud_link::thread_usage();
+    std::string usage_text;
+    Color usage_color = p.text_tertiary;
+    if (!cloud_link::remote_active()) {
+      usage_text = "远程未启用 · 线程无网络任务，CPU 占用为 0";
+      usage_color = p.text_disabled;
+    } else {
+      char buf[96];
+      std::snprintf(buf, sizeof(buf), "线程占用 · CPU 累计 %.1f 秒 · 进程内存 %.1f MB",
+                    usage.cpu_sec, usage.mem_mb);
+      usage_text = buf;
+    }
+    draw_text(gfx, ellipsize(usage_text, 5, l_w - 32), l_x + 16, y + 48, 5, usage_color);
+    draw_text(gfx, ellipsize("CPU 为该线程累计时间；内存取进程工作集（线程与 UI 共享地址空间）",
+                             5, l_w - 32),
+              l_x + 16, y + 68, 5, p.text_disabled);
+    y += 108;
   }
 
   draw_text(gfx, "已授权软件", l_x, y, 2, p.text_primary);

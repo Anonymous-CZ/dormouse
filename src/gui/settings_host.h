@@ -23,6 +23,10 @@ void flush_persist(UiState& st);
 // 应用「拉取间隔」输入框的值。成功更新生效值并落盘，返回 true。
 bool apply_cloud_poll_interval(UiState& st);
 
+// 应用「上报间隔」输入框的值（向云端同步能力状态，默认 60s，最低 5s）。
+// 成功更新生效值并落盘，返回 true。
+bool apply_cloud_push_interval(UiState& st);
+
 // 应用「执行前提醒」的提前量（秒，0 = 关闭）。成功更新生效值并落盘，返回 true。
 // 生效值落在 power_remind 的原子量上（调度线程读它），不是 UiState 的副本。
 bool apply_remind_lead(UiState& st);

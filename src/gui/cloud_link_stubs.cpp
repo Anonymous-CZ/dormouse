@@ -18,4 +18,8 @@ bool paired() { return false; }
 bool capability_group_enabled(CapGroup) { return false; }
 void set_capability_group(CapGroup, bool) {}
 
+// 资源占用采样：离线构建没有云端线程，恒「无线程」。
+ThreadUsage thread_usage() { return {}; }
+bool remote_active() { return false; }
+
 }  // namespace gui::cloud_link

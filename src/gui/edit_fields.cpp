@@ -312,6 +312,7 @@ void create(HWND parent, UiState& st) {
       {"wake_keep_min", &st.settings.wake_keep_min_text, "0~720"},
       {"remind_lead", &st.settings.remind_lead_text, "0 或 5~600"},
       {"poll_interval", &st.settings.cloud_poll_interval_text, nullptr},
+      {"push_interval", &st.settings.cloud_push_interval_text, nullptr},
       // 临时禁用鼠标 / 键盘（3.21.0）：卡片在设置页。提示语同样别超过控件宽度。
       {"input_lock_min", &st.input_lock.minutes_text, "1~120"},
       // 闲置检测（3.19.0）：卡片在显示页，长度上限写进提示语，别超过控件宽度
@@ -550,6 +551,7 @@ void update_visibility(const UiState& st) {
   set_visible("wake_keep_min", st.page == Page::Wake);
   set_visible("remind_lead", st.page == Page::Settings);
   set_visible("poll_interval", st.page == Page::Settings);
+  set_visible("push_interval", st.page == Page::Settings);
   // 临时禁用鼠标 / 键盘的时长输入框（卡片在设置页）。
   set_visible("input_lock_min", st.page == Page::Settings);
   // 闲置检测的两个输入框只在显示页可见（卡片在显示页）。

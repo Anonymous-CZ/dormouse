@@ -115,6 +115,10 @@ void load(UiState& st) {
       s.value("cloudPollIntervalSec", cloud_poll_config::kDefaultIntervalSec));
   st.settings.cloud_poll_interval_text = std::to_string(poll_interval_sec);
   st.settings.cloud_poll_interval_sec.store(poll_interval_sec);
+  const int push_interval_sec = cloud_poll_config::normalize_push_interval_sec(
+      s.value("cloudPushIntervalSec", cloud_poll_config::kDefaultPushIntervalSec));
+  st.settings.cloud_push_interval_text = std::to_string(push_interval_sec);
+  st.settings.cloud_push_interval_sec.store(push_interval_sec);
   st.settings.theme = theme_mode_parse(s.value("themeMode", "system"));
   st.settings.last_notified_update = s.value("lastNotifiedUpdate", "");
   // 保持清醒时长：手改过的配置文件可能写出负数/超大值，先钳制再落地。生效值必须写进
@@ -295,6 +299,7 @@ void persist(UiState& st) {
   s["remindSec"] = power_remind::remind_lead_sec();
   s["themeMode"] = theme_mode_str(st.settings.theme);
   s["cloudPollIntervalSec"] = st.settings.cloud_poll_interval_sec.load();
+  s["cloudPushIntervalSec"] = st.settings.cloud_push_interval_sec.load();
   s["lastNotifiedUpdate"] = st.settings.last_notified_update;
   // 写生效值而不是输入框原文：用户输入了非法内容但还没点「应用」时，不该把脏值落盘。
   s["wakeKeepAwakeMin"] = wake_keepawake::default_minutes();
@@ -387,6 +392,27 @@ bool apply_cloud_poll_interval(UiState& st) {
   st.settings.cloud_poll_interval_sec.store(interval_sec);
   persist(st);
   toast_queue().push("指令拉取间隔已更新", Tone::Success);
+  runtime::invalidate();
+  return true;
+}
+
+bool apply_cloud_push_interval(UiState& st) {
+  // 显式读一次输入框（失焦时 binding 也会同步，这里兜底覆盖）
+  if (auto text = edit_fields::text_of("push_interval")) {
+    st.settings.cloud_push_interval_text = *text;
+  }
+
+  int interval_sec = 0;
+  if (!cloud_poll_config::parse_push_interval_sec(st.settings.cloud_push_interval_text,
+                                               interval_sec)) {
+    toast_queue().push("请输入不小于 5 的整数秒数", Tone::Danger);
+    runtime::invalidate();
+    return false;
+  }
+
+  st.settings.cloud_push_interval_sec.store(interval_sec);
+  persist(st);
+  toast_queue().push("能力上报间隔已更新", Tone::Success);
   runtime::invalidate();
   return true;
 }
