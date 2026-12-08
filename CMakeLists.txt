@@ -1170,6 +1170,25 @@ endif()
 add_executable(test_annot_math
   test/test_annot_math.cpp
 )
+
+# 设置页命令归属：is_settings_command 必须认远程能力 63–67。
+# 旧闭区间停在 CMD_SET_CHECK_UPDATE(62)，点击被计划中心兜底吃掉，
+# 实机表现是「远程能力」开关有 hover、点击没反应。ui_ids.h 含 windows.h，本测试只调用谓词。
+add_executable(test_settings_command
+  test/test_settings_command.cpp
+)
+target_include_directories(test_settings_command PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_settings_command PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_settings_command PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+  )
+else()
+  target_compile_options(test_settings_command PRIVATE -O2 -Wall -static)
+  target_compile_definitions(test_settings_command PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
 target_include_directories(test_annot_math PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(MSVC)
   target_compile_options(test_annot_math PRIVATE /W4 /utf-8)
@@ -1183,6 +1202,7 @@ if(BUILD_TESTING)
   add_test(NAME test_screenshot_math COMMAND test_screenshot_math)
   add_test(NAME test_screenshot_naming COMMAND test_screenshot_naming)
   add_test(NAME test_annot_math COMMAND test_annot_math)
+  add_test(NAME test_settings_command COMMAND test_settings_command)
   add_test(NAME test_input_lock_math COMMAND test_input_lock_math)
   add_test(NAME test_hotkey_math COMMAND test_hotkey_math)
   add_test(NAME test_process_integrity COMMAND test_process_integrity)

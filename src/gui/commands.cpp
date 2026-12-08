@@ -1930,7 +1930,9 @@ void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hw
     on_plan_center_command(id, st, app, hwnd);
   } else if (is_wake_command(static_cast<int>(id))) {
     on_wake_command(id, st, app);
-  } else if (id >= CMD_SET_AUTOSTART && id <= CMD_SET_CHECK_UPDATE) {
+  } else if (is_settings_command(static_cast<int>(id))) {
+    // 含远程能力 63–67。不要改回 `<= CMD_SET_CHECK_UPDATE`：那个上界把它们漏给计划中心，
+    // 表现就是设置页「远程能力」开关有 hover、点击没反应。
     on_settings_command(id, st, hwnd);
   } else if (id >= CMD_PROGRAM_NEW && id <= CMD_PROGRAM_SELECT) {
     on_programs_command(id, st, hwnd);

@@ -242,7 +242,9 @@ enum Cmd {
   CMD_SET_DISABLE_REMOTE = 58,
   CMD_SET_HISTORY_TOGGLE = 59,
   CMD_SET_POLL_INTERVAL = 60,
-  // 远控能力组开关（3.27 起；危险组点击先弹确认）。63–67 避开既有编号。
+  // 远控能力组开关（3.27 起；危险组点击先弹确认）。
+  // 63–67 落在 CMD_SET_CHECK_UPDATE(62) 与对话框(70) 之间的空档，必须逐条登记进
+  // is_settings_command。闭区间上界停在 62 时，悬停能命中、点击却被计划中心兜底吃掉。
   CMD_SET_REMOTE_CAP_0 = 63,
   CMD_SET_REMOTE_CAP_1 = 64,
   CMD_SET_REMOTE_CAP_2 = 65,
@@ -396,6 +398,22 @@ inline bool is_wake_command(int id) {
          id == CMD_WAKE_SET_KEEP || id == CMD_WAKE_REPEAT_ONCE || id == CMD_WAKE_REPEAT_DAILY ||
          id == CMD_WAKE_REPEAT_WEEKDAY || id == CMD_WAKE_REPEAT_WEEKLY ||
          (id >= kWakeWeekdayCmdBase && id < kWakeWeekdayCmdBase + kWakeWeekdayCount);
+}
+
+// 设置页固定命令。dispatch_command 靠它把命中路由到 on_settings_command。
+//
+// 不能写成 `id >= CMD_SET_AUTOSTART && id <= CMD_SET_CHECK_UPDATE`：上界 62 把
+// 63–67 的远程能力开关排除在外。那些号位悬停照样高亮（命中表不看这个谓词），
+// 点击却落到计划中心兜底，表现为「开关行有 hover、点击没反应」。
+// 热键 / 键鼠锁定是另外的动态号段，不在这里 —— 塞进来会抢走它们自己的处理器。
+inline bool is_settings_command(int id) {
+  return id == CMD_SET_AUTOSTART || id == CMD_SET_TRAY_MIN || id == CMD_SET_REMIND ||
+         id == CMD_SET_THEME_LIGHT || id == CMD_SET_THEME_DARK || id == CMD_SET_THEME_SYS ||
+         id == CMD_SET_REMIND_LEAD || id == CMD_SET_PAIR_DEVICE || id == CMD_SET_DISABLE_REMOTE ||
+         id == CMD_SET_HISTORY_TOGGLE || id == CMD_SET_POLL_INTERVAL ||
+         id == CMD_SET_OPEN_PROGRAM_CONFIG || id == CMD_SET_CHECK_UPDATE ||
+         id == CMD_SET_REMOTE_CAP_0 || id == CMD_SET_REMOTE_CAP_1 || id == CMD_SET_REMOTE_CAP_2 ||
+         id == CMD_SET_REMOTE_CAP_3 || id == CMD_SET_REMOTE_CAP_4;
 }
 
 // 显示页的「逐行」命令段：每块屏一行亮度滑块、每个程序一行音量滑块 + 静音开关。
@@ -762,10 +780,9 @@ inline bool is_quick_panel_slider(int id) {
 
 // ───────────────────────── 全局热键命令段（设置页，3.16.0）─────────────────
 //
-// 为什么必须另开段：设置域是**闭区间** CMD_SET_AUTOSTART(50) ~ CMD_SET_CHECK_UPDATE(62)，
-// dispatch_command 靠它判定「这条命令归on_settings_command」。而这 14 个号位已经**全部占满**
-// （50..55、56、57、58、59、60、61、62、63），塞不进去。而热键的 4 个动作各要「触发方式 /
-// 录制 / 清除」三个槽位（21 个）+ 步进四格 + 恢复默认 + 总开关，动态编码更离不开号段。
+// 为什么必须另开段：设置页固定命令由 is_settings_command 逐条登记（50..67，含远程能力
+// 63..67）。热键要「行号 × 槽位」的动态编码（8 个动作 × 4 槽 + 步进 + 恢复默认 + 总开关），
+// 塞不进这段。漏登记进 is_hotkey_command 会落到计划中心兜底，表现为「点了没反应」。
 //
 // 号段选 23000：已用段为 10000（计划行）/ 12000（程序行）/ 14000（软件选择行）/
 // 15000（时间选择）/ 17000（输入框外框）/ 18000（快捷面板）/ 19000（浮层）/
@@ -823,10 +840,9 @@ inline bool is_hotkey_command(int id) {
 
 // ───────────────────────── 临时禁用鼠标 / 键盘命令段（设置页，3.21.0）─────────────────
 //
-// 为什么必须另开段：设置域是**闭区间** CMD_SET_AUTOSTART(50) ~ CMD_SET_CHECK_UPDATE(62)，
-// 14 个号位早已占满（见上面全局热键段的说明）。这一组是固定几个槽位，不需要「行号 × 步长」编码，
-// 但仍要独立号段 —— 否则它会被 dispatch_command 的兜底分支交给 on_plan_center_command，
-// 表现为「点了没反应」。
+// 为什么必须另开段：设置页固定命令由 is_settings_command 逐条登记，50..67 已放不下新的
+// 一组槽位。这一组不需要「行号 × 步长」，但仍要独立号段 —— 否则它会被 dispatch_command
+// 的兜底分支交给 on_plan_center_command，表现为「点了没反应」。
 //
 // 号段选 26000：已用段为 10000 / 12000 / 14000 / 15000 / 17000 / 18000 / 19000 / 20000 /
 // 21000 / 23000（热键）/ 24000（屏幕信息字段）/ 25000（性能榜单行），26000 是下一个空段。
