@@ -41,6 +41,9 @@ struct Options {
   int thickness = 3;             // 默认线宽
   bool pin_top = true;           // 贴图恒置顶
   bool pin_border = true;        // 贴图悬停时画高亮边框
+  // 长截图开关（3.33.2）：开着时「光标落在选区内滚动滚轮」= 请求长截图会话。
+  // 覆盖层自己不读 config.toml，所以由 screenshot_host::build_options 填进来。
+  bool long_on_scroll = false;
 };
 
 // 发起一次截图。失败返回 false 并填真因（枚举不到显示器 / 建不出 DIB / 窗口创建失败）。
@@ -66,12 +69,14 @@ struct Diagnostics {
   // 覆盖层是否成功抢到前台（3.23.3）。前台是提权窗口时会为 false —— 那时窗口虽然显示，
   // 键盘却不在我们这里，需要用户点一下；screenshot.log 里也记了这一项，便于对账。
   bool activated = false;
-  // 最近一次结束的选区（虚屏坐标，结束时 g.sel 的快照）。长截图触发链用它 ——
+  // 最近一次结束的选区（虚屏坐标，结束时 g.sel 的快照）。
   // 结束回调返回后 teardown 会清零 g.sel，回调本身拿不到。
   RECT last_sel{};
-  // 本次是否真的完成了截图（复制 / 保存 / 贴图成功）。长截图触发只在 captured 时武装 ——
-  // 不能用 error_like 判断：按 Esc 取消也是 error_like=false，照样会触发，用户会看到
-  // 「一次普通截图 UI + 一次长截图 UI」（3.33.0 实测复现）。
+  // 本次结束是不是「进入长截图」（3.33.2）。用户在选区内滚轮时置位，
+  // 宿主据此跳过普通截图的收尾文案、转而启动拼接会话。
+  bool long_request = false;
+  // 本次是否真的产出了截图（复制 / 保存 / 贴图成功）。按 Esc 取消也是
+  // error_like=false，所以要区分「完成」与「取消」只能看这一项（诊断用）。
   bool captured = false;
 };
 const Diagnostics& diagnostics();

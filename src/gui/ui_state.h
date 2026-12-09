@@ -429,7 +429,7 @@ struct ScreenshotPageState {
   int detect_level = 1;          // 0 整窗 / 1 控件 / 2 UIA
   int theme = 0;                 // 0 跟随系统 / 1 亮 / 2 暗
   bool exit_ask = true;
-  bool long_on_scroll = false;   // 截图后滚动页面自动拼接成长图（3.31.0）
+  bool long_on_scroll = false;   // 框选后在选区内滚动滚轮拼接成长图（3.31.0 起）
   int format = 0;                // 0 PNG / 1 JPG / 2 BMP
   int jpeg_quality = 90;
   bool also_save = false;

@@ -19,20 +19,9 @@ namespace gui::screenshot_host {
 // 交互式截图（框选 + 标注）。失败时把真因写进 st.screenshot.last_error 并弹 Toast。
 bool start(UiState& st);
 
-// 长截图触发监听超时定时器 ID（window.cpp 的 WM_TIMER 据此分派 watch_timeout）。
-constexpr UINT_PTR kWatchTimerId = WM_APP + 1;
-// 武装延迟定时器 ID：覆盖层结束回调时窗口还没销毁（前台仍是覆盖层自己），
-// 推迟到销毁后再取目标窗口，否则 target 记错、比对永远不等。
-constexpr UINT_PTR kArmTimerId = WM_APP + 2;
-
-// 长截图触发（3.31.0）：截图完成后武装 3 秒滚动监听，命中即进入拼接会话。
-// 由 window.cpp 的 WM_TIMER（kWatchTimerId 超时）调用解除武装。
-void watch_timeout();
-// 武装延迟到期（window.cpp 的 WM_TIMER 据此完成武装：此刻覆盖层已销毁、前台已归位）。
-void arm_timeout();
-
-// 监听钩子命中后真正启动会话（3.33.1）。由 window.cpp 处理 kMsgScrollStart 时调用：
-// 钩子回调只负责投递，抓屏 + 建窗这些慢活动必须在消息循环里做（见 ui_ids.h 的注释）。
+// 启动长截图会话（3.33.2）。触发点在覆盖层：编辑阶段里光标落在选区内滚动滚轮即请求，
+// 结束回调登记后投递 kMsgScrollStart，由 window.cpp 调到这里。
+// **必须晚于覆盖层窗口销毁**：会话第一帧是整屏抓屏，早一步就把覆盖层自己拍进去了。
 void begin_scroll_session();
 
 // 「立即截图」按钮 / 托盘面板 / 热键共用的入口（带让出判定 + 快照截图）。

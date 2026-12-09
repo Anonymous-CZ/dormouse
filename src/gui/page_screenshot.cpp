@@ -452,8 +452,8 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
                    "按 Esc 或点关闭时，若还没复制/保存会先问一次", sc.exit_ask,
                    screenshot_page_cmd(kShotSlotExitAsk));
   y += 56;
-  draw_toggle_line(fc, l_x, y, l_w, "截图后滚动页面自动拼接成长图",
-                   "截图完成后 3 秒内向下滚动或翻页（PageDown/空格/下箭头）即进入长截图拼接；"
+  draw_toggle_line(fc, l_x, y, l_w, "框选后在选区内滚动拼接成长图",
+                   "框好选区后，把光标放在选区里滚动滚轮即进入长截图拼接（Enter 保存 / Esc 取消）；"
                    "不滚动就是普通截图",
                    sc.long_on_scroll, screenshot_page_cmd(kShotSlotLongOnScroll));
   y += 56;

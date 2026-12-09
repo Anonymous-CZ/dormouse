@@ -1580,7 +1580,34 @@ void on_lbutton_up(POINT client) {
   invalidate();
 }
 
-void on_mousewheel(int delta) {
+// 长截图触发（3.33.2）：进入编辑阶段（选区已定）后，光标落在**选区之内**滚动滚轮 =
+// 立刻转成长截图会话，不再走「截图完成后 3 秒内滚动」那套全局钩子。
+//
+// 为什么放在滚轮上：这是用户滚页面前唯一「不改变选区」的手势 —— 左键在选区内是平移、
+// 在选区外是重新框选，方向键是微调，滚轮在编辑阶段完全空闲（见 on_mousewheel 的另一分支）。
+// 为什么要求光标在选区内：滚轮在选区外滚动更像「我还在调整选区大小」，不该一把转走。
+//
+// 判定用 lParam 的**屏幕坐标**（WM_MOUSEWHEEL 的 lParam 不是客户区坐标），与 g.sel
+// 同属虚屏坐标系，可以直接比。
+bool try_long_capture(int delta, POINT screen_pt) {
+  if (!g.editing || !g.opt.long_on_scroll) return false;
+  if (delta == 0) return false;
+  const RECT sel = g.sel;
+  if (!sel_valid(sel)) return false;
+  if (screen_pt.x < sel.left || screen_pt.x >= sel.right || screen_pt.y < sel.top ||
+      screen_pt.y >= sel.bottom) {
+    return false;
+  }
+  // 与 screenshot_scroll::begin 的最小尺寸一致：太小的选区拼不出东西，退回普通截图。
+  if (sel.right - sel.left < 32 || sel.bottom - sel.top < 32) return false;
+  g.diag.long_request = true;
+  // 空文案：普通截图的「已复制 / 已保存」收尾在这里不成立，提示交给长截图会话自己弹。
+  close_overlay(std::string(), false);
+  return true;
+}
+
+void on_mousewheel(int delta, POINT screen_pt) {
+  if (try_long_capture(delta, screen_pt)) return;
   if (g.editing) return;
   if (g.chain.empty()) return;
   select_candidate(g.chain_index + (delta > 0 ? 1 : -1));
@@ -1825,7 +1852,8 @@ LRESULT CALLBACK overlay_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
       request_cancel();
       return 0;
     case WM_MOUSEWHEEL:
-      on_mousewheel(static_cast<short>(HIWORD(wParam)));
+      // lParam 是**屏幕坐标**（不是客户区），长截图触发判定要用它（3.33.2）。
+      on_mousewheel(static_cast<short>(HIWORD(wParam)), POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
       return 0;
     case WM_SETCURSOR:
       if (LOWORD(lParam) == HTCLIENT) {
@@ -1976,7 +2004,8 @@ bool begin(const Options& opt, std::string& error) {
 
   g.active = true;
   g.editing = false;
-  g.diag.captured = false;  // 每次截图重置：取消/失败不能沿用上一次的完成状态
+  g.diag.captured = false;      // 每次截图重置：取消/失败不能沿用上一次的完成状态
+  g.diag.long_request = false;  // 长截图请求同理：上一次的请求不能漏到这一次
   g.diag.last_sel = RECT{0, 0, 0, 0};
   g.sel = RECT{0, 0, 0, 0};
   g.doc = am::Doc{};

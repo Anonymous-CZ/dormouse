@@ -1672,8 +1672,8 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       handle_input_lock_status(g_ui);
       return 0;
     case kMsgScrollStart:
-      // 长截图会话该开始了（3.33.1）：截图后那 3 秒的滚动监听钩子只投递消息，
-      // 抓屏 + 建窗在这里做（钩子回调里做会把输入链拖住，见 ui_ids.h）。
+      // 长截图会话该开始了（3.33.2）：覆盖层里滚轮请求了长截图，结束回调只登记 + 投递，
+      // 整屏抓首帧在这里做 —— 此刻覆盖层窗口已销毁，首帧不会拍到暗幕和工具栏。
       screenshot_host::begin_scroll_session();
       return 0;
     case kMsgRequestQuit:
@@ -1865,16 +1865,6 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 必须放在 kTimerUI 的判断**之前** —— 两者是同一个窗口上的两个定时器。
       if (wParam == kTimerMeter) {
         tick_meter();
-        return 0;
-      }
-      // 长截图触发监听超时（3.31.0）：3 秒内没滚动 → 安静解除武装（普通截图）。
-      if (wParam == screenshot_host::kWatchTimerId) {
-        screenshot_host::watch_timeout();
-        return 0;
-      }
-      // 长截图武装延迟：覆盖层销毁后取目标窗口再装钩。
-      if (wParam == screenshot_host::kArmTimerId) {
-        screenshot_host::arm_timeout();
         return 0;
       }
       if (wParam != kTimerUI) break;
