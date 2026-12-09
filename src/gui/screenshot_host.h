@@ -31,6 +31,10 @@ void watch_timeout();
 // 武装延迟到期（window.cpp 的 WM_TIMER 据此完成武装：此刻覆盖层已销毁、前台已归位）。
 void arm_timeout();
 
+// 监听钩子命中后真正启动会话（3.33.1）。由 window.cpp 处理 kMsgScrollStart 时调用：
+// 钩子回调只负责投递，抓屏 + 建窗这些慢活动必须在消息循环里做（见 ui_ids.h 的注释）。
+void begin_scroll_session();
+
 // 「立即截图」按钮 / 托盘面板 / 热键共用的入口（带让出判定 + 快照截图）。
 void capture_now(UiState& st);
 

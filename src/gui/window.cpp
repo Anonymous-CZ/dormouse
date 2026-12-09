@@ -1671,6 +1671,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 键鼠禁用钩子的装 / 卸结果：回读镜像，装钩失败即回滚并说明真因。
       handle_input_lock_status(g_ui);
       return 0;
+    case kMsgScrollStart:
+      // 长截图会话该开始了（3.33.1）：截图后那 3 秒的滚动监听钩子只投递消息，
+      // 抓屏 + 建窗在这里做（钩子回调里做会把输入链拖住，见 ui_ids.h）。
+      screenshot_host::begin_scroll_session();
+      return 0;
     case kMsgRequestQuit:
       // 外部请求退出（打包脚本经 tools\stop-running-instance.ps1 投递）。
       // 只调 request_quit()：它与托盘菜单「退出」共用 kMsgTrayAction(Quit) 这一条实现，

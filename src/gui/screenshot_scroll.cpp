@@ -15,10 +15,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "gui/debug_log.h"
 #include "gui/overlays.h"
 #include "gui/runtime.h"
 #include "gui/screenshot_naming.h"
@@ -104,6 +106,9 @@ float dpi_scale() {
 
 int scaled(int v) { return static_cast<int>(std::lround(v * dpi_scale())); }
 
+void invalidate_frame() {
+  if (g.frame != nullptr) ::InvalidateRect(g.frame, nullptr, FALSE);
+}
 void invalidate_bar() {
   if (g.bar != nullptr) ::InvalidateRect(g.bar, nullptr, FALSE);
 }
@@ -189,8 +194,11 @@ void tick() {
 
 // ── 保存 / 取消 ──
 
+// 收尾只认 frame：它的 WM_DESTROY 会连带销毁 bar / view（见 scroll_proc）。
+// 曾经这里只销毁 frame 而把 bar / view 的句柄直接置空 —— 结果每次会话结束都会在屏幕上
+// 留下一块「已拼接 N 行」的提示条和一个缩略图条，永久不被回收。
 void finish_session() {
-  if (g.frame != nullptr && ::IsWindow(g.frame)) ::DestroyWindow(g.frame);  // WM_DESTROY 统一收尾
+  if (g.frame != nullptr && ::IsWindow(g.frame)) ::DestroyWindow(g.frame);
 }
 
 void do_save() {
@@ -252,14 +260,19 @@ void draw_frame(HDC dc) {
   const Gdiplus::Color accent(255, 79, 195, 247);  // 与覆盖层同一主题色
   const int x = g.sel.left - g.frame_origin.x;
   const int y = g.sel.top - g.frame_origin.y;
+  // 边框必须画在 region 的环上（= 选区**外**那一圈）：选区内部是镂空的，落在里面的
+  // 笔画根本不会被绘制 —— 曾经把虚线画在 (x, y, w-1, h-1)，正好整条落在镂空区，
+  // 会话跑起来时屏幕上什么边框都看不到。这里外扩 2px，笔画整条落在可见环带里。
+  const int out = 2;
   Gdiplus::Pen pen(accent, 2.0f);
   pen.SetDashStyle(Gdiplus::DashStyleDash);
-  gfx.DrawRectangle(&pen, Gdiplus::Rect(x, y, g.w - 1, g.h - 1));
+  gfx.DrawRectangle(&pen, Gdiplus::Rect(x - out, y - out, g.w + 2 * out - 1, g.h + 2 * out - 1));
+  // 四角方块同样整体外扩，半个方块压在镂空区会被切掉一半。
   const int hs = scaled(8);
   Gdiplus::SolidBrush brush(accent);
   const int corners[4][2] = {
-      {x - hs / 2, y - hs / 2}, {x + g.w - hs / 2, y - hs / 2},
-      {x - hs / 2, y + g.h - hs / 2}, {x + g.w - hs / 2, y + g.h - hs / 2}};
+      {x - out - hs, y - out - hs}, {x + g.w + out, y - out - hs},
+      {x - out - hs, y + g.h + out}, {x + g.w + out, y + g.h + out}};
   for (const auto& c : corners) {
     gfx.FillRectangle(&brush, Gdiplus::Rect(c[0], c[1], hs, hs));
   }
@@ -366,6 +379,11 @@ void draw_view(HDC dc) {
 // ── 窗口过程 ──
 
 LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  // 会话期间键盘必须留给正在滚动的页面：点提示条上的「保存」、或点到选区外的边框，
+  // 都不能把激活权抢过来。抢走的后果不是「界面闪一下」——WM_MOUSEWHEEL 发给
+  // **前台/焦点窗口**，焦点一落到本进程，滚轮就再也到不了页面，用户看到的是
+  // 「长截图打开了，但怎么滚都没反应」（3.33.1 修的正是这个）。
+  if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
   if (h == g.bar && m == WM_PAINT) {
     PAINTSTRUCT ps;
     HDC dc = ::BeginPaint(h, &ps);
@@ -403,16 +421,33 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
       case WM_TIMER:
         if (wp == kTimerTick) tick();
         return 0;
-      case WM_DESTROY:
-        ::UnregisterHotKey(g.frame, kHotSave);
-        ::UnregisterHotKey(g.frame, kHotCancel);
+      case WM_DESTROY: {
+        ::UnregisterHotKey(h, kHotSave);
+        ::UnregisterHotKey(h, kHotCancel);
+        // 提示条与缩略图条一并销毁：它们是独立顶层窗口，只销毁 frame 会把这两块
+        // 界面永久留在屏幕上（曾经每次会话结束都泄漏两个窗口）。
+        const HWND bar = g.bar;
+        const HWND view = g.view;
+        g.bar = nullptr;
+        g.view = nullptr;
+        if (bar != nullptr && ::IsWindow(bar)) ::DestroyWindow(bar);
+        if (view != nullptr && ::IsWindow(view)) ::DestroyWindow(view);
+        // 会话结束留一行：rows 与选区高 h 的关系就是「滚动手势有没有被接住」的结论
+        // （rows == h 表示一帧都没拼进去）。用户回贴日志时这一行最有信息量。
+        {
+          char line[96];
+          std::snprintf(line, sizeof(line), "scroll end rows=%d h=%d lost=%d",
+                        g.st.rows, g.st.h, g.st.lost ? 1 : 0);
+          debug_log::append(L"screenshot.log", line);
+        }
         screenshot::stitch::free_all(g.st);
-        g.frame = g.bar = g.view = nullptr;
+        g.frame = nullptr;
         g.on = false;
         g.quiet = 0;
         g.saving = false;
         gui::runtime::invalidate();
         return 0;
+      }
       default:
         break;
     }
@@ -441,15 +476,23 @@ bool create_windows(const RECT& sel, std::string& error) {
   const int vw = vr.right - vr.left;
   const int vh = vr.bottom - vr.top;
 
+  // 三个窗口的扩展样式照搬 sniplite 的 make()：
+  //   WS_EX_NOACTIVATE —— 绝不抢激活权。这是长截图能不能滚的**决定性**一条：
+  //     WM_MOUSEWHEEL 发给前台 / 焦点窗口而不是「光标下的窗口」，帧窗口一旦拿到焦点
+  //     （覆盖层销毁后系统会把激活权交给本进程下一个可激活的顶层窗口，全屏 POPUP 的
+  //     帧窗口正是首选），滚轮就再也到不了页面 —— 用户看到的是「长截图开着但滚不动」。
+  //   WS_EX_TOOLWINDOW —— 不占 Alt+Tab / 任务栏，会话是临时浮层。
+  //   WS_EX_TOPMOST —— 盖在被滚的页面上。
+  const DWORD kFloatEx = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
   g.frame_origin = {vr.left, vr.top};
-  g.frame = ::CreateWindowExW(0, kScrollClass, L"", WS_POPUP, vr.left, vr.top, vw, vh, nullptr,
-                              nullptr, nullptr, nullptr);
+  g.frame = ::CreateWindowExW(kFloatEx, kScrollClass, L"", WS_POPUP, vr.left, vr.top, vw, vh,
+                              nullptr, nullptr, nullptr, nullptr);
   if (g.frame == nullptr) {
     error = "长截图主窗口创建失败";
     return false;
   }
-  // 环形 region：全屏减选区内孔 —— 选区内鼠标穿透到页面继续滚动，
-  // 选区外拦截防误点。region 由系统持有，窗口销毁时自动释放。
+  // 环形 region：全屏减选区内孔 —— 只有边框这一圈由我们绘制（选区内部不画不挡）。
+  // region 由系统持有，窗口销毁时自动释放。
   HRGN all = ::CreateRectRgn(0, 0, vw, vh);
   HRGN hole = ::CreateRectRgn(sel.left - vr.left, sel.top - vr.top, sel.right - vr.left,
                               sel.bottom - vr.top);
@@ -483,8 +526,9 @@ bool create_windows(const RECT& sel, std::string& error) {
   g.bar_w = bar_w;
   g.bar_h = bar_h;
   g.bar_btn = Gdiplus::Rect();
-  g.bar = ::CreateWindowExW(0, kScrollClass, L"", WS_POPUP, bar_x, bar_y, bar_w, bar_h, nullptr,
-                            nullptr, nullptr, nullptr);
+  // 提示条要收点击（保存按钮），所以不加 WS_EX_TRANSPARENT；NOACTIVATE 保证点了也不抢焦点。
+  g.bar = ::CreateWindowExW(kFloatEx, kScrollClass, L"", WS_POPUP, bar_x, bar_y, bar_w, bar_h,
+                            nullptr, nullptr, nullptr, nullptr);
   if (g.bar == nullptr) {
     error = "长截图提示条创建失败";
     return false;
@@ -497,7 +541,7 @@ bool create_windows(const RECT& sel, std::string& error) {
   if (view_x + view_w > vr.right) view_x = sel.left - gap - view_w;
   g.view_w = view_w;
   g.view_h = g.h;
-  g.view = ::CreateWindowExW(0, kScrollClass, L"", WS_POPUP, view_x, sel.top, view_w, g.h,
+  g.view = ::CreateWindowExW(kFloatEx, kScrollClass, L"", WS_POPUP, view_x, sel.top, view_w, g.h,
                              nullptr, nullptr, nullptr, nullptr);
   if (g.view == nullptr) {
     error = "长截图预览条创建失败";
@@ -558,7 +602,18 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   ::ShowWindow(g.frame, SW_SHOWNA);
   ::ShowWindow(g.bar, SW_SHOWNA);
   ::ShowWindow(g.view, SW_SHOWNA);
+  invalidate_frame();  // 边框在 region 环上，必须明确重绘一次（否则首帧只有空白）
   ::SetTimer(g.frame, kTimerTick, kTickMs, nullptr);
+  // 诊断行：`fg_self=1` 说明激活权落到了本进程的会话窗口上 —— 那正是「长截图开着却
+  // 滚不动」的成因（WM_MOUSEWHEEL 只发给前台/焦点窗口）。修复后这里应恒为 0。
+  {
+    const HWND fg = ::GetForegroundWindow();
+    const int fg_self = (fg != nullptr && (fg == g.frame || fg == g.bar || fg == g.view)) ? 1 : 0;
+    char line[96];
+    std::snprintf(line, sizeof(line), "scroll begin sel=%ldx%ld fg_self=%d",
+                  static_cast<long>(g.w), static_cast<long>(g.h), fg_self);
+    debug_log::append(L"screenshot.log", line);
+  }
   g.on = true;
   gui::toast_queue().push("长截图：滚动页面拼接，Enter 保存 / Esc 取消", Tone::Neutral);
   gui::runtime::invalidate();

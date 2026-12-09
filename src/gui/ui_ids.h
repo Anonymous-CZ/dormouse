@@ -144,6 +144,12 @@ constexpr UINT kMsgInputLockUnlock = WM_APP + 11;
 // 装钩失败时把开关弹回关闭并弹一次 Toast（与 kMsgHotkeyStatus 完全同款）。
 constexpr UINT kMsgInputLockStatus = WM_APP + 12;
 
+// 长截图会话该开始了（3.33.1）：截图完成后那 3 秒的滚动监听钩子只投递这一条消息。
+// **会话启动绝不能留在钩子回调里**：它要整屏抓一次屏（几十~上百毫秒）+ 建三个窗口，
+// 而低级钩子回调超过 LowLevelHooksTimeout 会被系统静默摘钩，期间整条输入链都在等它
+// （滚轮事件被拖住 → 用户感觉「滚了没反应」）。钩子只做「判定 + 投递」，与 kMsgHotkey 同款。
+constexpr UINT kMsgScrollStart = WM_APP + 14;
+
 // ───────────────────────── 页面 ─────────────────────────
 
 enum class Page {

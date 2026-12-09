@@ -156,9 +156,13 @@
 //        会话实时拼接（Enter 保存 / Esc 取消）；不滚动就是普通截图。算法照搬 sniplite 的
 //        逐行哈希 + 投票定位（纯逻辑在 screenshot/stitch.h，配独立单测），会话窗口全部
 //        WDA_EXCLUDEFROMCAPTURE 保证自身不入镜。
+// 3.33.x 修「长截图打开后滚不动」：会话窗口照 sniplite 补 WS_EX_NOACTIVATE / WS_EX_TRANSPARENT
+//        （WM_MOUSEWHEEL 只发给前台/焦点窗口，抢了焦点就再也滚不到页面），会话结束一并
+//        销毁提示条与缩略图条（此前每次会话泄漏两个窗口）；滚动监听钩子改为只投递
+//        kMsgScrollStart，抓屏 + 建窗回到 UI 线程。
 #pragma once
 
-#define DORMOUSE_VERSION "3.33.0"
+#define DORMOUSE_VERSION "3.33.1"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

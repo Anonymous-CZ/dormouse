@@ -26,6 +26,7 @@
 #include "gui/screenshot_naming.h"
 #include "gui/screenshot_overlay.h"
 #include "gui/screenshot_scroll.h"
+#include "gui/ui_ids.h"
 #include "screenshot/capture.h"
 #include "screenshot/image_io.h"
 
@@ -182,8 +183,18 @@ struct ScrollWatch {
   UiState* pending = nullptr;  // 武装延迟期暂存的 UiState（arm_timeout 里取用）
 } g_watch;
 
+// 钩子命中后待启动的会话（3.33.1）。钩子回调只往这里塞参数 + 投递 kMsgScrollStart，
+// 真正的 begin() 在 UI 线程的消息处理里做 —— 抓屏 + 建窗是慢活，留在钩子链上会拖住
+// 整个输入（用户侧表现就是「滚了没反应」，且超时会被系统静默摘钩）。
+struct ScrollStart {
+  RECT sel{};
+  UiState* state = nullptr;
+  bool pending = false;
+} g_start;
+
 // 前置声明：监听实现在文件下方，但被结束回调调用。
 void watch_arm(UiState& st);
+void watch_disarm();
 
 void on_overlay_finished(void* /*ctx*/, const std::string& message, bool error_like) {
   if (g_state != nullptr) {
@@ -243,32 +254,27 @@ void watch_disarm() {
     if (main != nullptr && ::IsWindow(main)) ::KillTimer(main, kArmTimerId);
     g_watch.pending = nullptr;
   }
+  g_start = ScrollStart{};  // 已投递但还没被处理的启动请求一并作废
   g_watch.armed = false;
   g_watch.target = nullptr;
   g_watch.state = nullptr;
 }
 
+// **只在低级钩子回调里调用**：除了两处赋值与一次 PostMessage，什么都别加。
+// 会话启动（整屏抓屏 + 建三个窗口）留在钩子链上会拖住整个输入队列，
+// 超过 LowLevelHooksTimeout 还会被系统静默摘钩（见 hotkey_host.h 第 1 条）。
 void watch_fire() {
-  const RECT sel = g_watch.sel;
-  UiState* st = g_watch.state;
-  watch_disarm();
-  if (st == nullptr) return;
-  screenshot_scroll::Options opt;
-  opt.save_dir = utf8_to_wide(st->screenshot.save_dir);
-  opt.name_template = st->screenshot.name_template;
-  opt.format = screenshot_naming::format_at(st->screenshot.format);
-  opt.jpeg_quality = st->screenshot.jpeg_quality;
-  opt.also_save = st->screenshot.also_save;
-  std::string error;
-  if (!screenshot_scroll::begin(sel, opt, error)) {
-    push_toast(error.empty() ? "长截图启动失败" : error, Tone::Danger);
-    return;
-  }
-  log_line("watch: 检测到滚动，进入长截图会话");
+  if (g_start.pending) return;  // 已经投递过，等 UI 线程取走
+  const HWND main = runtime::main_hwnd.load();
+  if (main == nullptr) return;
+  g_start.sel = g_watch.sel;
+  g_start.state = g_watch.state;
+  if (!::PostMessageW(main, kMsgScrollStart, 0, 0)) return;
+  g_start.pending = true;
 }
 
 LRESULT CALLBACK watch_mouse(int code, WPARAM wp, LPARAM lp) {
-  if (code >= 0 && wp == WM_MOUSEWHEEL) {
+  if (code >= 0 && wp == WM_MOUSEWHEEL && !g_start.pending) {
     const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
     // 滚轮**向下**（sniplite 同款：向下 = 页面往下翻 = 长截图意图）。
     if (info != nullptr && hotkey_math::signed_wheel_delta(info->mouseData) < 0 &&
@@ -280,7 +286,7 @@ LRESULT CALLBACK watch_mouse(int code, WPARAM wp, LPARAM lp) {
 }
 
 LRESULT CALLBACK watch_kbd(int code, WPARAM wp, LPARAM lp) {
-  if (code >= 0 && wp == WM_KEYDOWN) {
+  if (code >= 0 && wp == WM_KEYDOWN && !g_start.pending) {
     const auto* info = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lp);
     if (info != nullptr && ::GetForegroundWindow() == g_watch.target &&
         (info->vkCode == VK_DOWN || info->vkCode == VK_NEXT || info->vkCode == VK_SPACE)) {
@@ -312,6 +318,28 @@ void watch_arm(UiState& st) {
 }
 
 }  // namespace
+
+void begin_scroll_session() {
+  if (!g_start.pending) return;
+  const RECT sel = g_start.sel;
+  UiState* st = g_start.state;
+  g_start = ScrollStart{};
+  watch_disarm();  // 会话接管后不再需要监听钩子与 3 秒窗口
+  if (st == nullptr) return;
+  screenshot_scroll::Options opt;
+  opt.save_dir = utf8_to_wide(st->screenshot.save_dir);
+  opt.name_template = st->screenshot.name_template;
+  opt.format = screenshot_naming::format_at(st->screenshot.format);
+  opt.jpeg_quality = st->screenshot.jpeg_quality;
+  opt.also_save = st->screenshot.also_save;
+  std::string error;
+  if (!screenshot_scroll::begin(sel, opt, error)) {
+    push_toast(error.empty() ? "长截图启动失败" : error, Tone::Danger);
+    log_line("watch: 启动失败 " + error);
+    return;
+  }
+  log_line("watch: 检测到滚动，进入长截图会话");
+}
 
 bool start(UiState& st) {
   if (screenshot_overlay::active()) return false;
