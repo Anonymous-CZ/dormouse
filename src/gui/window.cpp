@@ -1862,6 +1862,16 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         tick_meter();
         return 0;
       }
+      // 长截图触发监听超时（3.31.0）：3 秒内没滚动 → 安静解除武装（普通截图）。
+      if (wParam == screenshot_host::kWatchTimerId) {
+        screenshot_host::watch_timeout();
+        return 0;
+      }
+      // 长截图武装延迟：覆盖层销毁后取目标窗口再装钩。
+      if (wParam == screenshot_host::kArmTimerId) {
+        screenshot_host::arm_timeout();
+        return 0;
+      }
       if (wParam != kTimerUI) break;
       // 调度线程投递的事件（计划进入提前量窗口 / 即将执行）：本拍转成 Toast / 系统通知 / 浮层。
       // 放在本拍靠前位置，早于下面的 Grace 到期处理，避免同拍内事件顺序反直觉。

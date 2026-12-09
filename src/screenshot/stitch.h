@@ -1,0 +1,261 @@
+// 长截图拼接算法（3.31.0）。
+//
+// 与 screenshot_naming.h / screenshot_math.h 同一约定：**刻意不 include <windows.h>`**。
+// 像素是调用方从 Snapshot 里裁出来的 `std::vector<uint32_t>`（BGRA，一行 w 个），
+// 本头只做纯数据运算，因此 test/test_stitch.cpp 能在无显示器的机器上独立链接验证。
+//
+// 算法照搬 sniplite 的 scroll.c（手动滚动长截图）：
+//   · 每行水平分 STRIPS 条（左右各留 w/16 边距——滚动条以自己的速度移动，
+//     混进匹配会把整行哈希搅乱），每条一个 64 位哈希；
+//   · 帧中与上一帧哈希相同的行**跳过**：静止内容（侧栏、页眉）不携带页面位移信息；
+//   · 帧中「稀有」的行（哈希在画布上存在且不泛滥）为能匹配的每个画布行投票，
+//     bin = canvas_row - y - base；获胜 bin 需 most >= max(16, h/8) 且 >= 2×runner-up
+//     （清晰领先），否则检查帧与画布原地一致则不动，再否则 lost（该帧丢弃）；
+//   · 画布只从末尾增长：页眉只出现一次；底部不随页面移动的行（页脚）先扣住，
+//     误追加就回滚，最终 stitch_finish() 补上。
+//
+// 为什么这些判断必须可单测：错位、重复、丢行在离屏截图里看不出来——用户在
+// 真实页面上滚一次才知道「长图中间多了一段 / 少了一段」，而那已经到用户手里了。
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+namespace screenshot::stitch {
+
+inline constexpr int kStrips = 8;          // 每行水平分块数
+inline constexpr int kMaxRows = 32000;    // 长图最大行数
+inline constexpr int kMaxPixels = 40000000; // 长图最大像素（160MB @32bpp）
+
+// 一行的哈希槽：key=0 表示空闲（真实哈希经 +1 偏移后永不为 0）。
+struct Slot {
+  uint32_t key = 0;
+  int n = 0;               // 画布上拥有该哈希的行数
+  int row[3] = {0, 0, 0};  // 其中至多 3 行（泛滥哈希不携带定位信息）
+};
+
+struct State {
+  int w = 0;
+  int h = 0;
+  int x0 = 0;   // 左边距（= w/16，滚动条被排除在匹配之外）
+  int sw = 0;   // 每条宽度
+  int rows = 0; // 画布已提交行数
+  int pos = 0;  // 上一帧定位到的画布行（帧顶行）
+  int max_rows = 0;
+  bool first = true; // 还没放过第一帧
+  bool lost = false; // 当前帧没定位上（滚太快）
+  bool full = false; // 画布到顶
+
+  std::vector<uint32_t> canvas;  // rows * w，BGRA
+  std::vector<uint32_t> chash;   // rows * kStrips，画布行哈希
+  std::vector<uint32_t> fhash;   // h * kStrips，当前帧哈希
+  std::vector<uint32_t> phash;   // h * kStrips，上一帧哈希
+  std::vector<uint32_t> last_frame; // 最近一次放进去的帧（w*h，stitch_finish 补页脚用）
+  std::vector<Slot> table;       // 哈希槽表（place 期间复用）
+  std::vector<int> vote;         // 2h+1 个投票桶
+  int tsize = 0;                // 槽表大小（2 的幂）
+};
+
+// 初始化（w×h 选区）。失败返回 false（尺寸不合法）。
+inline bool start(State& st, int w, int h) {
+  if (w < 32 || h < 32) return false; // 太小的选区不值得长截图（sniplite 同款下限）
+  st.w = w;
+  st.h = h;
+  st.first = true;
+  st.lost = false;
+  st.full = false;
+  st.rows = 0;
+  st.pos = 0;
+  st.max_rows = std::max(std::min(kMaxRows, kMaxPixels / w), 2 * h);
+  st.x0 = w / 16;
+  st.sw = std::max((w - 2 * st.x0) / kStrips, 1);
+  st.tsize = 1024;
+  while (st.tsize < 6 * h) st.tsize *= 2;
+  st.canvas.assign(static_cast<std::size_t>(st.max_rows) * w, 0);
+  st.chash.assign(static_cast<std::size_t>(st.max_rows) * kStrips, 0);
+  st.fhash.assign(static_cast<std::size_t>(h) * kStrips, 0);
+  st.phash.assign(static_cast<std::size_t>(h) * kStrips, 0);
+  st.last_frame.assign(static_cast<std::size_t>(w) * h, 0);
+  st.table.assign(static_cast<std::size_t>(st.tsize), Slot{});
+  st.vote.assign(static_cast<std::size_t>(2 * h + 1), 0);
+  return true;
+}
+
+inline void free_all(State& st) {
+  st.canvas.clear();
+  st.canvas.shrink_to_fit();
+  st.chash.clear();
+  st.chash.shrink_to_fit();
+  st.fhash.clear();
+  st.fhash.shrink_to_fit();
+  st.phash.clear();
+  st.phash.shrink_to_fit();
+  st.table.clear();
+  st.table.shrink_to_fit();
+  st.vote.clear();
+  st.vote.shrink_to_fit();
+}
+
+// 一行的一块的哈希：两个乘法链交错（乘法重叠，流水线友好），取高 32 位。
+// 0 视为空闲，故 +1 偏移——槽表用 key==0 判空闲，0 会被当成空槽反复撞。
+inline uint32_t strip_hash(const uint32_t* p, int n) {
+  uint64_t a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full, v;
+  int i = 0;
+  for (; i + 4 <= n; i += 4) {
+    std::memcpy(&v, p + i, 8);
+    a = (a ^ v) * 0xFF51AFD7ED558CCDull;
+    std::memcpy(&v, p + i + 2, 8);
+    b = (b ^ v) * 0xC4CEB9FE1A85EC53ull;
+  }
+  for (; i < n; ++i) a = (a ^ p[i]) * 0xFF51AFD7ED558CCDull;
+  a = (a ^ (b >> 32 | b << 32)) * 0x9E3779B97F4A7C15ull;
+  const uint32_t h = static_cast<uint32_t>(a >> 32);
+  return h + (h == 0 ? 1u : 0u); // 0 表示空闲，+1 偏移
+}
+
+// 帧哈希：fhash[y*kStrips+s] = 第 y 行第 s 块的哈希。
+inline void hash_frame(State& st, const uint32_t* frame) {
+  for (int y = 0; y < st.h; ++y) {
+    const uint32_t* row = frame + static_cast<std::size_t>(y) * st.w + st.x0;
+    uint32_t* out = st.fhash.data() + static_cast<std::size_t>(y) * kStrips;
+    for (int s = 0; s < kStrips; ++s) {
+      out[s] = strip_hash(row + static_cast<std::size_t>(s) * st.sw, st.sw);
+    }
+  }
+}
+
+inline Slot* slot_of(State& st, uint32_t key) {
+  const unsigned mask = static_cast<unsigned>(st.tsize) - 1;
+  unsigned i = key & mask;
+  while (st.table[i].key != 0 && st.table[i].key != key) i = (i + 1) & mask;
+  return &st.table[i];
+}
+
+// 帧在画布上的位置。返回 false 表示定位不上（lost）。
+inline bool place(State& st, int* at) {
+  const int h = st.h;
+  const int base = st.pos - h;
+  const int nbin = 2 * h + 1;
+  const int lo = std::max(st.pos - h, 0);
+  const int hi = std::min(st.pos + 2 * h, st.rows);
+  std::fill(st.vote.begin(), st.vote.end(), 0);
+
+  for (int s = 0; s < kStrips; ++s) {
+    std::fill(st.table.begin(), st.table.end(), Slot{});
+    for (int r = lo; r < hi; ++r) {
+      const uint32_t key = st.chash[static_cast<std::size_t>(r) * kStrips + s];
+      Slot* e = slot_of(st, key);
+      e->key = key;
+      if (e->n < 3) e->row[e->n] = r;
+      ++e->n;
+    }
+    for (int y = 0; y < h; ++y) {
+      const uint32_t key = st.fhash[static_cast<std::size_t>(y) * kStrips + s];
+      if (key == st.phash[static_cast<std::size_t>(y) * kStrips + s]) {
+        continue; // 与上一帧相同：没动，说不出页面去哪了
+      }
+      const Slot* e = slot_of(st, key);
+      if (e->key == 0 || e->n > 3) {
+        continue; // 画布上没有，或到处都是（纯背景）
+      }
+      for (int j = 0; j < e->n; ++j) {
+        const int bin = e->row[j] - y - base;
+        if (bin >= 0 && bin < nbin) ++st.vote[bin];
+      }
+    }
+  }
+
+  int best = -1, most = 0, next = 0;
+  const int need = std::max(16, h / 8);
+  for (int i = 0; i < nbin; ++i) {
+    if (st.vote[i] > most) {
+      most = st.vote[i];
+      best = i;
+    }
+  }
+  for (int i = 0; i < nbin; ++i) {
+    if (i != best && st.vote[i] > next) next = st.vote[i];
+  }
+  if (most >= need && most >= 2 * next) {
+    *at = base + best;
+    return true;
+  }
+
+  // 投票不明确：帧与画布在当前位置是否一致（页面没动，只是原地变了点东西）。
+  int same = 0, all = 0;
+  for (int y = std::max(0, -st.pos); y < h && st.pos + y < st.rows; ++y) {
+    const uint32_t* f = st.fhash.data() + static_cast<std::size_t>(y) * kStrips;
+    const uint32_t* c = st.chash.data() + static_cast<std::size_t>(st.pos + y) * kStrips;
+    for (int s = 0; s < kStrips; ++s) same += (f[s] == c[s] ? 1 : 0);
+    all += kStrips;
+  }
+  *at = st.pos;
+  return all > 0 && same * 4 >= all;
+}
+
+// 画布从末尾追加 n 行（帧的第 y 行起）。到顶即停。
+inline void append(State& st, const uint32_t* frame, int y, int n) {
+  n = std::min(n, st.max_rows - st.rows);
+  if (n <= 0) return;
+  const std::size_t row = static_cast<std::size_t>(st.w);
+  std::memcpy(st.canvas.data() + static_cast<std::size_t>(st.rows) * row,
+              frame + static_cast<std::size_t>(y) * row, n * row * sizeof(uint32_t));
+  std::memcpy(st.chash.data() + static_cast<std::size_t>(st.rows) * kStrips,
+              st.fhash.data() + static_cast<std::size_t>(y) * kStrips,
+              static_cast<std::size_t>(n) * kStrips * sizeof(uint32_t));
+  st.rows += n;
+  st.full = st.rows >= st.max_rows;
+}
+
+// 放一帧。返回 true 表示画布有变化（第一帧 / 定位成功并追加）。
+// 与上一帧哈希完全相同则返回 false（页面没动，整帧跳过）。
+inline bool stitch_frame(State& st, const uint32_t* frame) {
+  hash_frame(st, frame);
+  st.last_frame.assign(frame, frame + static_cast<std::size_t>(st.w) * st.h);
+  if (st.first) {
+    st.first = false;
+    append(st, frame, 0, st.h);
+    std::swap(st.fhash, st.phash); // 与后续分支一致：首帧也要交换，否则
+    return true;                   // 第二帧拿去重时比的是全 0 的 phash
+  }
+  {
+    const bool same = std::equal(st.fhash.begin(), st.fhash.end(), st.phash.begin());
+    if (same) return false;
+  }
+  int at = 0;
+  st.lost = !place(st, &at);
+  if (!st.lost && at != st.pos) {
+    // 页脚扣留：底部与上一帧相同的行（页脚不随页面移动），先扣住不追加。
+    int foot = 0;
+    while (foot < st.h / 2 &&
+           std::memcmp(st.fhash.data() + static_cast<std::size_t>(st.h - 1 - foot) * kStrips,
+                       st.phash.data() + static_cast<std::size_t>(st.h - 1 - foot) * kStrips,
+                       kStrips * sizeof(uint32_t)) == 0) {
+      ++foot;
+    }
+    const int keep = st.pos + st.h - foot;
+    if (foot > 0 && st.rows > keep && st.rows <= st.pos + st.h && keep > 0) {
+      // 上一轮把页脚当正文追加了：回滚。
+      st.rows = keep;
+    }
+    st.pos = at;
+    if (at + st.h - foot > st.rows && st.rows - at >= 0) {
+      append(st, frame, st.rows - at, at + st.h - foot - st.rows);
+    }
+  }
+  std::swap(st.fhash, st.phash);
+  return true;
+}
+
+// 结束：把扣住的页脚补上（最后一帧在画布下方还有 h-rest 行）。
+inline void stitch_finish(State& st) {
+  const int rest = st.rows - st.pos;
+  if (!st.lost && rest >= 0 && rest < st.h) {
+    append(st, st.last_frame.data(), rest, st.h - rest);
+  }
+}
+
+}  // namespace screenshot::stitch

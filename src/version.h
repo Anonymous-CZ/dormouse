@@ -151,9 +151,14 @@
 // 3.32.0 设置页「远程能力」新增「上报间隔」（向云端同步能力状态，默认 60s、最低 5s）与
 //        云端线程资源占用展示（CPU 累计时间与进程内存，随能力开关实时更新；能力全关时
 //        线程不做任何网络调用）。
+// 3.33.0 截图页「行为」新增「截图后滚动页面自动拼接成长图」（默认关闭）：截图完成后
+//        3 秒内向下滚动或翻页（PageDown/空格/下箭头）且前台仍是截图目标窗口，即进入长截图
+//        会话实时拼接（Enter 保存 / Esc 取消）；不滚动就是普通截图。算法照搬 sniplite 的
+//        逐行哈希 + 投票定位（纯逻辑在 screenshot/stitch.h，配独立单测），会话窗口全部
+//        WDA_EXCLUDEFROMCAPTURE 保证自身不入镜。
 #pragma once
 
-#define DORMOUSE_VERSION "3.32.0"
+#define DORMOUSE_VERSION "3.33.0"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

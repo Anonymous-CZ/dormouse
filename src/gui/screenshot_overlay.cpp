@@ -1127,6 +1127,7 @@ void begin_text(const sm::PointI& pt) {
 // ───────────────────────── 输出 ─────────────────────────
 
 void notify_finish(const std::string& message, bool error_like) {
+  g.diag.last_sel = g.sel;  // 快照：回调返回后 teardown 会清零 g.sel
   if (g.cb != nullptr) g.cb(g.cb_ctx, message, error_like);
 }
 
@@ -1161,6 +1162,7 @@ void finish_copy() {
   }
   std::string message = "已复制到剪贴板";
   if (!saved_path.empty()) message += "（同时保存）";
+  g.diag.captured = true;
   close_overlay(message, false);
 }
 
@@ -1183,6 +1185,7 @@ void finish_save() {
     show_toast(error.empty() ? "保存失败" : error, true);
     return;
   }
+  g.diag.captured = true;
   close_overlay("已保存", false);
 }
 
@@ -1215,6 +1218,7 @@ void finish_pin() {
     notify_finish(error.empty() ? "贴图失败" : error, true);
     return;
   }
+  g.diag.captured = true;
   notify_finish("已贴图（滚轮缩放 / Ctrl+滚轮调透明度 / 双击关闭）", false);
 }
 
@@ -1972,6 +1976,8 @@ bool begin(const Options& opt, std::string& error) {
 
   g.active = true;
   g.editing = false;
+  g.diag.captured = false;  // 每次截图重置：取消/失败不能沿用上一次的完成状态
+  g.diag.last_sel = RECT{0, 0, 0, 0};
   g.sel = RECT{0, 0, 0, 0};
   g.doc = am::Doc{};
   g.tool = -1;

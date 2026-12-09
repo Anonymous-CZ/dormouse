@@ -89,6 +89,8 @@ set(DORMOUSE_SOURCES
   src/gui/page_screenshot.cpp
   src/gui/screenshot_host.cpp
   src/gui/screenshot_overlay.cpp
+  # 长截图会话（3.31.0）：截图后滚动页面自动拼接（手动滚动，sniplite 同款算法）
+  src/gui/screenshot_scroll.cpp
   src/gui/pin_window.cpp
   src/gui/page_wake.cpp
   src/gui/plan_host.cpp
@@ -1164,6 +1166,20 @@ else()
   target_compile_options(test_screenshot_naming PRIVATE -O2 -Wall -static)
 endif()
 
+# 长截图拼接纯逻辑单测（3.31.0）：src/screenshot/stitch.h 不依赖 windows.h。
+# 拼接算法的错位/重复/丢行在离屏截图里看不出来，必须能独立验证 —— 投票定位、
+# 页脚扣留、lost 判定都钉在这里。
+add_executable(test_stitch
+  test/test_stitch.cpp
+)
+target_include_directories(test_stitch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_stitch PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_stitch PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_stitch PRIVATE -O2 -Wall -static)
+endif()
+
 # 标注编辑纯逻辑单测（3.23.0）：src/gui/annot_math.h 不依赖 windows.h / gdiplus。
 # 撤销栈、命中的顶层优先、序号自增、画笔轨迹的点到线段距离都在这里钉死 ——
 # 这些语义若混进 GDI+ 绘制函数就再也测不了。
@@ -1216,6 +1232,7 @@ if(BUILD_TESTING)
   add_test(NAME test_timeutil COMMAND test_timeutil)
   add_test(NAME test_screenshot_math COMMAND test_screenshot_math)
   add_test(NAME test_screenshot_naming COMMAND test_screenshot_naming)
+  add_test(NAME test_stitch COMMAND test_stitch)
   add_test(NAME test_annot_math COMMAND test_annot_math)
   add_test(NAME test_settings_command COMMAND test_settings_command)
   add_test(NAME test_cloud_poll_config COMMAND test_cloud_poll_config)

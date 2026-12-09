@@ -1841,6 +1841,9 @@ void on_screenshot_command(Cmd id, UiState& st) {
     case kShotSlotBlockFullscreen:
       sc.block_fullscreen = !sc.block_fullscreen;
       break;
+    case kShotSlotLongOnScroll:
+      sc.long_on_scroll = !sc.long_on_scroll;
+      break;
     case kShotSlotPinTop:
       sc.pin_top = !sc.pin_top;
       break;

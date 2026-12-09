@@ -19,6 +19,18 @@ namespace gui::screenshot_host {
 // 交互式截图（框选 + 标注）。失败时把真因写进 st.screenshot.last_error 并弹 Toast。
 bool start(UiState& st);
 
+// 长截图触发监听超时定时器 ID（window.cpp 的 WM_TIMER 据此分派 watch_timeout）。
+constexpr UINT_PTR kWatchTimerId = WM_APP + 1;
+// 武装延迟定时器 ID：覆盖层结束回调时窗口还没销毁（前台仍是覆盖层自己），
+// 推迟到销毁后再取目标窗口，否则 target 记错、比对永远不等。
+constexpr UINT_PTR kArmTimerId = WM_APP + 2;
+
+// 长截图触发（3.31.0）：截图完成后武装 3 秒滚动监听，命中即进入拼接会话。
+// 由 window.cpp 的 WM_TIMER（kWatchTimerId 超时）调用解除武装。
+void watch_timeout();
+// 武装延迟到期（window.cpp 的 WM_TIMER 据此完成武装：此刻覆盖层已销毁、前台已归位）。
+void arm_timeout();
+
 // 「立即截图」按钮 / 托盘面板 / 热键共用的入口（带让出判定 + 快照截图）。
 void capture_now(UiState& st);
 

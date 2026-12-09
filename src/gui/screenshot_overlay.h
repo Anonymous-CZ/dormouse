@@ -66,6 +66,13 @@ struct Diagnostics {
   // 覆盖层是否成功抢到前台（3.23.3）。前台是提权窗口时会为 false —— 那时窗口虽然显示，
   // 键盘却不在我们这里，需要用户点一下；screenshot.log 里也记了这一项，便于对账。
   bool activated = false;
+  // 最近一次结束的选区（虚屏坐标，结束时 g.sel 的快照）。长截图触发链用它 ——
+  // 结束回调返回后 teardown 会清零 g.sel，回调本身拿不到。
+  RECT last_sel{};
+  // 本次是否真的完成了截图（复制 / 保存 / 贴图成功）。长截图触发只在 captured 时武装 ——
+  // 不能用 error_like 判断：按 Esc 取消也是 error_like=false，照样会触发，用户会看到
+  // 「一次普通截图 UI + 一次长截图 UI」（3.33.0 实测复现）。
+  bool captured = false;
 };
 const Diagnostics& diagnostics();
 

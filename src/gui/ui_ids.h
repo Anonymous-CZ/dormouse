@@ -912,6 +912,7 @@ constexpr int kShotSlotQualityPlus = 25;
 constexpr int kShotSlotAlsoSave = 26;
 constexpr int kShotSlotExitAsk = 27;
 constexpr int kShotSlotBlockFullscreen = 28;
+constexpr int kShotSlotLongOnScroll = 35;  // 截图后滚动自动拼接（3.31.0）
 constexpr int kShotSlotBrowseDir = 29;
 constexpr int kShotSlotOpenDir = 30;
 constexpr int kShotSlotResetDefaults = 31;
