@@ -76,6 +76,9 @@ const wchar_t* kScrollClass = L"dormouse.screenshot_scroll";
 // 操作条按钮命令（语义与覆盖层 finish_copy / finish_save / finish_pin / request_cancel 对齐）。
 enum BarCmd { kCmdCopy = 1, kCmdSaveAs, kCmdPin, kCmdClose };
 
+// 会话窗口自有消息：低级鼠标钩子捕获右键后投递到 frame（钩子里不能直接弹确认框）。
+constexpr UINT kMsgScrollCancel = WM_APP + 0x62;
+
 struct Session {
   bool on = false;
   RECT sel{};
@@ -85,6 +88,7 @@ struct Session {
   HWND frame = nullptr;
   HWND bar = nullptr;
   HWND view = nullptr;
+  HHOOK mouse_hook = nullptr;  // 会话期间的低级鼠标钩子（只为右键取消，见 create_windows）
   screenshot::stitch::State st{};
   std::vector<uint32_t> frame_buf;  // 最近一帧（w*h BGRA）
   std::vector<uint32_t> thumb;      // 缩略图（tw × trows，0x00RRGGBB）
@@ -103,6 +107,8 @@ struct Session {
   int view_drag_y = 0;              // 拖动起点（客户区 y）
   int view_drag_row = 0;            // 拖动起点对应的画布行
   bool view_dragging = false;
+  ULONGLONG view_click_ms = 0;      // 上一次单击的时刻（0 = 还没有，双击判定用）
+  int view_click_y = 0;
   Options opt{};
   bool busy = false;  // 输出动作进行中（防连按 / 防定时器与对话框并发抓帧）
   // 操作条 / 预览条几何（绘制与命中共用一份）。
@@ -673,9 +679,11 @@ void draw_view(HDC dc) {
     fill_rect(&gfx, gui::RectF(0.0f, 0.0f, static_cast<float>(w), 2.0f), p.accent);
     fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(h - 2), static_cast<float>(w), 2.0f),
               p.accent);
-    // 行号压一条不透明的底：长图内容是白的，浅色文字直接画上去看不见。
+    // 底部行号 + 顶部「怎么退出去」—— 放大态只有这两行说明，不给提示用户只能猜。
     fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(h - scaled(20)), static_cast<float>(w),
                                static_cast<float>(scaled(18))),
+              p.layer);
+    fill_rect(&gfx, gui::RectF(0.0f, 2.0f, static_cast<float>(w), static_cast<float>(scaled(16))),
               p.layer);
     const std::string label =
         "第 " + std::to_string(std::min(std::max(g.loupe_row, 0), std::max(g.st.rows - 1, 0)) + 1) +
@@ -683,6 +691,9 @@ void draw_view(HDC dc) {
     const float lw = measure_text(label, 5);
     draw_text(&gfx, label, (static_cast<float>(w) - lw) / 2.0f, static_cast<float>(h - scaled(20)),
               5, p.text_primary, false, 0.0f);
+    const std::string hint = "双击返回总览";
+    const float hw = measure_text(hint, 5);
+    draw_text(&gfx, hint, (static_cast<float>(w) - hw) / 2.0f, 2.0f, 5, p.text_tertiary, false, 0.0f);
     return;
   }
 
@@ -711,12 +722,35 @@ void draw_view(HDC dc) {
 
 // ── 窗口过程 ──
 
+// 会话期间的低级鼠标钩子：只吃右键（DOWN + UP），转成 kMsgScrollCancel。
+// 为什么需要它：选区在帧窗口里是镂空的，选区内的右键会直接落到页面（弹出浏览器右键菜单）。
+// 这里吞掉 DOWN/UP 两条，页面既收不到右键菜单、我们也能像覆盖层一样「右键即取消」。
+// 代价（与热键同性质）：会话这几十秒内，**任何**窗口上的右键都会被吃掉 —— 会话是显式模态
+// 操作，这个取舍与覆盖层一致（覆盖层整屏占住时同样是它先收到右键）。
+LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
+  if (code == HC_ACTION && (wp == WM_RBUTTONDOWN || wp == WM_RBUTTONUP)) {
+    HWND frame = g.frame;
+    if (frame != nullptr && ::IsWindow(frame)) {
+      if (wp == WM_RBUTTONUP) ::PostMessageW(frame, kMsgScrollCancel, 0, 0);
+      return 1;  // 吞掉：不让页面弹右键菜单，也不让别的窗口收到
+    }
+  }
+  return ::CallNextHookEx(nullptr, code, wp, lp);
+}
+
 LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   // 会话期间键盘必须留给正在滚动的页面：点提示条上的「保存」、或点到选区外的边框，
   // 都不能把激活权抢过来。抢走的后果不是「界面闪一下」——WM_MOUSEWHEEL 发给
   // **前台/焦点窗口**，焦点一落到本进程，滚轮就再也到不了页面，用户看到的是
   // 「长截图打开了，但怎么滚都没反应」（3.33.1 修的正是这个）。
   if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+  // 右键取消（3.33.8）：与普通截图覆盖层同一手势（覆盖层的 WM_RBUTTONUP → request_cancel）。
+  // 落到本窗口的（边框环带 / 操作条 / 预览条）直接取消；选区内部的右键由低级鼠标钩子
+  // 拦住（见 session_mouse），它只投递 kMsgScrollCancel 到这里 —— 钩子里不做任何慢活。
+  if (m == kMsgScrollCancel || (m == WM_RBUTTONUP && (h == g.frame || h == g.bar || h == g.view))) {
+    do_cancel();
+    return 0;
+  }
   if (h == g.bar && m == WM_PAINT) {
     PAINTSTRUCT ps;
     HDC dc = ::BeginPaint(h, &ps);
@@ -738,25 +772,23 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     ::EndPaint(h, &ps);
     return 0;
   }
-  // 缩略图条（3.33.6）：单击进入/退出放大查看，按住上下拖动浏览画布细节。
-  // 为什么是「单击 + 拖动」而不是滚轮：会话窗口是 NOACTIVATE 的，**收不到 WM_MOUSEWHEEL**
+  // 缩略图条：**双击**在「总览 ↔ 放大」之间切换，放大态下按住上下拖动浏览细节。
+  // 单击一律不做事（3.33.8）：之前是单击就切，用户点一下去看内容会突然放大、再点又跳回，
+  // 观感是「莫名放大 + 闪烁」。双击是图片查看器的通用手势，不会误触。
+  // 为什么是「双击 + 拖动」而不是滚轮：会话窗口是 NOACTIVATE 的，**收不到 WM_MOUSEWHEEL**
   // （滚轮只发给前台/焦点窗口 —— 这正是长截图能让页面滚起来的前提），所以滚轮在这儿不可用。
   if (h == g.view && m == WM_LBUTTONDOWN) {
     ::SetCapture(h);
     g.view_drag_y = static_cast<short>(HIWORD(lp));
-    g.view_drag_row = g.loupe ? g.loupe_row : row_at_view_y(g.view_drag_y);
+    g.view_drag_row = g.loupe_row;
     g.view_dragging = false;
     return 0;
   }
   if (h == g.view && m == WM_MOUSEMOVE && ::GetCapture() == h) {
     const int y = static_cast<short>(HIWORD(lp));
     const int dy = y - g.view_drag_y;
-    if (!g.view_dragging && std::abs(dy) >= 3) {
-      g.view_dragging = true;  // 超出手抖阈值才算拖动，否则仍按「单击」处理
-      g.loupe = true;
-      g.view_drag_row = row_at_view_y(g.view_drag_y);
-    }
-    if (g.view_dragging) {
+    if (!g.view_dragging && std::abs(dy) >= 3) g.view_dragging = true;  // 手抖不算拖动
+    if (g.view_dragging && g.loupe) {
       // 内容跟手：往下拖看到画布更前面的内容。
       const int rows = std::max(g.st.rows, 1);
       g.loupe_row = std::min(std::max(g.view_drag_row - dy, 0), rows - 1);
@@ -769,14 +801,22 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     ::ReleaseCapture();
     const bool dragged = g.view_dragging;
     g.view_dragging = false;
-    if (!dragged) {  // 没拖动 = 单击：在总览与放大之间切换
-      if (g.loupe) {
-        g.loupe = false;
-      } else {
-        g.loupe = true;
-        g.loupe_row = row_at_view_y(y);
-      }
+    if (dragged) return 0;
+    const ULONGLONG now = ::GetTickCount64();
+    const bool dbl = g.view_click_ms != 0 &&
+                     now - g.view_click_ms <= static_cast<ULONGLONG>(::GetDoubleClickTime()) &&
+                     std::abs(y - g.view_click_y) < 8;
+    if (dbl) {
+      g.view_click_ms = 0;
+      g.loupe = !g.loupe;
+      if (g.loupe) g.loupe_row = row_at_view_y(y);
       invalidate_view();
+      debug_log::append(L"screenshot.log",
+                        std::string("scroll loupe=") + (g.loupe ? "1" : "0") +
+                            " row=" + std::to_string(g.loupe_row));
+    } else {
+      g.view_click_ms = now;
+      g.view_click_y = y;
     }
     return 0;
   }
@@ -854,6 +894,11 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         ::UnregisterHotKey(h, kHotPin);
         ::UnregisterHotKey(h, kHotCopyCtrl);
         ::UnregisterHotKey(h, kHotPinP);
+        // 右键钩子必须在这里摘掉：它会挡住全系统的右键，残留就会让用户「右键失灵」。
+        if (g.mouse_hook != nullptr) {
+          ::UnhookWindowsHookEx(g.mouse_hook);
+          g.mouse_hook = nullptr;
+        }
         // 提示条与缩略图条一并销毁：它们是独立顶层窗口，只销毁 frame 会把这两块
         // 界面永久留在屏幕上（曾经每次会话结束都泄漏两个窗口）。
         const HWND bar = g.bar;
@@ -885,6 +930,8 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g.loupe_cache_rows = -1;
         g.loupe_buf.clear();
         g.view_dragging = false;
+        g.view_click_ms = 0;
+        g.view_click_y = 0;
         gui::runtime::invalidate();
         return 0;
       }
@@ -970,6 +1017,17 @@ bool create_windows(const RECT& sel, std::string& error) {
       debug_log::append(L"screenshot.log",
                         std::string("scroll: ") + k.name + " 注册失败（按钮仍可用）");
     }
+  }
+
+  // 右键取消的兜底（3.33.8）：帧窗口的 region 把选区挖空了，选区内的右键本来直接落到页面上，
+  // 所以这里挂一个**只在会话期间存在**的低级鼠标钩子，把右键吞掉并投递取消。
+  // 为什么不用「选区上盖一层透明点击窗」：分层透明窗口默认对点击是穿透的（实测 alpha=1
+  // 与色键 + WM_NCHITTEST 都收不到点击），要做成可点需要 per-pixel alpha 的
+  // UpdateLayeredWindow，成本与风险都比这个钩子大。
+  // 钩子回调只做「判断 + PostMessage」，不做任何慢活（见 hotkey_host.h 第 1 条）。
+  g.mouse_hook = ::SetWindowsHookExW(WH_MOUSE_LL, session_mouse, ::GetModuleHandleW(nullptr), 0);
+  if (g.mouse_hook == nullptr) {
+    debug_log::append(L"screenshot.log", "scroll: 右键取消钩子安装失败（Esc / 关闭按钮仍可用）");
   }
 
   // 操作条：选区下方，空间不够翻到上方，再不够塞进选区内部（覆盖层锚定同款回退）。
