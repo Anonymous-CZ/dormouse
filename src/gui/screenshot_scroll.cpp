@@ -51,9 +51,12 @@ constexpr UINT_PTR kHotCancel = 0x5001;  // Esc
 constexpr UINT_PTR kHotSaveAs = 0x5002;  // Ctrl+S
 constexpr UINT_PTR kHotPin = 0x5003;     // Ctrl+T
 
-constexpr int kBarH = 40;      // 操作条高（逻辑像素）
+// 操作条：按钮做成**两行**（名称 + 快捷键），否则用户看不到「按哪个键能干这件事」——
+// 覆盖层工具栏靠 hover 浮层提示键位，这里没有浮层空间，就把键位常驻印在按钮上。
+// 高度因此比覆盖层的 30px 级按钮高一档（46 条 / 36 按钮）。
+constexpr int kBarH = 46;      // 操作条高（逻辑像素）
 constexpr int kBarW = 600;     // 操作条宽（逻辑像素）
-constexpr int kBarBtnH = 28;   // 条上按钮高（与覆盖层工具栏 30px 级同款）
+constexpr int kBarBtnH = 36;   // 条上按钮高（两行：名称 + 键位）
 constexpr int kViewW = 140;    // 缩略图条宽（逻辑像素）
 constexpr int kThumbMaxRows = 4000;  // 缩略图行上限（预览条放得下的量）
 
@@ -435,6 +438,22 @@ const char* bar_cmd_label(int cmd) {
   }
 }
 
+// 按钮第二行印的键位。**必须与 WM_HOTKEY 那张表逐条一致**（改一处等于改两处）。
+const char* bar_cmd_key(int cmd) {
+  switch (cmd) {
+    case kCmdCopy:
+      return "Enter";
+    case kCmdSaveAs:
+      return "Ctrl+S";
+    case kCmdPin:
+      return "Ctrl+T";
+    case kCmdClose:
+      return "Esc";
+    default:
+      return "";
+  }
+}
+
 // 操作条布局：按钮**从右往左**排，复制落在最右端（与覆盖层工具栏的次序一致）。
 // 画与命中都只认这一份表 —— 「画在哪就能点哪」，别在两处各算一遍几何。
 void layout_bar() {
@@ -445,7 +464,7 @@ void layout_bar() {
   const struct {
     int cmd;
     int w;
-  } defs[] = {{kCmdCopy, 48}, {kCmdSaveAs, 62}, {kCmdPin, 48}, {kCmdClose, 48}};
+  } defs[] = {{kCmdCopy, 62}, {kCmdSaveAs, 68}, {kCmdPin, 62}, {kCmdClose, 58}};
   for (const auto& d : defs) {
     const int bw = scaled(d.w);
     bx -= bw;
@@ -471,18 +490,18 @@ void draw_bar(HDC dc) {
   fill_rounded_safe(&gfx, card, p.layer, radius);
   draw_rounded_stroke(&gfx, card, p.stroke_card, radius);
 
-  // 状态文字：滚太快 → caution；正常 → 次级文字色
+  // 状态文字：键位已经印在按钮上（第二行），这里只说进度与纠偏提示，不再重复键位。
   std::string text;
   const gui::Color* color = &p.text_secondary;
   if (g.st.lost) {
     text = "滚得太快了，往回滚一点";
     color = &p.caution;
   } else if (g.st.full) {
-    text = "已达最大长度 · Enter 复制 / Esc 取消";
+    text = "已达最大长度";
   } else if (g.st.rows <= g.h) {
-    text = "滚动页面拼接 · Enter 复制 / Esc 取消";
+    text = "滚动页面拼接 · 复制后结束";
   } else {
-    text = "已拼接 " + std::to_string(g.st.rows) + " 行 · Enter 复制 / Esc 取消";
+    text = "已拼接 " + std::to_string(g.st.rows) + " 行 · 复制后结束";
   }
   const float text_x = static_cast<float>(scaled(14));
   const float text_w = static_cast<float>(g.bar_text_right) - text_x;
@@ -490,16 +509,22 @@ void draw_bar(HDC dc) {
     draw_text(&gfx, ellipsize(text, 0, text_w), text_x, 0.0f, 0, *color, true, h);
   }
 
-  // 按钮：hover 提亮（与覆盖层 toolbar 同一组色），文字居中
+  // 按钮：两行（名称 + 键位）。hover 提亮（与覆盖层 toolbar 同一组色）。
   for (std::size_t i = 0; i < g.bar_items.size(); ++i) {
     const Session::BarItem& item = g.bar_items[i];
     if (g.bar_hover == static_cast<int>(i)) {
       fill_rounded_safe(&gfx, item.rect, p.control_hover, static_cast<float>(scaled(5)));
     }
     const std::string label = bar_cmd_label(item.cmd);
+    const std::string key = bar_cmd_key(item.cmd);
+    // 两行各自在自己的半区里垂直居中：名称偏上、键位偏下（键位小一号、次级色）。
+    const float half = item.rect.h / 2.0f;
     const float lw = measure_text(label, 0);
-    draw_text(&gfx, label, item.rect.x + (item.rect.w - lw) / 2.0f, item.rect.y, 0, p.text_primary,
-              true, item.rect.h);
+    const float kw = measure_text(key, 5);
+    draw_text(&gfx, label, item.rect.x + (item.rect.w - lw) / 2.0f, item.rect.y + 1.0f, 0,
+              p.text_primary, true, half - 1.0f);
+    draw_text(&gfx, key, item.rect.x + (item.rect.w - kw) / 2.0f, item.rect.y + half - 1.0f, 5,
+              p.text_tertiary, true, half + 1.0f);
   }
 }
 
@@ -739,7 +764,7 @@ bool create_windows(const RECT& sel, std::string& error) {
   // 宽度下限按按钮总宽算 —— 选区很窄时宁可溢出一点，也不能把按钮挤没（那是唯一的输出入口）。
   const int gap = scaled(8);
   const int bar_h = scaled(kBarH);
-  const int bar_min = scaled(48 + 62 + 48 + 48 + 3 * 6 + 20);  // 四个按钮 + 间距 + 边距
+  const int bar_min = scaled(62 + 68 + 62 + 58 + 3 * 6 + 20);  // 四个按钮 + 间距 + 边距
   const int bar_w = std::min(std::max(scaled(kBarW), bar_min), std::max(vw, bar_min));
   int bar_x = sel.left;
   int bar_y = sel.bottom + gap;
