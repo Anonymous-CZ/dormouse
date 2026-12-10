@@ -39,6 +39,10 @@ constexpr UINT kTimerTick = 1;
 constexpr int kTickMs = 30;
 constexpr int kTickQuietMs = 120;
 constexpr int kQuietLimit = 12;
+// 快档采样（3.33.6）：丢帧的根因是「一拍内页面走超过一屏」，采样越密越不容易踩中。
+// 丢帧或上一拍位移已接近半屏时切 10ms，连续 kFastTicks 拍（≈0.4s）后自然回落。
+constexpr int kTickFastMs = 10;
+constexpr int kFastTicks = 40;
 
 // 会话热键：**逐条照抄普通截图覆盖层那张表**（screenshot_overlay.cpp 的 on_key_down 与
 // shortcut_of_slot），这样用户在两个界面之间不需要换手感：
@@ -88,6 +92,17 @@ struct Session {
   int trows = 0;
   int tcap = 0;
   int quiet = 0;  // 连续无变化 tick 数
+  int fast = 0;   // 快档剩余拍数（丢帧 / 滚太快时拉高采样率，见 tick）
+  int tick_ms = kTickMs;  // 当前定时器间隔（避免每拍都 SetTimer）
+  // 缩略图条的放大查看（3.33.6）：单击进入/退出，按住上下拖动浏览画布细节。
+  bool loupe = false;
+  int loupe_row = 0;         // 放大视图首行的画布行号
+  int loupe_cache_row = -1;  // loupe_buf 对应的首行（-1 = 需要重建）
+  int loupe_cache_rows = -1; // loupe_buf 对应的画布行数
+  std::vector<uint32_t> loupe_buf;  // tw × view_h，与 thumb 同格式（0x00RRGGBB）
+  int view_drag_y = 0;              // 拖动起点（客户区 y）
+  int view_drag_row = 0;            // 拖动起点对应的画布行
+  bool view_dragging = false;
   Options opt{};
   bool busy = false;  // 输出动作进行中（防连按 / 防定时器与对话框并发抓帧）
   // 操作条 / 预览条几何（绘制与命中共用一份）。
@@ -213,14 +228,48 @@ void thumb_update() {
 // ── tick ──
 void tick() {
   if (!grab_frame()) return;
+  const int rows_before = g.st.rows;
+  const int pos_before = g.st.pos;
+  const bool lost_before = g.st.lost;
   const bool changed = screenshot::stitch::stitch_frame(g.st, g.frame_buf.data());
+
+  // 采样节奏（3.33.6）：丢帧的根因是「一拍内页面走过一屏」，采样越稀越容易踩中。
+  // 丢帧、或这一拍位移已经接近半屏，就切 10ms 快档若干拍 —— 既降低丢帧概率，也让
+  // 丢帧后的重新对齐更快（配合 stitch 里的全画布重定位）。
+  const int moved = std::max(g.st.rows - rows_before, std::abs(g.st.pos - pos_before));
+  if (g.st.lost || moved * 4 >= g.h) {
+    g.fast = kFastTicks;
+  } else if (g.fast > 0) {
+    --g.fast;
+  }
+
   if (changed) {
     g.quiet = 0;
     thumb_update();
     invalidate_bar();
     invalidate_view();
-  } else if (++g.quiet == kQuietLimit) {
-    ::SetTimer(g.frame, kTimerTick, kTickQuietMs, nullptr);
+  } else if (g.quiet < kQuietLimit) {
+    ++g.quiet;
+  }
+  // lost 翻转要刷新操作条（提示文字是「滚得太快了」），与画布有没有变化无关。
+  // 同时记一行：排查「用户说滚了但没拼上」时，这一行能区分「丢帧」和「根本没滚」。
+  if (g.st.lost != lost_before) {
+    invalidate_bar();
+    debug_log::append(L"screenshot.log",
+                      std::string("scroll lost=") + (g.st.lost ? "1" : "0") +
+                          " rows=" + std::to_string(g.st.rows) +
+                          " pos=" + std::to_string(g.st.pos));
+  }
+
+  int interval = kTickMs;
+  if (g.fast > 0) {
+    interval = kTickFastMs;
+  } else if (g.quiet >= kQuietLimit) {
+    interval = kTickQuietMs;
+  }
+  if (interval != g.tick_ms) {
+    g.tick_ms = interval;
+    ::SetTimer(g.frame, kTimerTick, static_cast<UINT>(interval), nullptr);
   }
 }
 
@@ -541,6 +590,52 @@ void draw_bar(HDC dc) {
   }
 }
 
+// 放大查看的内容（3.33.6）：竖向 1:1、横向按列平均压到缩略图宽度。
+// 为什么要它：总览把整张长图压成几百 px，细节全糊了 —— 用户没法核对「这一段有没有
+// 重复/错位」，而这正是长截图最容易出问题的地方。放大后一行就是一像素，能直接看出来。
+void build_loupe() {
+  const int tw = g.tw;
+  const int w = g.w;
+  if (tw <= 0 || w <= 0 || g.view_h <= 0) return;
+  const int rows = g.st.rows;
+  const int from = std::min(std::max(g.loupe_row, 0), std::max(rows - 1, 0));
+  if (from == g.loupe_cache_row && rows == g.loupe_cache_rows &&
+      static_cast<int>(g.loupe_buf.size()) == g.tw * g.view_h) {
+    return;  // 没变就不重建（拖动时每帧都重建会白烧 CPU）
+  }
+  g.loupe_buf.assign(static_cast<std::size_t>(tw) * g.view_h, 0x00202020u);
+  const int span = std::max(w / tw, 1);
+  for (int y = 0; y < g.view_h; ++y) {
+    const int src_y = from + y;
+    if (src_y >= rows) break;
+    const uint32_t* src = g.st.canvas.data() + static_cast<std::size_t>(src_y) * w;
+    uint32_t* dst = g.loupe_buf.data() + static_cast<std::size_t>(y) * tw;
+    for (int x = 0; x < tw; ++x) {
+      const int xa = std::min(x * w / tw, w - 1);
+      const int xb = std::min(xa + span, w);
+      unsigned long long r = 0, gg = 0, b = 0;
+      for (int i = xa; i < xb; ++i) {
+        const uint32_t v = src[i];
+        r += v >> 16 & 255;
+        gg += v >> 8 & 255;
+        b += v & 255;
+      }
+      const unsigned long long n = static_cast<unsigned long long>(std::max(xb - xa, 1));
+      dst[x] = static_cast<uint32_t>((r / n) << 16 | (gg / n) << 8 | (b / n));
+    }
+  }
+  g.loupe_cache_row = from;
+  g.loupe_cache_rows = rows;
+}
+
+// 总览里 y 位置对应哪一行画布（0..rows-1）。
+int row_at_view_y(int y) {
+  const int h = std::max(g.view_h, 1);
+  const int rows = std::max(g.st.rows, 1);
+  const int yy = std::min(std::max(y, 0), h - 1);
+  return std::min(static_cast<int>(static_cast<long long>(yy) * rows / h), rows - 1);
+}
+
 void draw_view(HDC dc) {
   const int w = g.view_w;
   const int h = g.view_h;
@@ -548,15 +643,40 @@ void draw_view(HDC dc) {
   Gdiplus::Graphics gfx(dc);
   fill_rect(&gfx, gui::RectF(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)), p.layer);
 
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = g.tw;
+  bi.bmiHeader.biHeight = -h;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+
+  if (g.loupe) {
+    build_loupe();
+    if (!g.loupe_buf.empty()) {
+      ::SetDIBitsToDevice(dc, 0, 0, g.tw, h, 0, 0, 0, static_cast<UINT>(h), g.loupe_buf.data(), &bi,
+                          DIB_RGB_COLORS);
+    }
+    // 放大态：上下两条主题色边 + 行号，告诉用户「这不是总览」
+    fill_rect(&gfx, gui::RectF(0.0f, 0.0f, static_cast<float>(w), 2.0f), p.accent);
+    fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(h - 2), static_cast<float>(w), 2.0f),
+              p.accent);
+    // 行号压一条不透明的底：长图内容是白的，浅色文字直接画上去看不见。
+    fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(h - scaled(20)), static_cast<float>(w),
+                               static_cast<float>(scaled(18))),
+              p.layer);
+    const std::string label =
+        "第 " + std::to_string(std::min(std::max(g.loupe_row, 0), std::max(g.st.rows - 1, 0)) + 1) +
+        " 行 / " + std::to_string(g.st.rows);
+    const float lw = measure_text(label, 5);
+    draw_text(&gfx, label, (static_cast<float>(w) - lw) / 2.0f, static_cast<float>(h - scaled(20)),
+              5, p.text_primary, false, 0.0f);
+    return;
+  }
+
   const int shown = std::min(g.trows, h);
   if (shown > 0 && !g.thumb.empty()) {
-    BITMAPINFO bi{};
-    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bi.bmiHeader.biWidth = g.tw;
     bi.bmiHeader.biHeight = -shown;
-    bi.bmiHeader.biPlanes = 1;
-    bi.bmiHeader.biBitCount = 32;
-    bi.bmiHeader.biCompression = BI_RGB;
     ::SetDIBitsToDevice(dc, 0, 0, g.tw, shown, 0, 0, 0, shown, g.thumb.data(), &bi, DIB_RGB_COLORS);
   }
   // 当前视口位置标记（画布 pos 行处一条主题色线）
@@ -567,7 +687,10 @@ void draw_view(HDC dc) {
                 p.accent);
     }
   }
-  // 高度读数（贴底居中）
+  // 高度读数（贴底居中，同样压底）
+  fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(h - scaled(20)), static_cast<float>(w),
+                             static_cast<float>(scaled(18))),
+            p.layer);
   const std::string label = std::to_string(g.st.rows) + " px";
   const float lw = measure_text(label, 5);
   draw_text(&gfx, label, (static_cast<float>(w) - lw) / 2.0f, static_cast<float>(h - scaled(20)), 5,
@@ -603,6 +726,49 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     ::EndPaint(h, &ps);
     return 0;
   }
+  // 缩略图条（3.33.6）：单击进入/退出放大查看，按住上下拖动浏览画布细节。
+  // 为什么是「单击 + 拖动」而不是滚轮：会话窗口是 NOACTIVATE 的，**收不到 WM_MOUSEWHEEL**
+  // （滚轮只发给前台/焦点窗口 —— 这正是长截图能让页面滚起来的前提），所以滚轮在这儿不可用。
+  if (h == g.view && m == WM_LBUTTONDOWN) {
+    ::SetCapture(h);
+    g.view_drag_y = static_cast<short>(HIWORD(lp));
+    g.view_drag_row = g.loupe ? g.loupe_row : row_at_view_y(g.view_drag_y);
+    g.view_dragging = false;
+    return 0;
+  }
+  if (h == g.view && m == WM_MOUSEMOVE && ::GetCapture() == h) {
+    const int y = static_cast<short>(HIWORD(lp));
+    const int dy = y - g.view_drag_y;
+    if (!g.view_dragging && std::abs(dy) >= 3) {
+      g.view_dragging = true;  // 超出手抖阈值才算拖动，否则仍按「单击」处理
+      g.loupe = true;
+      g.view_drag_row = row_at_view_y(g.view_drag_y);
+    }
+    if (g.view_dragging) {
+      // 内容跟手：往下拖看到画布更前面的内容。
+      const int rows = std::max(g.st.rows, 1);
+      g.loupe_row = std::min(std::max(g.view_drag_row - dy, 0), rows - 1);
+      invalidate_view();
+    }
+    return 0;
+  }
+  if (h == g.view && m == WM_LBUTTONUP) {
+    const int y = static_cast<short>(HIWORD(lp));
+    ::ReleaseCapture();
+    const bool dragged = g.view_dragging;
+    g.view_dragging = false;
+    if (!dragged) {  // 没拖动 = 单击：在总览与放大之间切换
+      if (g.loupe) {
+        g.loupe = false;
+      } else {
+        g.loupe = true;
+        g.loupe_row = row_at_view_y(y);
+      }
+      invalidate_view();
+    }
+    return 0;
+  }
+
   // 操作条：悬停提亮 + 点击分发（命中只认 layout_bar 那一份几何）
   if (h == g.bar && m == WM_MOUSEMOVE) {
     TRACKMOUSEEVENT tme{};
@@ -696,9 +862,17 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g.frame = nullptr;
         g.on = false;
         g.quiet = 0;
+        g.fast = 0;
+        g.tick_ms = kTickMs;
         g.busy = false;
         g.bar_items.clear();
         g.bar_hover = -1;
+        g.loupe = false;
+        g.loupe_row = 0;
+        g.loupe_cache_row = -1;
+        g.loupe_cache_rows = -1;
+        g.loupe_buf.clear();
+        g.view_dragging = false;
         gui::runtime::invalidate();
         return 0;
       }

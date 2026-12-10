@@ -241,6 +241,52 @@ void test_lost() {
   CHECK(!s.lost, "恢复滚动后继续拼接");
 }
 
+// 丢帧后的全画布重定位（3.33.6）：过冲之后用户只往回滚一点点，落点已经在 pos±h 的窗口
+// 之外 —— 这一帧必须能直接接上，而不是逼用户一路滚回原来的位置。防的症状是：
+// 用户滚快了以后往回滚，画面还在动但长图再也不增长，只能放弃重来。
+void test_relocate_after_lost() {
+  const int W = 64, H = 48;
+  st::State s;
+  st::start(s, W, H);
+  Page p(W, 400, H);
+  st::stitch_frame(s, p.frame(0).data());
+
+  // 先正常滚到 160 行左右，画布 0..208，pos 约在 160。
+  for (int d = 8; d <= 160; d += 8) {
+    st::stitch_frame(s, p.frame(d).data());
+  }
+  CHECK(!s.lost, "前置：正常滚动定位");
+  const int rows_before = s.rows;
+
+  // 跳到一个与画布毫无重叠的帧：lost。
+  std::vector<uint32_t> alien(static_cast<std::size_t>(W) * H, 0xDEADBEEFu);
+  st::stitch_frame(s, alien.data());
+  CHECK(s.lost, "跳变帧 lost");
+
+  // 回到页面的**开头**（距 pos 约 160 行，远超 ±48 的窗口）：全画布重定位应接上。
+  st::stitch_frame(s, p.frame(0).data());
+  CHECK(!s.lost, "往回滚超过一屏仍能重新定位（全画布搜索）");
+  CHECK(s.rows == rows_before, "重定位只挪视口，画布不变");
+  CHECK(s.pos == 0, "视口挪回帧顶所在行");
+
+  // 滚回旧视口位置：落在画布内部，只挪视口、不追加（内容早就拍过了）。
+  st::stitch_frame(s, p.frame(160).data());
+  CHECK(!s.lost, "往回滚到旧视口也能接上（同样是全画布搜索）");
+  CHECK(s.rows == rows_before, "画布内定位不追加");
+
+  // 再越过画布末尾：从末尾继续增长，内容仍然连续。
+  st::stitch_frame(s, p.frame(176).data());
+  CHECK(!s.lost, "重定位后继续拼接");
+  CHECK(s.rows == rows_before + 16, "越过末尾后继续追加（不重复）");
+  bool seamless = true;
+  for (int y = 0; y < s.rows; ++y) {
+    const uint32_t* expect = p.px.data() + static_cast<std::size_t>(y) * W;
+    const uint32_t* got = s.canvas.data() + static_cast<std::size_t>(y) * W;
+    for (int x = 0; x < W; ++x) seamless = seamless && expect[x] == got[x];
+  }
+  CHECK(seamless, "重定位后长图依旧连续（无重复无错位）");
+}
+
 // ───────────────────────── 上限 ─────────────────────────
 
 void test_max_rows() {
@@ -279,6 +325,7 @@ int main() {
   run("test_scroll_stitch", test_scroll_stitch);
   run("test_footer_hold", test_footer_hold);
   run("test_lost", test_lost);
+  run("test_relocate_after_lost", test_relocate_after_lost);
   run("test_max_rows", test_max_rows);
 
   if (g_fail != 0) {

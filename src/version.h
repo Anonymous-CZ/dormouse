@@ -162,10 +162,11 @@
 //        操作条与快捷键向普通截图看齐：关闭 / 另存为 / 贴图 / 复制四个按钮（次序同覆盖层），
 //        键位逐条照抄覆盖层那张表 —— Ctrl+C（或 Enter）复制、Ctrl+S 另存为、
 //        Ctrl+T 或 Ctrl+P 贴图、Esc 取消（滚页用的 PageDown / 空格 / 方向键仍留给页面），
-//        按钮第二行直接印键位。
+//        按钮第二行直接印键位。滚太快时自动加密采样并在整个画布上重新对齐（不再非滚回原位），
+//        缩略图条可单击放大查看、按住拖动浏览，用来核对某一段有没有重复或错位。
 #pragma once
 
-#define DORMOUSE_VERSION "3.33.5"
+#define DORMOUSE_VERSION "3.33.6"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

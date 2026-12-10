@@ -12,7 +12,9 @@
 //     bin = canvas_row - y - base；获胜 bin 需 most >= max(16, h/8) 且 >= 2×runner-up
 //     （清晰领先），否则检查帧与画布原地一致则不动，再否则 lost（该帧丢弃）；
 //   · 画布只从末尾增长：页眉只出现一次；底部不随页面移动的行（页脚）先扣住，
-//     误追加就回滚，最终 stitch_finish() 补上。
+//     误追加就回滚，最终 stitch_finish() 补上；
+//   · 定位窗口（pos±h）找不到时，再在**整个画布**上找一次（3.33.6）：过冲之后用户往往
+//     只往回滚一点点，那已经落在窗口外了，全画布重定位能直接接上而不必滚回原位。
 //
 // 为什么这些判断必须可单测：错位、重复、丢行在离屏截图里看不出来——用户在
 // 真实页面上滚一次才知道「长图中间多了一段 / 少了一段」，而那已经到用户手里了。
@@ -134,14 +136,20 @@ inline Slot* slot_of(State& st, uint32_t key) {
   return &st.table[i];
 }
 
-// 帧在画布上的位置。返回 false 表示定位不上（lost）。
-inline bool place(State& st, int* at) {
+// 在画布行范围 [lo, hi) 内投票定位（3.33.6 从 place() 抽出来：全画布重定位要复用）。
+// 帧顶行 at 的候选区间是 [lo-h, hi+h)，因此 bin 数 = (hi-lo) + 2h + 1。
+inline bool place_window(State& st, int lo, int hi, int* at) {
   const int h = st.h;
-  const int base = st.pos - h;
-  const int nbin = 2 * h + 1;
-  const int lo = std::max(st.pos - h, 0);
-  const int hi = std::min(st.pos + 2 * h, st.rows);
-  std::fill(st.vote.begin(), st.vote.end(), 0);
+  if (hi <= lo) return false;
+  const int base = lo - h;
+  const int nbin = (hi - lo) + 2 * h + 1;
+  std::vector<int>& vote = st.vote;
+  // 全画布重定位要的 bin 数比窗口大得多：只在需要时扩容，正常每拍只做清零（不重新分配）。
+  if (static_cast<int>(vote.size()) < nbin) {
+    vote.assign(static_cast<std::size_t>(nbin), 0);
+  } else {
+    std::fill(vote.begin(), vote.begin() + nbin, 0);
+  }
 
   for (int s = 0; s < kStrips; ++s) {
     std::fill(st.table.begin(), st.table.end(), Slot{});
@@ -163,7 +171,7 @@ inline bool place(State& st, int* at) {
       }
       for (int j = 0; j < e->n; ++j) {
         const int bin = e->row[j] - y - base;
-        if (bin >= 0 && bin < nbin) ++st.vote[bin];
+        if (bin >= 0 && bin < nbin) ++vote[bin];
       }
     }
   }
@@ -171,22 +179,30 @@ inline bool place(State& st, int* at) {
   int best = -1, most = 0, next = 0;
   const int need = std::max(16, h / 8);
   for (int i = 0; i < nbin; ++i) {
-    if (st.vote[i] > most) {
-      most = st.vote[i];
+    if (vote[i] > most) {
+      most = vote[i];
       best = i;
     }
   }
   for (int i = 0; i < nbin; ++i) {
-    if (i != best && st.vote[i] > next) next = st.vote[i];
+    if (i != best && vote[i] > next) next = vote[i];
   }
   if (most >= need && most >= 2 * next) {
     *at = base + best;
     return true;
   }
+  return false;
+}
+
+// 帧在画布上的位置。返回 false 表示定位不上（lost）。
+inline bool place(State& st, int* at) {
+  const int lo = std::max(st.pos - st.h, 0);
+  const int hi = std::min(st.pos + 2 * st.h, st.rows);
+  if (place_window(st, lo, hi, at)) return true;
 
   // 投票不明确：帧与画布在当前位置是否一致（页面没动，只是原地变了点东西）。
   int same = 0, all = 0;
-  for (int y = std::max(0, -st.pos); y < h && st.pos + y < st.rows; ++y) {
+  for (int y = std::max(0, -st.pos); y < st.h && st.pos + y < st.rows; ++y) {
     const uint32_t* f = st.fhash.data() + static_cast<std::size_t>(y) * kStrips;
     const uint32_t* c = st.chash.data() + static_cast<std::size_t>(st.pos + y) * kStrips;
     for (int s = 0; s < kStrips; ++s) same += (f[s] == c[s] ? 1 : 0);
@@ -227,6 +243,16 @@ inline bool stitch_frame(State& st, const uint32_t* frame) {
   }
   int at = 0;
   st.lost = !place(st, &at);
+  if (st.lost) {
+    // 全画布重定位（3.33.6）：lost 的典型场景是「一拍内页面走过一屏」，此后 place() 只在
+    // pos±h 的窗口里找，用户往回滚一点点就落在窗口外，于是永远接不上、只能一路滚回去找。
+    // 这里在整个画布上再找一次：找到就把视口挪过去（画布不动），继续正常拼接。
+    int wide = 0;
+    if (place_window(st, 0, st.rows, &wide)) {
+      st.lost = false;
+      at = wide;
+    }
+  }
   if (!st.lost && at != st.pos) {
     // 页脚扣留：底部与上一帧相同的行（页脚不随页面移动），先扣住不追加。
     int foot = 0;
