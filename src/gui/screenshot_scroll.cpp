@@ -40,16 +40,23 @@ constexpr int kTickMs = 30;
 constexpr int kTickQuietMs = 120;
 constexpr int kQuietLimit = 12;
 
-// 会话热键（3.33.3，与普通截图覆盖层对齐）：Enter / Ctrl+C 复制、Ctrl+S 另存为、
-// Ctrl+T 贴图、Esc 取消。
+// 会话热键：**逐条照抄普通截图覆盖层那张表**（screenshot_overlay.cpp 的 on_key_down 与
+// shortcut_of_slot），这样用户在两个界面之间不需要换手感：
+//   Enter / Ctrl+C = 复制（覆盖层 Enter 与 Ctrl+C 都是 finish_copy）
+//   Ctrl+S = 另存为       Ctrl+T / Ctrl+P = 贴图（P 是覆盖层的兼容别名）
+//   Esc = 取消（覆盖层 request_cancel）
+// 3.33.4 之前只注册了 Enter + Ctrl+S + Ctrl+T：**Ctrl+C 与 Ctrl+P 漏了**，用户按覆盖层的
+// 习惯按 Ctrl+C 会什么都不发生 —— 「快捷键与截图一致」这条实际被打破。
 // **只许占用「页面上不用于滚动的键」**：PageDown / PageUp / 空格 / 方向键 / Home / End
 // 是用户滚页面要用的，一个都不能注册 —— 注册了就轮到我们先吃，页面翻不动。
-// Enter / Esc 是硬要求（注册失败即启动失败）；Ctrl+S / Ctrl+T 是 best-effort
+// Enter / Esc 是硬要求（注册失败即启动失败）；四个 Ctrl 组合是 best-effort
 // （被别的软件占用时只记日志，按钮照样能用），否则一个第三方软件的占用就能让长截图起不来。
-constexpr UINT_PTR kHotCopy = 0x5000;    // Enter
-constexpr UINT_PTR kHotCancel = 0x5001;  // Esc
-constexpr UINT_PTR kHotSaveAs = 0x5002;  // Ctrl+S
-constexpr UINT_PTR kHotPin = 0x5003;     // Ctrl+T
+constexpr UINT_PTR kHotCopy = 0x5000;      // Enter
+constexpr UINT_PTR kHotCancel = 0x5001;    // Esc
+constexpr UINT_PTR kHotSaveAs = 0x5002;    // Ctrl+S
+constexpr UINT_PTR kHotPin = 0x5003;       // Ctrl+T
+constexpr UINT_PTR kHotCopyCtrl = 0x5004;  // Ctrl+C
+constexpr UINT_PTR kHotPinP = 0x5005;      // Ctrl+P
 
 // 操作条：按钮做成**两行**（名称 + 快捷键），否则用户看不到「按哪个键能干这件事」——
 // 覆盖层工具栏靠 hover 浮层提示键位，这里没有浮层空间，就把键位常驻印在按钮上。
@@ -318,6 +325,8 @@ struct ModalPause {
     ::UnregisterHotKey(frame, kHotCancel);
     ::UnregisterHotKey(frame, kHotSaveAs);
     ::UnregisterHotKey(frame, kHotPin);
+    ::UnregisterHotKey(frame, kHotCopyCtrl);
+    ::UnregisterHotKey(frame, kHotPinP);
   }
   ~ModalPause() {
     if (frame == nullptr || !::IsWindow(frame)) return;
@@ -326,6 +335,8 @@ struct ModalPause {
     ::RegisterHotKey(frame, kHotCancel, 0, VK_ESCAPE);
     ::RegisterHotKey(frame, kHotSaveAs, MOD_CONTROL, 'S');
     ::RegisterHotKey(frame, kHotPin, MOD_CONTROL, 'T');
+    ::RegisterHotKey(frame, kHotCopyCtrl, MOD_CONTROL, 'C');
+    ::RegisterHotKey(frame, kHotPinP, MOD_CONTROL, 'P');
     ::SetTimer(frame, kTimerTick, kTickMs, nullptr);
   }
 };
@@ -428,7 +439,7 @@ const char* bar_cmd_label(int cmd) {
     case kCmdCopy:
       return "复制";
     case kCmdSaveAs:
-      return "保存为";
+      return "另存为";
     case kCmdPin:
       return "贴图";
     case kCmdClose:
@@ -438,11 +449,12 @@ const char* bar_cmd_label(int cmd) {
   }
 }
 
-// 按钮第二行印的键位。**必须与 WM_HOTKEY 那张表逐条一致**（改一处等于改两处）。
+// 按钮第二行印的键位。**必须与 WM_HOTKEY 那张表逐条一致**（改一处等于改两处），
+// 文案也照抄覆盖层 shortcut_of_slot（Ctrl+C / Ctrl+S / Ctrl+T / Esc），两边读到的是同一组键。
 const char* bar_cmd_key(int cmd) {
   switch (cmd) {
     case kCmdCopy:
-      return "Enter";
+      return "Ctrl+C";
     case kCmdSaveAs:
       return "Ctrl+S";
     case kCmdPin:
@@ -454,7 +466,8 @@ const char* bar_cmd_key(int cmd) {
   }
 }
 
-// 操作条布局：按钮**从右往左**排，复制落在最右端（与覆盖层工具栏的次序一致）。
+// 操作条布局：按钮从右往左填，最终的**视觉次序照抄覆盖层工具栏尾巴**
+// （关闭 → 另存为 → 贴图 → 复制，复制落在最右端），用户的肌肉记忆不用重排。
 // 画与命中都只认这一份表 —— 「画在哪就能点哪」，别在两处各算一遍几何。
 void layout_bar() {
   g.bar_items.clear();
@@ -464,7 +477,7 @@ void layout_bar() {
   const struct {
     int cmd;
     int w;
-  } defs[] = {{kCmdCopy, 62}, {kCmdSaveAs, 68}, {kCmdPin, 62}, {kCmdClose, 58}};
+  } defs[] = {{kCmdCopy, 62}, {kCmdPin, 62}, {kCmdSaveAs, 62}, {kCmdClose, 58}};
   for (const auto& d : defs) {
     const int bw = scaled(d.w);
     bx -= bw;
@@ -646,10 +659,11 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (h == g.frame) {
     switch (m) {
       case WM_HOTKEY:
-        // 与覆盖层同一张表：Enter / Ctrl+C = 复制，Ctrl+S = 另存为，Ctrl+T = 贴图，Esc = 取消。
-        if (wp == kHotCopy) do_copy();
+        // 与覆盖层同一张表：Enter / Ctrl+C = 复制，Ctrl+S = 另存为，Ctrl+T / Ctrl+P = 贴图，
+        // Esc = 取消（见文件头的 kHot* 注释）。
+        if (wp == kHotCopy || wp == kHotCopyCtrl) do_copy();
         if (wp == kHotSaveAs) do_save_as();
-        if (wp == kHotPin) do_pin();
+        if (wp == kHotPin || wp == kHotPinP) do_pin();
         if (wp == kHotCancel) do_cancel();
         return 0;
       case WM_TIMER:
@@ -660,6 +674,8 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         ::UnregisterHotKey(h, kHotCancel);
         ::UnregisterHotKey(h, kHotSaveAs);
         ::UnregisterHotKey(h, kHotPin);
+        ::UnregisterHotKey(h, kHotCopyCtrl);
+        ::UnregisterHotKey(h, kHotPinP);
         // 提示条与缩略图条一并销毁：它们是独立顶层窗口，只销毁 frame 会把这两块
         // 界面永久留在屏幕上（曾经每次会话结束都泄漏两个窗口）。
         const HWND bar = g.bar;
@@ -741,9 +757,9 @@ bool create_windows(const RECT& sel, std::string& error) {
   ::SetWindowRgn(g.frame, ring, TRUE);
   // 自身永不出现在抓屏里（会话持续抓屏，没有「先抓后画」可依赖）。
   ::SetWindowDisplayAffinity(g.frame, WDA_EXCLUDEFROMCAPTURE);
-  // 键位（3.33.3 与覆盖层对齐）：Enter / Ctrl+C = 复制，Ctrl+S = 另存为，Ctrl+T = 贴图，
-  // Esc = 取消。Enter / Esc 是硬要求 —— 注册失败就直接放弃会话并说清真因；
-  // Ctrl+S / Ctrl+T 是 best-effort：被别的软件占了也不能让长截图起不来，只记一行日志。
+  // 键位：与覆盖层那张表逐条一致（文件头 kHot* 注释）。Enter / Esc 是硬要求 ——
+  // 注册失败就直接放弃会话并说清真因；四个 Ctrl 组合是 best-effort：被别的软件占了
+  // 也不能让长截图起不来，只记一行日志（按钮仍然可点）。
   if (!::RegisterHotKey(g.frame, kHotCopy, 0, VK_RETURN)) {
     error = "复制热键（Enter）注册失败，可能被别的程序占用";
     return false;
@@ -753,18 +769,27 @@ bool create_windows(const RECT& sel, std::string& error) {
     error = "取消热键（Esc）注册失败，可能被别的程序占用";
     return false;
   }
-  if (!::RegisterHotKey(g.frame, kHotSaveAs, MOD_CONTROL, 'S')) {
-    debug_log::append(L"screenshot.log", "scroll: Ctrl+S 注册失败（按钮仍可用）");
-  }
-  if (!::RegisterHotKey(g.frame, kHotPin, MOD_CONTROL, 'T')) {
-    debug_log::append(L"screenshot.log", "scroll: Ctrl+T 注册失败（按钮仍可用）");
+  const struct {
+    int id;  // RegisterHotKey 的 id 形参是 int（常量窄化合法，变量要显式转换）
+    UINT mod;
+    UINT vk;
+    const char* name;
+  } ctrl_keys[] = {{static_cast<int>(kHotCopyCtrl), MOD_CONTROL, 'C', "Ctrl+C"},
+                   {static_cast<int>(kHotSaveAs), MOD_CONTROL, 'S', "Ctrl+S"},
+                   {static_cast<int>(kHotPin), MOD_CONTROL, 'T', "Ctrl+T"},
+                   {static_cast<int>(kHotPinP), MOD_CONTROL, 'P', "Ctrl+P"}};
+  for (const auto& k : ctrl_keys) {
+    if (!::RegisterHotKey(g.frame, k.id, k.mod, k.vk)) {
+      debug_log::append(L"screenshot.log",
+                        std::string("scroll: ") + k.name + " 注册失败（按钮仍可用）");
+    }
   }
 
   // 操作条：选区下方，空间不够翻到上方，再不够塞进选区内部（覆盖层锚定同款回退）。
   // 宽度下限按按钮总宽算 —— 选区很窄时宁可溢出一点，也不能把按钮挤没（那是唯一的输出入口）。
   const int gap = scaled(8);
   const int bar_h = scaled(kBarH);
-  const int bar_min = scaled(62 + 68 + 62 + 58 + 3 * 6 + 20);  // 四个按钮 + 间距 + 边距
+  const int bar_min = scaled(62 + 62 + 62 + 58 + 3 * 6 + 20);  // 四个按钮 + 间距 + 边距
   const int bar_w = std::min(std::max(scaled(kBarW), bar_min), std::max(vw, bar_min));
   int bar_x = sel.left;
   int bar_y = sel.bottom + gap;
@@ -873,7 +898,7 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
     debug_log::append(L"screenshot.log", line);
   }
   g.on = true;
-  gui::toast_queue().push("长截图：滚动页面拼接，Enter 复制 / Esc 取消", Tone::Neutral);
+  gui::toast_queue().push("长截图：滚动页面拼接，Ctrl+C 复制 / Esc 取消", Tone::Neutral);
   gui::runtime::invalidate();
   return true;
 }
