@@ -22,9 +22,11 @@
 
 #include "gui/debug_log.h"
 #include "gui/overlays.h"
+#include "gui/pin_window.h"
 #include "gui/runtime.h"
 #include "gui/screenshot_naming.h"
 #include "gui/theme.h"
+#include "gui/widgets.h"
 #include "screenshot/capture.h"
 #include "screenshot/image_io.h"
 #include "screenshot/stitch.h"
@@ -37,15 +39,28 @@ constexpr UINT kTimerTick = 1;
 constexpr int kTickMs = 30;
 constexpr int kTickQuietMs = 120;
 constexpr int kQuietLimit = 12;
-constexpr UINT_PTR kHotSave = 0x5000;    // Enter
-constexpr UINT_PTR kHotCancel = 0x5001;  // Esc
 
-constexpr int kBarH = 40;      // 提示条高（逻辑像素）
-constexpr int kBarW = 480;     // 提示条宽（逻辑像素）
+// 会话热键（3.33.3，与普通截图覆盖层对齐）：Enter / Ctrl+C 复制、Ctrl+S 另存为、
+// Ctrl+T 贴图、Esc 取消。
+// **只许占用「页面上不用于滚动的键」**：PageDown / PageUp / 空格 / 方向键 / Home / End
+// 是用户滚页面要用的，一个都不能注册 —— 注册了就轮到我们先吃，页面翻不动。
+// Enter / Esc 是硬要求（注册失败即启动失败）；Ctrl+S / Ctrl+T 是 best-effort
+// （被别的软件占用时只记日志，按钮照样能用），否则一个第三方软件的占用就能让长截图起不来。
+constexpr UINT_PTR kHotCopy = 0x5000;    // Enter
+constexpr UINT_PTR kHotCancel = 0x5001;  // Esc
+constexpr UINT_PTR kHotSaveAs = 0x5002;  // Ctrl+S
+constexpr UINT_PTR kHotPin = 0x5003;     // Ctrl+T
+
+constexpr int kBarH = 40;      // 操作条高（逻辑像素）
+constexpr int kBarW = 600;     // 操作条宽（逻辑像素）
+constexpr int kBarBtnH = 28;   // 条上按钮高（与覆盖层工具栏 30px 级同款）
 constexpr int kViewW = 140;    // 缩略图条宽（逻辑像素）
 constexpr int kThumbMaxRows = 4000;  // 缩略图行上限（预览条放得下的量）
 
 const wchar_t* kScrollClass = L"dormouse.screenshot_scroll";
+
+// 操作条按钮命令（语义与覆盖层 finish_copy / finish_save / finish_pin / request_cancel 对齐）。
+enum BarCmd { kCmdCopy = 1, kCmdSaveAs, kCmdPin, kCmdClose };
 
 struct Session {
   bool on = false;
@@ -64,13 +79,20 @@ struct Session {
   int tcap = 0;
   int quiet = 0;  // 连续无变化 tick 数
   Options opt{};
-  bool saving = false;  // 保存进行中（防 Enter 连按）
-  // 提示条 / 预览条几何（绘制与命中共用一份）。
+  bool busy = false;  // 输出动作进行中（防连按 / 防定时器与对话框并发抓帧）
+  // 操作条 / 预览条几何（绘制与命中共用一份）。
   int bar_w = 0;
   int bar_h = 0;
   int view_w = 0;
   int view_h = 0;
-  Gdiplus::Rect bar_btn;  // 保存按钮命中区
+  // 操作条按钮表：**画在哪就能点哪**（与覆盖层 layout_toolbar/hit_toolbar 同一约定）。
+  struct BarItem {
+    gui::RectF rect;
+    int cmd = 0;
+  };
+  std::vector<BarItem> bar_items;
+  int bar_hover = -1;
+  int bar_text_right = 0;  // 状态文字可用的右边界（layout_bar 算，绘制用）
   std::vector<screenshot::MonitorTile> tiles;  // begin 时抓一次拿 DPI
 };
 
@@ -192,7 +214,16 @@ void tick() {
   }
 }
 
-// ── 保存 / 取消 ──
+// ── 输出 / 取消 ──
+//
+// 三条输出去向与普通截图覆盖层逐条对齐（3.33.3）：
+//   复制   = 写剪贴板，also_save 打开时顺带按模板落盘   —— 覆盖层 finish_copy
+//   另存为 = 弹「另存为」对话框选路径，取消不结束会话   —— 覆盖层 finish_save
+//   贴图   = 直接建贴图窗口，不落盘                     —— 覆盖层 finish_pin
+//
+// 为什么先拷一份「最终图像」而不是直接调 stitch_finish：那个会改写 State（把扣住的页脚
+// 真正补进画布）。用户在「另存为」里点一次取消，会话就再也接不上 —— rows 被补齐之后继续
+// 拼接必然重复或错位。这里只读地合成，取消后会话照常滚动。
 
 // 收尾只认 frame：它的 WM_DESTROY 会连带销毁 bar / view（见 scroll_proc）。
 // 曾经这里只销毁 frame 而把 bar / view 的句柄直接置空 —— 结果每次会话结束都会在屏幕上
@@ -201,52 +232,163 @@ void finish_session() {
   if (g.frame != nullptr && ::IsWindow(g.frame)) ::DestroyWindow(g.frame);
 }
 
-void do_save() {
-  if (g.saving || !g.on) return;
-  g.saving = true;
-  ::KillTimer(g.frame, kTimerTick);
-
-  // 补上扣住的页脚，再落盘。
-  screenshot::stitch::stitch_finish(g.st);
+// 画布 + 被扣住的页脚 = 用户看到的最终长图（stitch_finish 的只读版本）。
+bool build_final_image(std::vector<uint32_t>& out, int* out_rows) {
   const int w = g.w;
-  const int rows = g.st.rows;
-  if (rows <= g.h) {
-    gui::toast_queue().push("长截图内容太少，已取消", Tone::Neutral);
-    g.saving = false;
-    finish_session();
+  if (w <= 0 || g.st.rows <= 0 || g.st.canvas.empty()) return false;
+  const int rest = g.st.rows - g.st.pos;
+  const bool tail = !g.st.lost && rest >= 0 && rest < g.h;
+  const int extra = tail ? (g.h - rest) : 0;
+  const int rows = g.st.rows + extra;
+  out.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(rows));
+  const std::size_t pitch = static_cast<std::size_t>(w);
+  std::memcpy(out.data(), g.st.canvas.data(), pitch * g.st.rows * sizeof(uint32_t));
+  if (extra > 0) {
+    std::memcpy(out.data() + pitch * g.st.rows, g.st.last_frame.data() + pitch * rest,
+                pitch * extra * sizeof(uint32_t));
+  }
+  if (out_rows != nullptr) *out_rows = rows;
+  return true;
+}
+
+// 只拼了一帧就算「没内容」：与 begin() 的 32×32 下限同一个口径，输出没有意义。
+bool final_image_ready(std::vector<uint32_t>& img, int* rows) {
+  if (!build_final_image(img, rows)) return false;
+  if (*rows <= g.h) {
+    gui::toast_queue().push("长截图内容太少，再滚一点再输出", Tone::Neutral);
+    return false;
+  }
+  return true;
+}
+
+void do_copy() {
+  if (!g.on || g.busy) return;
+  g.busy = true;
+  std::vector<uint32_t> img;
+  int rows = 0;
+  if (!final_image_ready(img, &rows)) {
+    g.busy = false;
     return;
   }
-
-  const std::wstring target = screenshot::image_io::resolve_target(g.opt.save_dir,
-                                                                   g.opt.name_template,
-                                                                   g.opt.format);
-  std::string error;
-  const bool saved = screenshot::image_io::save_bgra(
-      target, g.st.canvas.data(), w, rows, w * 4, g.opt.format, g.opt.jpeg_quality, error);
-  bool copied = false;
+  const int w = g.w;
   std::string copy_error;
-  if (saved || g.opt.also_save) {
-    copied = screenshot::image_io::copy_bgra(nullptr, g.st.canvas.data(), w, rows, w * 4,
-                                             copy_error);
+  const bool copied =
+      screenshot::image_io::copy_bgra(nullptr, img.data(), w, rows, w * 4, copy_error);
+  std::wstring saved_path;
+  std::string save_error;
+  if (g.opt.also_save) {
+    const std::wstring target = screenshot::image_io::resolve_target(
+        g.opt.save_dir, g.opt.name_template, g.opt.format);
+    if (screenshot::image_io::save_bgra(target, img.data(), w, rows, w * 4, g.opt.format,
+                                        g.opt.jpeg_quality, save_error)) {
+      saved_path = target;
+    }
   }
-  if (saved && copied) {
-    gui::toast_queue().push("长截图已保存并复制：" + to_utf8(target), Tone::Success);
-  } else if (saved) {
-    gui::toast_queue().push("长截图已保存（剪贴板写入失败：" + copy_error + "）", Tone::Caution);
-  } else if (copied) {
-    gui::toast_queue().push("已复制，但保存失败：" + error, Tone::Danger);
+  g.busy = false;
+  if (!copied) {
+    // 失败就把会话留着：用户还能重按一次或改用「保存为」。
+    gui::toast_queue().push("长截图复制失败：" + copy_error, Tone::Danger);
+    return;
+  }
+  if (g.opt.also_save && saved_path.empty()) {
+    gui::toast_queue().push("已复制，但保存失败：" + save_error, Tone::Caution);
+  } else if (!saved_path.empty()) {
+    gui::toast_queue().push("长截图已复制并保存：" + to_utf8(saved_path), Tone::Success);
   } else {
-    gui::toast_queue().push("长截图保存失败：" + (error.empty() ? copy_error : error), Tone::Danger);
+    gui::toast_queue().push("长截图已复制到剪贴板", Tone::Success);
   }
-  g.saving = false;
   finish_session();
 }
 
+// 弹模态对话框（另存为 / 放弃确认）之前必须做的两件事，作用域结束自动恢复：
+//   1) 停抓帧 —— 对话框自己泵消息，30ms 一拍的定时器会把对话框本身拼进画布（永久污染）；
+//   2) 摘掉会话热键 —— 否则 Esc / Enter 会被我们的 RegisterHotKey 吃掉，对话框里既不能
+//      回车确认也不能 Esc 取消，用户会以为对话框卡死了（实测复现：Esc 反而把会话语义
+//      当成「取消长截图」，一次按键同时打两个目标）。
+struct ModalPause {
+  HWND frame = nullptr;
+  explicit ModalPause() {
+    if (!g.on || g.frame == nullptr || !::IsWindow(g.frame)) return;
+    frame = g.frame;
+    ::KillTimer(frame, kTimerTick);
+    ::UnregisterHotKey(frame, kHotCopy);
+    ::UnregisterHotKey(frame, kHotCancel);
+    ::UnregisterHotKey(frame, kHotSaveAs);
+    ::UnregisterHotKey(frame, kHotPin);
+  }
+  ~ModalPause() {
+    if (frame == nullptr || !::IsWindow(frame)) return;
+    // 恢复失败无所谓：按钮仍然可用，且会话很快就结束。
+    ::RegisterHotKey(frame, kHotCopy, 0, VK_RETURN);
+    ::RegisterHotKey(frame, kHotCancel, 0, VK_ESCAPE);
+    ::RegisterHotKey(frame, kHotSaveAs, MOD_CONTROL, 'S');
+    ::RegisterHotKey(frame, kHotPin, MOD_CONTROL, 'T');
+    ::SetTimer(frame, kTimerTick, kTickMs, nullptr);
+  }
+};
+
+void do_save_as() {
+  if (!g.on || g.busy) return;
+  std::vector<uint32_t> img;
+  int rows = 0;
+  if (!final_image_ready(img, &rows)) return;
+  const int w = g.w;
+  std::wstring dir = g.opt.save_dir;
+  if (dir.empty()) dir = screenshot::image_io::pictures_dir();
+  const std::wstring suggested =
+      screenshot::image_io::default_path(dir, g.opt.name_template, g.opt.format);
+  std::wstring path;
+  std::string error;
+  bool saved = false;
+  {
+    g.busy = true;
+    ModalPause pause;
+    path = screenshot::image_io::ask_save_path(g.frame, suggested, g.opt.format);
+    if (!path.empty()) {
+      saved = screenshot::image_io::save_bgra(path, img.data(), w, rows, w * 4, g.opt.format,
+                                              g.opt.jpeg_quality, error);
+    }
+    g.busy = false;
+  }
+  if (path.empty()) return;  // 取消不是错误，会话继续
+  if (!saved) {
+    gui::toast_queue().push("长截图保存失败：" + error, Tone::Danger);
+    return;
+  }
+  gui::toast_queue().push("长截图已保存：" + to_utf8(path), Tone::Success);
+  finish_session();
+}
+
+void do_pin() {
+  if (!g.on || g.busy) return;
+  std::vector<uint32_t> img;
+  int rows = 0;
+  if (!final_image_ready(img, &rows)) return;
+  const int w = g.w;
+  const POINT at{g.sel.left, g.sel.top};  // 贴图落在选区原位（finish_session 之后 g.sel 还在，但不依赖它）
+  gui::pin_window::Options po;
+  po.topmost = g.opt.pin_top;
+  po.show_border = g.opt.pin_border;
+  // 顺序与覆盖层 finish_pin 同理：**先**收起会话窗口再建贴图 —— 会话窗口是 TOPMOST，
+  // 它销毁时的激活变化会把先建好的贴图压到下面。
+  finish_session();
+  std::string error;
+  if (!gui::pin_window::show_pin(img.data(), w, rows, w * 4, at, po, error)) {
+    gui::toast_queue().push("贴图失败：" + error, Tone::Danger);
+  }
+}
+
 void do_cancel() {
-  if (!g.on) return;
-  if (g.st.rows > g.h) {
+  if (!g.on || g.busy) return;  // busy = 已有模态对话框在跑，别在对话框上再叠一个
+  // 与覆盖层的 request_cancel 对齐：只在**已有内容**且用户没关掉确认时才问，
+  // 默认按钮是「否」（误按 Enter 不会把成果丢掉）。
+  if (g.opt.exit_ask && g.st.rows > g.h) {
     const std::wstring msg = L"已拼接 " + std::to_wstring(g.st.rows) + L" 行，放弃？";
-    const int btn = ::MessageBoxW(g.frame, msg.c_str(), L"长截图", MB_YESNO | MB_ICONQUESTION);
+    g.busy = true;
+    ModalPause pause;  // 确认框是模态的：抓帧与热键都要临时让路（见 ModalPause 注释）
+    const int btn = ::MessageBoxW(g.frame, msg.c_str(), L"长截图",
+                                  MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+    g.busy = false;
     if (btn != IDYES) return;
   }
   finish_session();
@@ -278,69 +420,95 @@ void draw_frame(HDC dc) {
   }
 }
 
+const char* bar_cmd_label(int cmd) {
+  switch (cmd) {
+    case kCmdCopy:
+      return "复制";
+    case kCmdSaveAs:
+      return "保存为";
+    case kCmdPin:
+      return "贴图";
+    case kCmdClose:
+      return "关闭";
+    default:
+      return "";
+  }
+}
+
+// 操作条布局：按钮**从右往左**排，复制落在最右端（与覆盖层工具栏的次序一致）。
+// 画与命中都只认这一份表 —— 「画在哪就能点哪」，别在两处各算一遍几何。
+void layout_bar() {
+  g.bar_items.clear();
+  const int bh = scaled(kBarBtnH);
+  const int by = (g.bar_h - bh) / 2;
+  int bx = g.bar_w - scaled(10);
+  const struct {
+    int cmd;
+    int w;
+  } defs[] = {{kCmdCopy, 48}, {kCmdSaveAs, 62}, {kCmdPin, 48}, {kCmdClose, 48}};
+  for (const auto& d : defs) {
+    const int bw = scaled(d.w);
+    bx -= bw;
+    g.bar_items.push_back(
+        {gui::RectF(static_cast<float>(bx), static_cast<float>(by), static_cast<float>(bw),
+                    static_cast<float>(bh)),
+         d.cmd});
+    bx -= scaled(6);
+  }
+  g.bar_text_right = bx;  // 状态文字可用的右边界
+}
+
 void draw_bar(HDC dc) {
   Gdiplus::Graphics gfx(dc);
-  const int w = g.bar_w;
-  const int h = g.bar_h;
-  const Gdiplus::Color bg(235, 30, 30, 40);
-  const Gdiplus::Color edge(255, 80, 84, 96);
-  const Gdiplus::Color warn(255, 255, 152, 80);
-  const Gdiplus::Color note(255, 184, 188, 200);
-  const Gdiplus::Color accent(255, 79, 195, 247);
-  const Gdiplus::Color accent_text(255, 30, 30, 34);
+  const gui::Palette& p = gui::current_palette();
+  const float w = static_cast<float>(g.bar_w);
+  const float h = static_cast<float>(g.bar_h);
+  const float radius = static_cast<float>(scaled(10));
+  // 卡片 + 描边：与覆盖层 draw_toolbar 完全同一套（不透明 —— 浮在任意页面内容上，
+  // 半透明会让下方彩色内容影响文字可读性）。圆角靠窗口 region 成形（见 create_windows），
+  // 这里是独立顶层窗口，直接画圆角会在四角留下未绘制的像素。
+  const gui::RectF card(0.0f, 0.0f, w, h);
+  fill_rounded_safe(&gfx, card, p.layer, radius);
+  draw_rounded_stroke(&gfx, card, p.stroke_card, radius);
 
-  Gdiplus::SolidBrush bg_brush(bg);
-  gfx.FillRectangle(&bg_brush, 0, 0, w, h);
-  Gdiplus::Pen edge_pen(edge, 1.0f);
-  gfx.DrawRectangle(&edge_pen, Gdiplus::Rect(0, 0, w - 1, h - 1));
-
-  // 状态文字
-  std::wstring text;
-  Gdiplus::Color color = note;
+  // 状态文字：滚太快 → caution；正常 → 次级文字色
+  std::string text;
+  const gui::Color* color = &p.text_secondary;
   if (g.st.lost) {
-    text = L"滚得太快了，往回滚一点";
-    color = warn;
+    text = "滚得太快了，往回滚一点";
+    color = &p.caution;
   } else if (g.st.full) {
-    text = L"已达最大长度（Enter 保存 / Esc 取消）";
+    text = "已达最大长度 · Enter 复制 / Esc 取消";
   } else if (g.st.rows <= g.h) {
-    text = L"滚动页面拼接，Enter 保存 / Esc 取消";
+    text = "滚动页面拼接 · Enter 复制 / Esc 取消";
   } else {
-    text = L"已拼接 " + std::to_wstring(g.st.rows) + L" 行 · Enter 保存 / Esc 取消";
+    text = "已拼接 " + std::to_string(g.st.rows) + " 行 · Enter 复制 / Esc 取消";
   }
-  Gdiplus::Font font(L"Microsoft YaHei UI", 13.0f * dpi_scale(), Gdiplus::FontStyleRegular,
-                     Gdiplus::UnitPixel);
-  Gdiplus::SolidBrush text_brush(color);
-  Gdiplus::StringFormat fmt;
-  fmt.SetAlignment(Gdiplus::StringAlignmentNear);
-  fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-  gfx.DrawString(text.c_str(), -1, &font,
-                 Gdiplus::PointF(static_cast<Gdiplus::REAL>(scaled(12)), 0.0f), &fmt, &text_brush);
+  const float text_x = static_cast<float>(scaled(14));
+  const float text_w = static_cast<float>(g.bar_text_right) - text_x;
+  if (text_w > 8.0f) {
+    draw_text(&gfx, ellipsize(text, 0, text_w), text_x, 0.0f, 0, *color, true, h);
+  }
 
-  // 保存按钮（右侧）
-  const int bw = scaled(64);
-  const int bh = scaled(28);
-  const int bx = w - scaled(12) - bw;
-  const int by = (h - bh) / 2;
-  const bool disabled = g.st.lost || g.st.full;
-  Gdiplus::SolidBrush btn_brush(disabled ? note : accent);
-  gfx.FillRectangle(&btn_brush, bx, by, bw, bh);
-  Gdiplus::SolidBrush btn_text_brush(disabled ? Gdiplus::Color(235, 60, 62, 70) : accent_text);
-  Gdiplus::Font btn_font(L"Microsoft YaHei UI", 12.0f * dpi_scale(), Gdiplus::FontStyleRegular,
-                         Gdiplus::UnitPixel);
-  fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-  gfx.DrawString(L"保存", -1, &btn_font,
-                 Gdiplus::RectF(static_cast<Gdiplus::REAL>(bx), static_cast<Gdiplus::REAL>(by),
-                                static_cast<Gdiplus::REAL>(bw), static_cast<Gdiplus::REAL>(bh)),
-                 &fmt, &btn_text_brush);
-  g.bar_btn = Gdiplus::Rect(bx, by, bw, bh);
+  // 按钮：hover 提亮（与覆盖层 toolbar 同一组色），文字居中
+  for (std::size_t i = 0; i < g.bar_items.size(); ++i) {
+    const Session::BarItem& item = g.bar_items[i];
+    if (g.bar_hover == static_cast<int>(i)) {
+      fill_rounded_safe(&gfx, item.rect, p.control_hover, static_cast<float>(scaled(5)));
+    }
+    const std::string label = bar_cmd_label(item.cmd);
+    const float lw = measure_text(label, 0);
+    draw_text(&gfx, label, item.rect.x + (item.rect.w - lw) / 2.0f, item.rect.y, 0, p.text_primary,
+              true, item.rect.h);
+  }
 }
 
 void draw_view(HDC dc) {
   const int w = g.view_w;
   const int h = g.view_h;
+  const gui::Palette& p = gui::current_palette();
   Gdiplus::Graphics gfx(dc);
-  Gdiplus::SolidBrush bg(Gdiplus::Color(235, 30, 30, 40));
-  gfx.FillRectangle(&bg, 0, 0, w, h);
+  fill_rect(&gfx, gui::RectF(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)), p.layer);
 
   const int shown = std::min(g.trows, h);
   if (shown > 0 && !g.thumb.empty()) {
@@ -357,23 +525,15 @@ void draw_view(HDC dc) {
   if (!g.st.lost && g.st.rows > 0 && g.trows > 0) {
     const int y = static_cast<int>(static_cast<double>(g.st.pos) * g.trows / g.st.rows);
     if (y >= 0 && y < h) {
-      Gdiplus::Pen pen(Gdiplus::Color(255, 79, 195, 247), 2.0f);
-      gfx.DrawLine(&pen, 0.0f, static_cast<Gdiplus::REAL>(y), static_cast<Gdiplus::REAL>(w),
-                   static_cast<Gdiplus::REAL>(y));
+      fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(y), static_cast<float>(w), 2.0f),
+                p.accent);
     }
   }
-  // 高度读数
-  std::wstring label = std::to_wstring(g.st.rows) + L" px";
-  Gdiplus::Font font(L"Microsoft YaHei UI", 11.0f * dpi_scale(), Gdiplus::FontStyleRegular,
-                     Gdiplus::UnitPixel);
-  Gdiplus::SolidBrush brush(Gdiplus::Color(255, 184, 188, 200));
-  Gdiplus::StringFormat fmt;
-  fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
-  fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-  gfx.DrawString(label.c_str(), -1, &font,
-                 Gdiplus::RectF(0.0f, static_cast<Gdiplus::REAL>(h - scaled(18)),
-                                static_cast<Gdiplus::REAL>(w), static_cast<Gdiplus::REAL>(scaled(16))),
-                 &fmt, &brush);
+  // 高度读数（贴底居中）
+  const std::string label = std::to_string(g.st.rows) + " px";
+  const float lw = measure_text(label, 5);
+  draw_text(&gfx, label, (static_cast<float>(w) - lw) / 2.0f, static_cast<float>(h - scaled(20)), 5,
+            p.text_secondary, false, 0.0f);
 }
 
 // ── 窗口过程 ──
@@ -405,25 +565,76 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     ::EndPaint(h, &ps);
     return 0;
   }
+  // 操作条：悬停提亮 + 点击分发（命中只认 layout_bar 那一份几何）
+  if (h == g.bar && m == WM_MOUSEMOVE) {
+    TRACKMOUSEEVENT tme{};
+    tme.cbSize = sizeof(tme);
+    tme.dwFlags = TME_LEAVE;
+    tme.hwndTrack = h;
+    ::TrackMouseEvent(&tme);
+    const float px = static_cast<float>(static_cast<short>(LOWORD(lp)));
+    const float py = static_cast<float>(static_cast<short>(HIWORD(lp)));
+    int hover = -1;
+    for (std::size_t i = 0; i < g.bar_items.size(); ++i) {
+      if (g.bar_items[i].rect.contains(px, py)) {
+        hover = static_cast<int>(i);
+        break;
+      }
+    }
+    if (hover != g.bar_hover) {
+      g.bar_hover = hover;
+      invalidate_bar();
+    }
+    return 0;
+  }
+  if (h == g.bar && m == WM_MOUSELEAVE) {
+    if (g.bar_hover != -1) {
+      g.bar_hover = -1;
+      invalidate_bar();
+    }
+    return 0;
+  }
   if (h == g.bar && m == WM_LBUTTONUP) {
-    const POINT p{static_cast<short>(LOWORD(lp)), static_cast<short>(HIWORD(lp))};
-    if (g.bar_btn.Contains(p.x, p.y)) {
-      do_save();
+    const float px = static_cast<float>(static_cast<short>(LOWORD(lp)));
+    const float py = static_cast<float>(static_cast<short>(HIWORD(lp)));
+    for (const Session::BarItem& item : g.bar_items) {
+      if (!item.rect.contains(px, py)) continue;
+      switch (item.cmd) {
+        case kCmdCopy:
+          do_copy();
+          return 0;
+        case kCmdSaveAs:
+          do_save_as();
+          return 0;
+        case kCmdPin:
+          do_pin();
+          return 0;
+        case kCmdClose:
+          do_cancel();
+          return 0;
+        default:
+          return 0;
+      }
     }
     return 0;
   }
   if (h == g.frame) {
     switch (m) {
       case WM_HOTKEY:
-        if (wp == kHotSave) do_save();
+        // 与覆盖层同一张表：Enter / Ctrl+C = 复制，Ctrl+S = 另存为，Ctrl+T = 贴图，Esc = 取消。
+        if (wp == kHotCopy) do_copy();
+        if (wp == kHotSaveAs) do_save_as();
+        if (wp == kHotPin) do_pin();
         if (wp == kHotCancel) do_cancel();
         return 0;
       case WM_TIMER:
         if (wp == kTimerTick) tick();
         return 0;
       case WM_DESTROY: {
-        ::UnregisterHotKey(h, kHotSave);
+        ::UnregisterHotKey(h, kHotCopy);
         ::UnregisterHotKey(h, kHotCancel);
+        ::UnregisterHotKey(h, kHotSaveAs);
+        ::UnregisterHotKey(h, kHotPin);
         // 提示条与缩略图条一并销毁：它们是独立顶层窗口，只销毁 frame 会把这两块
         // 界面永久留在屏幕上（曾经每次会话结束都泄漏两个窗口）。
         const HWND bar = g.bar;
@@ -444,7 +655,9 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g.frame = nullptr;
         g.on = false;
         g.quiet = 0;
-        g.saving = false;
+        g.busy = false;
+        g.bar_items.clear();
+        g.bar_hover = -1;
         gui::runtime::invalidate();
         return 0;
       }
@@ -503,35 +716,53 @@ bool create_windows(const RECT& sel, std::string& error) {
   ::SetWindowRgn(g.frame, ring, TRUE);
   // 自身永不出现在抓屏里（会话持续抓屏，没有「先抓后画」可依赖）。
   ::SetWindowDisplayAffinity(g.frame, WDA_EXCLUDEFROMCAPTURE);
-  // Enter/Esc 走系统热键：会话是模态操作，期间 Enter=保存、Esc=取消，
-  // 与页面文本输入互斥（滚动用滚轮不受影响）。
-  if (!::RegisterHotKey(g.frame, kHotSave, 0, VK_RETURN)) {
-    error = "保存热键（Enter）注册失败，可能被别的程序占用";
+  // 键位（3.33.3 与覆盖层对齐）：Enter / Ctrl+C = 复制，Ctrl+S = 另存为，Ctrl+T = 贴图，
+  // Esc = 取消。Enter / Esc 是硬要求 —— 注册失败就直接放弃会话并说清真因；
+  // Ctrl+S / Ctrl+T 是 best-effort：被别的软件占了也不能让长截图起不来，只记一行日志。
+  if (!::RegisterHotKey(g.frame, kHotCopy, 0, VK_RETURN)) {
+    error = "复制热键（Enter）注册失败，可能被别的程序占用";
     return false;
   }
   if (!::RegisterHotKey(g.frame, kHotCancel, 0, VK_ESCAPE)) {
-    ::UnregisterHotKey(g.frame, kHotSave);
+    ::UnregisterHotKey(g.frame, kHotCopy);
     error = "取消热键（Esc）注册失败，可能被别的程序占用";
     return false;
   }
+  if (!::RegisterHotKey(g.frame, kHotSaveAs, MOD_CONTROL, 'S')) {
+    debug_log::append(L"screenshot.log", "scroll: Ctrl+S 注册失败（按钮仍可用）");
+  }
+  if (!::RegisterHotKey(g.frame, kHotPin, MOD_CONTROL, 'T')) {
+    debug_log::append(L"screenshot.log", "scroll: Ctrl+T 注册失败（按钮仍可用）");
+  }
 
-  // 提示条：选区下方，空间不够翻到上方，再不够塞进选区内部（覆盖层锚定同款回退）。
+  // 操作条：选区下方，空间不够翻到上方，再不够塞进选区内部（覆盖层锚定同款回退）。
+  // 宽度下限按按钮总宽算 —— 选区很窄时宁可溢出一点，也不能把按钮挤没（那是唯一的输出入口）。
   const int gap = scaled(8);
-  const int bar_w = std::min(scaled(kBarW), g.w);
   const int bar_h = scaled(kBarH);
+  const int bar_min = scaled(48 + 62 + 48 + 48 + 3 * 6 + 20);  // 四个按钮 + 间距 + 边距
+  const int bar_w = std::min(std::max(scaled(kBarW), bar_min), std::max(vw, bar_min));
   int bar_x = sel.left;
   int bar_y = sel.bottom + gap;
   if (bar_y + bar_h > vr.bottom) bar_y = sel.top - gap - bar_h;
   if (bar_y < vr.top) bar_y = sel.top + (g.h - bar_h) / 2;
+  if (bar_x + bar_w > vr.right) bar_x = vr.right - bar_w;
+  if (bar_x < vr.left) bar_x = vr.left;
   g.bar_w = bar_w;
   g.bar_h = bar_h;
-  g.bar_btn = Gdiplus::Rect();
-  // 提示条要收点击（保存按钮），所以不加 WS_EX_TRANSPARENT；NOACTIVATE 保证点了也不抢焦点。
+  layout_bar();
+  // 操作条要收点击（四个按钮），所以不加 WS_EX_TRANSPARENT；NOACTIVATE 保证点了也不抢焦点。
   g.bar = ::CreateWindowExW(kFloatEx, kScrollClass, L"", WS_POPUP, bar_x, bar_y, bar_w, bar_h,
                             nullptr, nullptr, nullptr, nullptr);
   if (g.bar == nullptr) {
-    error = "长截图提示条创建失败";
+    error = "长截图操作条创建失败";
     return false;
+  }
+  // 圆角靠 region 成形：这是独立顶层窗口（不像覆盖层画在整屏后备位图上），
+  // 直接画圆角会在四角留下未绘制像素。
+  {
+    const int r = scaled(10);
+    HRGN bar_region = ::CreateRoundRectRgn(0, 0, bar_w + 1, bar_h + 1, r * 2, r * 2);
+    if (bar_region != nullptr) ::SetWindowRgn(g.bar, bar_region, TRUE);
   }
   ::SetWindowDisplayAffinity(g.bar, WDA_EXCLUDEFROMCAPTURE);
 
@@ -573,7 +804,9 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   g.thumb.assign(static_cast<std::size_t>(g.tw) * g.tcap, 0);
   g.trows = 0;
   g.quiet = 0;
-  g.saving = false;
+  g.busy = false;
+  g.bar_hover = -1;
+  g.bar_items.clear();
 
   // 抓一次全屏拿显示器清单（DPI scale 用）+ 首帧（此刻页面与刚才的截图一致）。
   {
@@ -615,7 +848,7 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
     debug_log::append(L"screenshot.log", line);
   }
   g.on = true;
-  gui::toast_queue().push("长截图：滚动页面拼接，Enter 保存 / Esc 取消", Tone::Neutral);
+  gui::toast_queue().push("长截图：滚动页面拼接，Enter 复制 / Esc 取消", Tone::Neutral);
   gui::runtime::invalidate();
   return true;
 }

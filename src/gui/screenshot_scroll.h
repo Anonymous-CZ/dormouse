@@ -7,9 +7,11 @@
 // 窗口结构（sniplite 同款）：
 //   · frame：全屏 WS_POPUP，环形 region（全屏减选区内孔）—— 选区内的鼠标
 //     穿透到目标页面继续滚动，选区外被拦截防误点；MA_NOACTIVATE 不抢焦点；
-//     Enter/Esc 走 RegisterHotKey（模态语义：会话期间 Enter=保存、Esc=取消，
-//     与页面文本输入互斥 —— 长截图是显式模态操作）。
-//   · bar：选区下方的提示条（状态文字 + 保存按钮）。
+//     键位走 RegisterHotKey（3.33.3 起与覆盖层对齐：Enter / Ctrl+C = 复制，
+//     Ctrl+S = 另存为，Ctrl+T = 贴图，Esc = 取消）。**只占用页面上不用于滚动的键**：
+//     PageDown / PageUp / 空格 / 方向键 / Home / End 一律留给正在滚动的页面。
+//   · bar：选区下方的操作条（状态文字 + 复制 / 保存为 / 贴图 / 关闭，视觉与覆盖层
+//     工具栏同一套卡片 + 按钮样式）。
 //   · view：选区右缘的缩略图预览条（拼接进度 + 实时高度读数）。
 //
 // 抓屏不走 screenshot::take（整虚屏 20~60ms，30ms 轮询下会卡 UI 线程），
@@ -36,7 +38,10 @@ struct Options {
   int name_template = 0;  // 0..6（见 gui/screenshot_naming.h）
   screenshot_naming::Format format = screenshot_naming::Format::Png;
   int jpeg_quality = 90;
-  bool also_save = false;  // 复制到剪贴板时同时落盘
+  bool also_save = false;   // 复制到剪贴板时同时落盘（与覆盖层的 finish_copy 同语义）
+  bool pin_top = true;      // 贴图恒置顶
+  bool pin_border = true;   // 贴图悬停时画高亮边框
+  bool exit_ask = true;     // Esc / 关闭时若已拼接内容要先确认（与覆盖层 exit_ask 同语义）
 };
 
 // 开始长截图会话（sel = 选区，虚屏物理像素坐标）。失败返回 false 并填 error。

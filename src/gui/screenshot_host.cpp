@@ -238,6 +238,10 @@ void begin_scroll_session() {
   opt.format = screenshot_naming::format_at(st->screenshot.format);
   opt.jpeg_quality = st->screenshot.jpeg_quality;
   opt.also_save = st->screenshot.also_save;
+  // 与覆盖层共用同一批设置项（3.33.3）：贴图是否置顶 / 画边框、退出前是否确认。
+  opt.pin_top = st->screenshot.pin_top;
+  opt.pin_border = st->screenshot.pin_border;
+  opt.exit_ask = st->screenshot.exit_ask;
   std::string error;
   if (!screenshot_scroll::begin(sel, opt, error)) {
     push_toast(error.empty() ? "长截图启动失败" : error, Tone::Danger);

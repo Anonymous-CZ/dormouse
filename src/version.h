@@ -159,9 +159,12 @@
 // 3.33.x 长截图触发改为「框选后在选区内滚动滚轮」（不再等截图完成后 3 秒，也不再装全局
 //        钩子）；并修「会话起来后滚不动」：会话窗口补 WS_EX_NOACTIVATE / MA_NOACTIVATE
 //        （WM_MOUSEWHEEL 只发给前台/焦点窗口），会话结束一并销毁提示条与缩略图条。
+//        操作条与快捷键向普通截图看齐：复制 / 保存为 / 贴图 / 关闭四个按钮，
+//        Enter 或 Ctrl+C 复制、Ctrl+S 保存为、Ctrl+T 贴图、Esc 取消（滚页用的
+//        PageDown / 空格 / 方向键仍留给页面）。
 #pragma once
 
-#define DORMOUSE_VERSION "3.33.2"
+#define DORMOUSE_VERSION "3.33.3"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

@@ -453,8 +453,8 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
                    screenshot_page_cmd(kShotSlotExitAsk));
   y += 56;
   draw_toggle_line(fc, l_x, y, l_w, "框选后在选区内滚动拼接成长图",
-                   "框好选区后，把光标放在选区里滚动滚轮即进入长截图拼接（Enter 保存 / Esc 取消）；"
-                   "不滚动就是普通截图",
+                   "框好选区后，把光标放在选区里滚动滚轮即进入长截图拼接，"
+                   "Enter 复制 / Ctrl+S 保存为 / Ctrl+T 贴图 / Esc 取消；不滚动就是普通截图",
                    sc.long_on_scroll, screenshot_page_cmd(kShotSlotLongOnScroll));
   y += 56;
   draw_toggle_line(fc, l_x, y, l_w, "全屏程序在前台时让出热键",
