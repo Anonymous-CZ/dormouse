@@ -153,6 +153,18 @@ float dpi_scale() {
 
 int scaled(int v) { return static_cast<int>(std::lround(v * dpi_scale())); }
 
+// 只有**与选区重叠**的会话窗口才需要把自己排除出抓屏（3.33.7）。
+//
+// 抓帧只 BitBlt 选区，落在选区外的窗口本来就入不了镜；而 WDA_EXCLUDEFROMCAPTURE 有个
+// 副作用：窗口在**靠抓屏的显示链**上都不可见 —— 远程桌面 / 投屏 / 第三方远控 / 系统放大镜
+// 全是这条路。对这类用户，「长截图的 UI 不见了」指的就是它们被整体滤掉了（截图本身照常）。
+// 所以只在被迫重叠时才设（选区几乎占满屏幕时，操作条会回退到选区内部）。
+void exclude_from_capture_if_overlapping(HWND hwnd, int x, int y, int w, int h, const RECT& sel) {
+  if (hwnd == nullptr) return;
+  const bool overlap = x < sel.right && x + w > sel.left && y < sel.bottom && y + h > sel.top;
+  if (overlap) ::SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+}
+
 void invalidate_frame() {
   if (g.frame != nullptr) ::InvalidateRect(g.frame, nullptr, FALSE);
 }
@@ -929,8 +941,9 @@ bool create_windows(const RECT& sel, std::string& error) {
   ::DeleteObject(all);
   ::DeleteObject(hole);
   ::SetWindowRgn(g.frame, ring, TRUE);
-  // 自身永不出现在抓屏里（会话持续抓屏，没有「先抓后画」可依赖）。
-  ::SetWindowDisplayAffinity(g.frame, WDA_EXCLUDEFROMCAPTURE);
+  // 这个窗口**不设** WDA_EXCLUDEFROMCAPTURE：它是环形（选区被 region 挖空），画笔画全在
+  // 选区之外，而抓帧只 BitBlt 选区 —— 从几何上就不会入镜。反过来，设了它会让窗口在
+  // 「靠抓屏的显示链」上（远程桌面 / 投屏 / 第三方远控）整体不可见（见下方 helper 注释）。
   // 键位：与覆盖层那张表逐条一致（文件头 kHot* 注释）。Enter / Esc 是硬要求 ——
   // 注册失败就直接放弃会话并说清真因；四个 Ctrl 组合是 best-effort：被别的软件占了
   // 也不能让长截图起不来，只记一行日志（按钮仍然可点）。
@@ -988,7 +1001,7 @@ bool create_windows(const RECT& sel, std::string& error) {
     HRGN bar_region = ::CreateRoundRectRgn(0, 0, bar_w + 1, bar_h + 1, r * 2, r * 2);
     if (bar_region != nullptr) ::SetWindowRgn(g.bar, bar_region, TRUE);
   }
-  ::SetWindowDisplayAffinity(g.bar, WDA_EXCLUDEFROMCAPTURE);
+  exclude_from_capture_if_overlapping(g.bar, bar_x, bar_y, bar_w, bar_h, sel);
 
   // 缩略图条：选区右缘，空间不够翻到左缘。
   const int view_w = scaled(kViewW);
@@ -1002,7 +1015,7 @@ bool create_windows(const RECT& sel, std::string& error) {
     error = "长截图预览条创建失败";
     return false;
   }
-  ::SetWindowDisplayAffinity(g.view, WDA_EXCLUDEFROMCAPTURE);
+  exclude_from_capture_if_overlapping(g.view, view_x, sel.top, view_w, g.h, sel);
   return true;
 }
 
@@ -1061,7 +1074,7 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   ::ShowWindow(g.view, SW_SHOWNA);
   invalidate_frame();  // 边框在 region 环上，必须明确重绘一次（否则首帧只有空白）
   ::SetTimer(g.frame, kTimerTick, kTickMs, nullptr);
-  // 诊断行：`fg_self=1` 说明激活权落到了本进程的会话窗口上 —— 那正是「长截图开着却
+  // 诊断行 1：`fg_self=1` 说明激活权落到了本进程的会话窗口上 —— 那正是「长截图开着却
   // 滚不动」的成因（WM_MOUSEWHEEL 只发给前台/焦点窗口）。修复后这里应恒为 0。
   {
     const HWND fg = ::GetForegroundWindow();
@@ -1069,6 +1082,29 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
     char line[96];
     std::snprintf(line, sizeof(line), "scroll begin sel=%ldx%ld fg_self=%d",
                   static_cast<long>(g.w), static_cast<long>(g.h), fg_self);
+    debug_log::append(L"screenshot.log", line);
+  }
+  // 诊断行 2：会话 UI 的实际几何（3.33.7）。用户报「操作条 / 预览条没出现」时靠这行分诊：
+  //   · 窗口矩形为 0 或落在虚屏之外 → 是我们自己的摆放 bug；
+  //   · 矩形正常 → 窗口画了但显示端看不到，多半是 WDA_EXCLUDEFROMCAPTURE 在**靠抓屏的
+  //     显示链**（远程桌面 / 投屏 / 第三方远控）上把这三个窗口整个滤掉了。
+  {
+    const RECT vr = screenshot::virtual_rect();
+    RECT br{};
+    RECT vwr{};
+    ::GetWindowRect(g.bar, &br);
+    ::GetWindowRect(g.view, &vwr);
+    char line[288];
+    std::snprintf(line, sizeof(line),
+                  "scroll ui dpi=%.2f vscr=(%ld,%ld,%ld,%ld) bar=(%ld,%ld,%ld,%ld) "
+                  "view=(%ld,%ld,%ld,%ld)",
+                  static_cast<double>(dpi_scale()), static_cast<long>(vr.left),
+                  static_cast<long>(vr.top), static_cast<long>(vr.right),
+                  static_cast<long>(vr.bottom), static_cast<long>(br.left),
+                  static_cast<long>(br.top), static_cast<long>(br.right - br.left),
+                  static_cast<long>(br.bottom - br.top), static_cast<long>(vwr.left),
+                  static_cast<long>(vwr.top), static_cast<long>(vwr.right - vwr.left),
+                  static_cast<long>(vwr.bottom - vwr.top));
     debug_log::append(L"screenshot.log", line);
   }
   g.on = true;

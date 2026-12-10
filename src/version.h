@@ -164,9 +164,11 @@
 //        Ctrl+T 或 Ctrl+P 贴图、Esc 取消（滚页用的 PageDown / 空格 / 方向键仍留给页面），
 //        按钮第二行直接印键位。滚太快时自动加密采样并在整个画布上重新对齐（不再非滚回原位），
 //        缩略图条可单击放大查看、按住拖动浏览，用来核对某一段有没有重复或错位。
+//        会话 UI 不再无条件排除出抓屏（只有与选区重叠时才排除）—— 之前远程桌面 / 投屏
+//        这类靠抓屏的显示链上整个 UI 都看不到；另补一行 `scroll ui` 几何日志便于分诊。
 #pragma once
 
-#define DORMOUSE_VERSION "3.33.6"
+#define DORMOUSE_VERSION "3.33.7"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"
