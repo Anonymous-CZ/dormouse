@@ -1,6 +1,9 @@
 ---
-description: 本地验收包规则：每完成一次功能或修复（且构建与 ctest 通过）后，必须用 Release 配置打一份 local-review 压缩包交给用户实测，并报告路径、版本号与校验和。
+description: 
 alwaysApply: true
+enabled: false
+updatedAt: 2026-12-09T08:44:35.545Z
+provider: 
 ---
 
 # 每次改完功能都要给本地验收包
