@@ -173,6 +173,7 @@ struct Session {
   void* anno_bits = nullptr;
   int anno_w = 0;
   int anno_h = 0;
+  bool anno_shown = false;  // 只在可见性变化时 ShowWindow（每帧调用会干扰合成）
   // 标注层能否排除出抓屏（WDA_EXCLUDEFROMCAPTURE）。失败时不启用直接标注，
   // 否则标注会被下一帧 BitBlt 烧进画布（不可撤销的污染）。
   bool anno_capture_safe = true;
@@ -401,7 +402,10 @@ bool ensure_anno_dib() {
 void redraw_annot() {
   if (g.anno == nullptr || !::IsWindow(g.anno)) return;
   if ((g.doc.empty() && !g.annot_active) || g.st.lost || g.st.rows <= 0) {
-    ::ShowWindow(g.anno, SW_HIDE);
+    if (g.anno_shown) {
+      ::ShowWindow(g.anno, SW_HIDE);
+      g.anno_shown = false;
+    }
     return;
   }
   if (!ensure_anno_dib()) return;
@@ -443,7 +447,10 @@ void redraw_annot() {
   HDC screen = ::GetDC(nullptr);
   ::UpdateLayeredWindow(g.anno, screen, &dst, &size, g.anno_dc, &src, 0, &bf, ULW_ALPHA);
   ::ReleaseDC(nullptr, screen);
-  ::ShowWindow(g.anno, SW_SHOWNOACTIVATE);
+  if (!g.anno_shown) {
+    ::ShowWindow(g.anno, SW_SHOWNOACTIVATE);
+    g.anno_shown = true;
+  }
 }
 
 void commit_annot() {
@@ -626,6 +633,13 @@ void tick() {
   // 暂停 / 输出进行中不抓帧。定时器照跑（一次判断的代价远小于 KillTimer/SetTimer
   // 成对维护「当前间隔」的状态机，恢复时也不会漏设快/慢档）。
   if (g.paused || g.busy) return;
+  // 兜底：工具被切走（比如点了指针）后 annot_active 不该还挂着，
+  // 否则这一帧之后会话再也不会恢复抓帧。
+  if (g.annot_active && g.annot_tool < 0) g.annot_active = false;
+  // 正在拖动画标注：**冻结抓帧**。草稿坐标是「画布行」，屏幕位置 = 画布行 - pos；
+  // 页面还有惯性滚动时 pos 一直在变，矩形就会跟着内容反向漂 —— 用户看到的是
+  // 「鼠标反着来、拉不动」。拖这一两秒本来也滚不了页面，停抓帧零代价。
+  if (g.annot_active) return;
   if (!grab_frame()) return;
   const int rows_before = g.st.rows;
   const int pos_before = g.st.pos;
@@ -1429,14 +1443,19 @@ LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
   switch (wp) {
     case WM_LBUTTONDOWN:
       if (!inside) break;  // 选区外（工具栏、页面别处）放行
+      // 同步置位：PostMessage 是异步的，等 frame 处理完 kMsgAnnotDown 时，头几帧
+      // WM_MOUSEMOVE 已经漏给页面了（页面上的 hover/拖拽反馈会跟着动，看起来像
+      // 「有东西在操控鼠标」）。annot_down 里判定失败会再置回 false。
+      g.annot_active = true;
       ::PostMessageW(frame, kMsgAnnotDown, static_cast<WPARAM>(pt.x),
                      static_cast<LPARAM>(pt.y));
       return 1;
     case WM_MOUSEMOVE: {
       if (!g.annot_active) break;
-      // 8ms 节流：画线要跟手，但没必要每次鼠标抖动都投递一条消息。
+      // 16ms 节流（约 60fps）：绘制一次是「整块 DIB 清零 + 重画 + UpdateLayeredWindow」，
+      // 4K 选区下每帧几毫秒，8ms 一次会把 UI 线程占满，手感变成「拉不动」。
       const ULONGLONG now = ::GetTickCount64();
-      if (now - g.annot_last_post < 8) return 1;
+      if (now - g.annot_last_post < 16) return 1;
       g.annot_last_post = now;
       ::PostMessageW(frame, kMsgAnnotMove, static_cast<WPARAM>(pt.x),
                      static_cast<LPARAM>(pt.y));

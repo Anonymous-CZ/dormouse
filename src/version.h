@@ -190,9 +190,12 @@
 //        3.35.2 工具条点击改为「按下即分发」：只认抬起时坐标稍有偏差就整次丢掉，表现
 //        正是「点了没反应」；同时给标注层补不依赖 WDA 的兜底 —— 有标注时抓帧去掉
 //        CAPTUREBLT（该标志会把分层窗口画进来），于是 WDA 失败也不再禁用就地标注。
+//        3.35.3 修复标注拖动时「鼠标反着来、拉不动」：拖动期间冻结抓帧（页面惯性滚动
+//        会让 pos 变，草稿按「画布行 - pos」映射就会跟着内容反向漂），钩子里同步置
+//        annot_active（否则按下后头几帧 mousemove 漏给页面），重绘节流 8→16ms。
 #pragma once
 
-#define DORMOUSE_VERSION "3.35.2"
+#define DORMOUSE_VERSION "3.35.3"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"
