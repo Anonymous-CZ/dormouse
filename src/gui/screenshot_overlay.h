@@ -63,9 +63,14 @@ bool begin(const Options& opt, std::string& error);
 // （标注存的是画布行坐标，画布只向下增长）。
 // 结束回调：output_done = 复制/保存/贴图成功；cancelled = Esc / 关闭返回。
 // 两者都要让会话恢复（前者回执、后者继续拼接），所以回调**一定会被调用一次**。
+//
+// focus_row：打开时把这一画布行放到视口上部三分之一处（0 = 从长图顶部开始）。
+// 会话传「当前拼接位置」，用户点「标注」看到的就是自己刚滚到的那一段 ——
+// 否则长图几千行，用户得自己滚回去找（这是标注流程最大的摩擦点）。
 using CanvasFinish = void (*)(void* ctx, bool output_done, bool cancelled);
-bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, annot_math::Doc* doc,
-                       const Options& opt, CanvasFinish cb, void* ctx, std::string& error);
+bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, int focus_row,
+                       annot_math::Doc* doc, const Options& opt, CanvasFinish cb, void* ctx,
+                       std::string& error);
 
 bool active();
 HWND hwnd();

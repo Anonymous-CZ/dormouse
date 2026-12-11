@@ -120,6 +120,18 @@ inline void clamp_pan(View& v) {
   v.pan_y = max_y > 0 ? clamp_int(v.pan_y, 0, max_y) : 0;
 }
 
+// 把画布行 row 放到视口的**上部三分之一**处（进入长图编辑时对准用户刚看的那一段）。
+//
+// 为什么需要它：长图动辄上万行，编辑器一打开若停在顶部，用户得自己滚几千行回去找
+// 刚才那屏 —— 实测这是「标注难用」的主要来源，而不是暂停与否。
+// 放上三分之一而不是贴顶：留一点「上面还有内容」的视觉参照，也给工具条让位。
+inline void scroll_to_row(View& v, int row) {
+  const double z = v.zoom > 0.0 ? v.zoom : 1.0;
+  const int margin = static_cast<int>(std::lround(static_cast<double>(v.vh) / z / 3.0));
+  v.pan_y = row - margin;
+  clamp_pan(v);
+}
+
 // 以 anchor（视口局部坐标）为锚缩放：锚点下的画布点保持不动。
 // factor > 1 放大、< 1 缩小；结果夹在 [kMinZoom, kMaxZoom] 内（到边界后锚点也不再移动）。
 inline void zoom_at(View& v, PointI anchor, double factor) {

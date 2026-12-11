@@ -2470,8 +2470,9 @@ bool begin(const Options& opt, std::string& error) {
   return true;
 }
 
-bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, gui::annot_math::Doc* doc,
-                       const Options& opt, CanvasFinish cb, void* ctx, std::string& error) {
+bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, int focus_row,
+                       gui::annot_math::Doc* doc, const Options& opt, CanvasFinish cb, void* ctx,
+                       std::string& error) {
   error.clear();
   if (g.active) {
     error = "截图已在进行中";
@@ -2539,6 +2540,8 @@ bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, gui::annot_mat
   g.view.vw = vw;
   g.view.vh = vh;
   gui::canvas_view::fit_width(g.view);
+  // 对准会话当前拼接的位置（focus_row = 0 时等价于从顶部开始）。
+  if (focus_row > 0) gui::canvas_view::scroll_to_row(g.view, focus_row);
 
   ::ShowWindow(g.hwnd, SW_SHOW);
   g.diag.activated = activate_self();

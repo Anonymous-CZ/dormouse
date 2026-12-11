@@ -185,6 +185,42 @@ void test_clamp_pan() {
   CHECK(small.pan_x == 0 && small.pan_y == 0, "画布小于视口时 pan 固定为 0");
 }
 
+// ───────────────────────── 对准指定行 ─────────────────────────
+
+void test_scroll_to_row() {
+  cv::View v;
+  v.cw = 1000;
+  v.ch = 20000;
+  v.vw = 800;
+  v.vh = 900;
+  v.zoom = 1.0;
+
+  cv::scroll_to_row(v, 5000);
+  // 900 / 3 = 300：目标行落在视口上部 1/3 处。
+  CHECK(v.pan_y == 4700, "目标行放在视口上部 1/3（5000 - 300）");
+
+  cv::scroll_to_row(v, 0);
+  CHECK(v.pan_y == 0, "目标行在顶部时不出现负 pan");
+
+  cv::scroll_to_row(v, 19999);
+  CHECK(v.pan_y == 20000 - 900, "目标行在底部时夹紧到画布末尾");
+
+  // 缩放后 1/3 的余量按画布像素算（不是屏幕像素）。
+  v.zoom = 2.0;
+  cv::scroll_to_row(v, 5000);
+  CHECK(v.pan_y == 5000 - 150, "放大 2 倍后余量按画布像素折算（900/2/3 = 150）");
+
+  // 画布比视口短：对齐左上，和 clamp_pan 同一语义。
+  cv::View small;
+  small.cw = 400;
+  small.ch = 300;
+  small.vw = 800;
+  small.vh = 600;
+  small.zoom = 1.0;
+  cv::scroll_to_row(small, 200);
+  CHECK(small.pan_y == 0, "画布比视口短时 pan 夹在 0");
+}
+
 // ───────────────────────── 滚轮 ─────────────────────────
 
 void test_scroll_step() {
@@ -247,6 +283,7 @@ int main() {
   run("test_zoom_at_keeps_anchor", test_zoom_at_keeps_anchor);
   run("test_zoom_limits", test_zoom_limits);
   run("test_clamp_pan", test_clamp_pan);
+  run("test_scroll_to_row", test_scroll_to_row);
   run("test_scroll_step", test_scroll_step);
   run("test_visible_src", test_visible_src);
 

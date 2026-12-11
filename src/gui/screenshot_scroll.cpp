@@ -72,7 +72,7 @@ constexpr UINT_PTR kHotPause = 0x5006;     // P
 // 覆盖层工具栏靠 hover 浮层提示键位，这里没有浮层空间，就把键位常驻印在按钮上。
 // 高度因此比覆盖层的 30px 级按钮高一档（46 条 / 36 按钮）。
 constexpr int kBarH = 46;      // 操作条高（逻辑像素）
-constexpr int kBarW = 720;     // 操作条宽（逻辑像素，3.34.0 加了标注/暂停两格）
+constexpr int kBarW = 600;     // 操作条宽（逻辑像素）
 constexpr int kBarBtnH = 36;   // 条上按钮高（两行：名称 + 键位）
 constexpr int kViewW = 140;    // 缩略图条宽（逻辑像素）
 constexpr int kThumbMaxRows = 4000;  // 缩略图行上限（预览条放得下的量）
@@ -80,8 +80,12 @@ constexpr int kThumbMaxRows = 4000;  // 缩略图行上限（预览条放得下�
 const wchar_t* kScrollClass = L"dormouse.screenshot_scroll";
 
 // 操作条按钮命令（语义与覆盖层 finish_copy / finish_save / finish_pin / request_cancel 对齐）。
-// 3.34.0 新增两个：kCmdPause（暂停/继续抓帧）、kCmdAnnotate（进长图标注编辑）。
-enum BarCmd { kCmdCopy = 1, kCmdSaveAs, kCmdPin, kCmdPause, kCmdAnnotate, kCmdClose };
+// 3.34.0 新增 kCmdAnnotate（进长图标注编辑）。
+//
+// 3.34.1：**暂停不做按钮**，只留 P 键（状态文字会写「已暂停 · 按 P 继续」）。
+// 原因是 bar 上「暂停」与「标注」并排，用户会以为必须先按暂停才能标注 —— 而标注本来
+// 就不需要暂停（见 do_annotate），多这一格只是在制造一个不存在的先后顺序。
+enum BarCmd { kCmdCopy = 1, kCmdSaveAs, kCmdPin, kCmdAnnotate, kCmdClose };
 
 // 会话窗口自有消息：低级鼠标钩子捕获右键后投递到 frame（钩子里不能直接弹确认框）。
 constexpr UINT kMsgScrollCancel = WM_APP + 0x62;
@@ -121,7 +125,6 @@ struct Session {
   // 暂停抓帧（3.34.0）：冻结画面，让用户去页面调试 / 等加载；恢复后靠 stitch 的
   // 全画布重定位接回原位置（3.33.6），不需要用户滚回原处。
   bool paused = false;
-  bool paused_before_edit = false;  // 进标注编辑前是不是暂停态（返回时照原样恢复）
   // 长图标注（3.34.0）：标注存**画布行坐标**（画布只向下增长，继续拼接不会让它错位）。
   // 文档由会话持有 —— 编辑器只借指针，返回后撤销栈与标注都还在。
   gui::annot_math::Doc doc;
@@ -561,8 +564,8 @@ void do_annotate() {
     return;
   }
   g.busy = true;
-  g.paused_before_edit = g.paused;
-  g.paused = true;
+  // 与 P 键暂停**完全解耦**：这里停抓帧只是因为编辑器盖住了选区（继续抓会抓到编辑器
+  // 自己），**不动 g.paused** —— 用户按过的暂停状态原样保留，也不需要先按暂停。
   g.edit_img.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(rows) * 4u);
   std::memcpy(g.edit_img.data(), g.st.canvas.data(),
               static_cast<std::size_t>(w) * static_cast<std::size_t>(rows) * 4u);
@@ -584,9 +587,12 @@ void do_annotate() {
   opt.pin_top = g.opt.pin_top;
   opt.pin_border = g.opt.pin_border;
   opt.exit_ask = g.opt.exit_ask;
+  // 打开时对准**当前拼接位置**（用户刚看的那一屏），而不是长图顶部 ——
+  // 长图几千行，从顶部开始等于让用户自己滚回去找，这是标注流程最大的摩擦点。
+  const int focus_row = std::min(std::max(g.st.pos, 0), std::max(rows - 1, 0));
   std::string error;
-  if (!gui::screenshot_overlay::begin_canvas_edit(g.edit_img.data(), w, rows, w * 4, &g.doc, opt,
-                                                  &on_canvas_finish, nullptr, error)) {
+  if (!gui::screenshot_overlay::begin_canvas_edit(g.edit_img.data(), w, rows, w * 4, focus_row,
+                                                  &g.doc, opt, &on_canvas_finish, nullptr, error)) {
     // 起不来就原样恢复会话：用户还能继续滚 / 复制，不能因为一个附加功能把成果锁死。
     if (g.frame != nullptr && ::IsWindow(g.frame)) {
       ::ShowWindow(g.frame, SW_SHOWNA);
@@ -595,7 +601,6 @@ void do_annotate() {
       register_hotkeys_soft();
       ::SetTimer(g.frame, kTimerTick, static_cast<UINT>(g.tick_ms), nullptr);
     }
-    g.paused = g.paused_before_edit;
     g.busy = false;
     g.edit_img.clear();
     gui::toast_queue().push("长图标注启动失败：" + error, Tone::Danger);
@@ -622,9 +627,14 @@ void on_canvas_finish(void* ctx, bool output_done, bool cancelled) {
   register_hotkeys_soft();
   ::SetTimer(g.frame, kTimerTick, static_cast<UINT>(g.tick_ms), nullptr);
   g.busy = false;
-  g.paused = g.paused_before_edit;
+  // 不碰 g.paused：按过 P 的人回来仍是暂停（那是他自己的选择），否则立刻恢复抓帧。
   invalidate_bar();
   debug_log::append(L"screenshot.log", "scroll annotate exit");
+  if (!g.paused) {
+    // 必须说一句「已经回来了」：在编辑器里滚过滚轮的人会误以为滚轮滚的是页面，
+    // 结果页面没动，回到会话后再滚才拼上 —— 不提示的话体感就是「标注完卡住了」。
+    gui::toast_queue().push("已返回拼接：滚轮滚页面继续，Enter 输出", Tone::Neutral);
+  }
 }
 
 // ── 绘制 ──
@@ -661,8 +671,6 @@ const char* bar_cmd_label(int cmd) {
       return "另存为";
     case kCmdPin:
       return "贴图";
-    case kCmdPause:
-      return g.paused ? "继续" : "暂停";
     case kCmdAnnotate:
       return "标注";
     case kCmdClose:
@@ -682,8 +690,6 @@ const char* bar_cmd_key(int cmd) {
       return "Ctrl+S";
     case kCmdPin:
       return "Ctrl+T";
-    case kCmdPause:
-      return "P";
     case kCmdAnnotate:
       return "";  // 没有全局键位：标注是低频动作，按按钮即可（不给页面添堵）
     case kCmdClose:
@@ -704,8 +710,8 @@ void layout_bar() {
   const struct {
     int cmd;
     int w;
-  } defs[] = {{kCmdCopy, 62},  {kCmdPin, 62},   {kCmdSaveAs, 62},
-              {kCmdAnnotate, 62}, {kCmdPause, 62}, {kCmdClose, 58}};
+  } defs[] = {{kCmdCopy, 62}, {kCmdPin, 62}, {kCmdSaveAs, 62}, {kCmdAnnotate, 62},
+              {kCmdClose, 58}};
   for (const auto& d : defs) {
     const int bw = scaled(d.w);
     bx -= bw;
@@ -1032,9 +1038,6 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         case kCmdPin:
           do_pin();
           return 0;
-        case kCmdPause:
-          toggle_pause();
-          return 0;
         case kCmdAnnotate:
           do_annotate();
           return 0;
@@ -1092,7 +1095,6 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g.tick_ms = kTickMs;
         g.busy = false;
         g.paused = false;
-        g.paused_before_edit = false;
         g.doc = gui::annot_math::Doc{};
         g.edit_img.clear();
         g.bar_items.clear();
@@ -1211,8 +1213,8 @@ bool create_windows(const RECT& sel, std::string& error) {
   // 宽度下限按按钮总宽算 —— 选区很窄时宁可溢出一点，也不能把按钮挤没（那是唯一的输出入口）。
   const int gap = scaled(8);
   const int bar_h = scaled(kBarH);
-  // 六个按钮（复制 / 贴图 / 另存为 / 标注 / 暂停 / 关闭）+ 间距 + 边距。
-  const int bar_min = scaled(62 * 5 + 58 + 5 * 6 + 20);
+  // 五个按钮（复制 / 贴图 / 另存为 / 标注 / 关闭）+ 间距 + 边距。
+  const int bar_min = scaled(62 * 4 + 58 + 4 * 6 + 20);
   const int bar_w = std::min(std::max(scaled(kBarW), bar_min), std::max(vw, bar_min));
   int bar_x = sel.left;
   int bar_y = sel.bottom + gap;
@@ -1284,7 +1286,6 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   g.bar_hover = -1;
   g.bar_items.clear();
   g.paused = false;
-  g.paused_before_edit = false;
   g.doc = gui::annot_math::Doc{};
   g.edit_img.clear();
 
