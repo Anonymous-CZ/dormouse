@@ -20,13 +20,16 @@
 #include <string>
 #include <vector>
 
+#include "gui/annot_math.h"
 #include "gui/debug_log.h"
 #include "gui/overlays.h"
 #include "gui/pin_window.h"
 #include "gui/runtime.h"
 #include "gui/screenshot_naming.h"
+#include "gui/screenshot_overlay.h"
 #include "gui/theme.h"
 #include "gui/widgets.h"
+#include "screenshot/annot.h"
 #include "screenshot/capture.h"
 #include "screenshot/image_io.h"
 #include "screenshot/stitch.h"
@@ -61,12 +64,15 @@ constexpr UINT_PTR kHotSaveAs = 0x5002;    // Ctrl+S
 constexpr UINT_PTR kHotPin = 0x5003;       // Ctrl+T
 constexpr UINT_PTR kHotCopyCtrl = 0x5004;  // Ctrl+C
 constexpr UINT_PTR kHotPinP = 0x5005;      // Ctrl+P
+// 暂停 / 继续（3.34.0）：P 不与页面滚动冲突（Space / PageDown / 方向键都留给页面）。
+// best-effort：被占用只记日志，操作条按钮照样能点。
+constexpr UINT_PTR kHotPause = 0x5006;     // P
 
 // 操作条：按钮做成**两行**（名称 + 快捷键），否则用户看不到「按哪个键能干这件事」——
 // 覆盖层工具栏靠 hover 浮层提示键位，这里没有浮层空间，就把键位常驻印在按钮上。
 // 高度因此比覆盖层的 30px 级按钮高一档（46 条 / 36 按钮）。
 constexpr int kBarH = 46;      // 操作条高（逻辑像素）
-constexpr int kBarW = 600;     // 操作条宽（逻辑像素）
+constexpr int kBarW = 720;     // 操作条宽（逻辑像素，3.34.0 加了标注/暂停两格）
 constexpr int kBarBtnH = 36;   // 条上按钮高（两行：名称 + 键位）
 constexpr int kViewW = 140;    // 缩略图条宽（逻辑像素）
 constexpr int kThumbMaxRows = 4000;  // 缩略图行上限（预览条放得下的量）
@@ -74,7 +80,8 @@ constexpr int kThumbMaxRows = 4000;  // 缩略图行上限（预览条放得下�
 const wchar_t* kScrollClass = L"dormouse.screenshot_scroll";
 
 // 操作条按钮命令（语义与覆盖层 finish_copy / finish_save / finish_pin / request_cancel 对齐）。
-enum BarCmd { kCmdCopy = 1, kCmdSaveAs, kCmdPin, kCmdClose };
+// 3.34.0 新增两个：kCmdPause（暂停/继续抓帧）、kCmdAnnotate（进长图标注编辑）。
+enum BarCmd { kCmdCopy = 1, kCmdSaveAs, kCmdPin, kCmdPause, kCmdAnnotate, kCmdClose };
 
 // 会话窗口自有消息：低级鼠标钩子捕获右键后投递到 frame（钩子里不能直接弹确认框）。
 constexpr UINT kMsgScrollCancel = WM_APP + 0x62;
@@ -111,6 +118,14 @@ struct Session {
   int view_click_y = 0;
   Options opt{};
   bool busy = false;  // 输出动作进行中（防连按 / 防定时器与对话框并发抓帧）
+  // 暂停抓帧（3.34.0）：冻结画面，让用户去页面调试 / 等加载；恢复后靠 stitch 的
+  // 全画布重定位接回原位置（3.33.6），不需要用户滚回原处。
+  bool paused = false;
+  bool paused_before_edit = false;  // 进标注编辑前是不是暂停态（返回时照原样恢复）
+  // 长图标注（3.34.0）：标注存**画布行坐标**（画布只向下增长，继续拼接不会让它错位）。
+  // 文档由会话持有 —— 编辑器只借指针，返回后撤销栈与标注都还在。
+  gui::annot_math::Doc doc;
+  std::vector<uint8_t> edit_img;  // 进编辑器时 materialize 的底图（w × rows × 4，BGRA）
   // 操作条 / 预览条几何（绘制与命中共用一份）。
   int bar_w = 0;
   int bar_h = 0;
@@ -245,6 +260,9 @@ void thumb_update() {
 
 // ── tick ──
 void tick() {
+  // 暂停 / 输出进行中不抓帧。定时器照跑（一次判断的代价远小于 KillTimer/SetTimer
+  // 成对维护「当前间隔」的状态机，恢复时也不会漏设快/慢档）。
+  if (g.paused || g.busy) return;
   if (!grab_frame()) return;
   const int rows_before = g.st.rows;
   const int pos_before = g.st.pos;
@@ -338,6 +356,22 @@ bool final_image_ready(std::vector<uint32_t>& img, int* rows) {
   return true;
 }
 
+// 把长图上已做的标注直接合进最终输出（3.34.0）：用户标注过再按复制 / 保存 / 贴图，
+// 拿到的就是带标注的图，不必再进一次编辑器。标注坐标就是画布行坐标，pitch 与
+// build_final_image 的 w*4 一致；马赛克 / 放大标注从这里取样（desktop = img 自身）。
+void compose_annotations(std::vector<uint32_t>& img, int w, int rows) {
+  if (g.doc.shapes().empty() || w <= 0 || rows <= 0) return;
+  screenshot::RenderContext rc;
+  rc.desktop = reinterpret_cast<const uint8_t*>(img.data());
+  rc.desktop_pitch = w * 4;
+  rc.vx = 0;
+  rc.vy = 0;
+  rc.vw = w;
+  rc.vh = rows;
+  rc.dpi = 96;
+  screenshot::draw_shapes_on_bgra(img.data(), w, rows, w * 4, rc, g.doc.shapes());
+}
+
 void do_copy() {
   if (!g.on || g.busy) return;
   g.busy = true;
@@ -348,6 +382,7 @@ void do_copy() {
     return;
   }
   const int w = g.w;
+  compose_annotations(img, w, rows);
   std::string copy_error;
   const bool copied =
       screenshot::image_io::copy_bgra(nullptr, img.data(), w, rows, w * 4, copy_error);
@@ -377,6 +412,32 @@ void do_copy() {
   finish_session();
 }
 
+// 会话热键的注销 / 恢复：三处要用（ModalPause、标注编辑进出、WM_DESTROY），
+// 各写一份必然在新增键（3.34.0 的 P）上漏掉一处 —— 漏注销的后果是编辑器里按 P
+// 被会话吃掉，漏恢复的后果是会话回到前台后暂停键失灵。
+void unregister_hotkeys() {
+  if (g.frame == nullptr || !::IsWindow(g.frame)) return;
+  ::UnregisterHotKey(g.frame, kHotCopy);
+  ::UnregisterHotKey(g.frame, kHotCancel);
+  ::UnregisterHotKey(g.frame, kHotSaveAs);
+  ::UnregisterHotKey(g.frame, kHotPin);
+  ::UnregisterHotKey(g.frame, kHotCopyCtrl);
+  ::UnregisterHotKey(g.frame, kHotPinP);
+  ::UnregisterHotKey(g.frame, kHotPause);
+}
+
+// 恢复失败无所谓：按钮仍然可用，且会话很快就结束。
+void register_hotkeys_soft() {
+  if (g.frame == nullptr || !::IsWindow(g.frame)) return;
+  ::RegisterHotKey(g.frame, kHotCopy, 0, VK_RETURN);
+  ::RegisterHotKey(g.frame, kHotCancel, 0, VK_ESCAPE);
+  ::RegisterHotKey(g.frame, kHotSaveAs, MOD_CONTROL, 'S');
+  ::RegisterHotKey(g.frame, kHotPin, MOD_CONTROL, 'T');
+  ::RegisterHotKey(g.frame, kHotCopyCtrl, MOD_CONTROL, 'C');
+  ::RegisterHotKey(g.frame, kHotPinP, MOD_CONTROL, 'P');
+  ::RegisterHotKey(g.frame, kHotPause, MOD_NOREPEAT, 'P');
+}
+
 // 弹模态对话框（另存为 / 放弃确认）之前必须做的两件事，作用域结束自动恢复：
 //   1) 停抓帧 —— 对话框自己泵消息，30ms 一拍的定时器会把对话框本身拼进画布（永久污染）；
 //   2) 摘掉会话热键 —— 否则 Esc / Enter 会被我们的 RegisterHotKey 吃掉，对话框里既不能
@@ -388,22 +449,11 @@ struct ModalPause {
     if (!g.on || g.frame == nullptr || !::IsWindow(g.frame)) return;
     frame = g.frame;
     ::KillTimer(frame, kTimerTick);
-    ::UnregisterHotKey(frame, kHotCopy);
-    ::UnregisterHotKey(frame, kHotCancel);
-    ::UnregisterHotKey(frame, kHotSaveAs);
-    ::UnregisterHotKey(frame, kHotPin);
-    ::UnregisterHotKey(frame, kHotCopyCtrl);
-    ::UnregisterHotKey(frame, kHotPinP);
+    unregister_hotkeys();
   }
   ~ModalPause() {
     if (frame == nullptr || !::IsWindow(frame)) return;
-    // 恢复失败无所谓：按钮仍然可用，且会话很快就结束。
-    ::RegisterHotKey(frame, kHotCopy, 0, VK_RETURN);
-    ::RegisterHotKey(frame, kHotCancel, 0, VK_ESCAPE);
-    ::RegisterHotKey(frame, kHotSaveAs, MOD_CONTROL, 'S');
-    ::RegisterHotKey(frame, kHotPin, MOD_CONTROL, 'T');
-    ::RegisterHotKey(frame, kHotCopyCtrl, MOD_CONTROL, 'C');
-    ::RegisterHotKey(frame, kHotPinP, MOD_CONTROL, 'P');
+    register_hotkeys_soft();
     ::SetTimer(frame, kTimerTick, kTickMs, nullptr);
   }
 };
@@ -414,6 +464,7 @@ void do_save_as() {
   int rows = 0;
   if (!final_image_ready(img, &rows)) return;
   const int w = g.w;
+  compose_annotations(img, w, rows);
   std::wstring dir = g.opt.save_dir;
   if (dir.empty()) dir = screenshot::image_io::pictures_dir();
   const std::wstring suggested =
@@ -446,6 +497,7 @@ void do_pin() {
   int rows = 0;
   if (!final_image_ready(img, &rows)) return;
   const int w = g.w;
+  compose_annotations(img, w, rows);
   const POINT at{g.sel.left, g.sel.top};  // 贴图落在选区原位（finish_session 之后 g.sel 还在，但不依赖它）
   gui::pin_window::Options po;
   po.topmost = g.opt.pin_top;
@@ -473,6 +525,106 @@ void do_cancel() {
     if (btn != IDYES) return;
   }
   finish_session();
+}
+
+// 暂停 / 继续（3.34.0）：冻结抓帧，让用户去页面调试、等加载、或只是停下来看清楚。
+// 恢复后不需要滚回原处 —— stitch 的全画布重定位（3.33.6）会把新画面接回原位置。
+void set_paused(bool paused) {
+  if (!g.on || g.paused == paused) return;
+  g.paused = paused;
+  g.quiet = 0;
+  g.fast = 0;
+  invalidate_bar();
+  debug_log::append(L"screenshot.log",
+                    std::string("scroll pause=") + (paused ? "1" : "0"));
+}
+
+void toggle_pause() {
+  if (!g.on || g.busy) return;
+  set_paused(!g.paused);
+}
+
+// 进长图标注编辑（3.34.0）：冻结抓帧 → 把画布 materialize 成连续 BGRA → 收起会话三窗、
+// 注销热键 → 交给覆盖层的「虚拟画布」。
+//
+// 为什么不把扣住的页脚也 materialize 进去：页脚不属于画布的增长序列 —— 一旦并进底图，
+// 用户返回继续滚动时正文会从页脚之后开始追加，页脚就卡在长图中间了（见 stitch.h 末尾）。
+// 标注只针对正文，输出时页脚照旧补在最后。
+void on_canvas_finish(void* ctx, bool output_done, bool cancelled);
+
+void do_annotate() {
+  if (!g.on || g.busy) return;
+  const int w = g.w;
+  const int rows = g.st.rows;
+  if (w <= 0 || rows <= g.h) {
+    gui::toast_queue().push("长截图内容太少，再滚一点再标注", Tone::Neutral);
+    return;
+  }
+  g.busy = true;
+  g.paused_before_edit = g.paused;
+  g.paused = true;
+  g.edit_img.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(rows) * 4u);
+  std::memcpy(g.edit_img.data(), g.st.canvas.data(),
+              static_cast<std::size_t>(w) * static_cast<std::size_t>(rows) * 4u);
+
+  // 热键与定时器都要先让路：编辑期间按 P / Enter 不能被会话抢走；抓帧抓到的也只是
+  // 被藏起来的会话自己（窗口藏了但屏幕内容还在变，抓了就是污染）。
+  unregister_hotkeys();
+  ::KillTimer(g.frame, kTimerTick);
+  ::ShowWindow(g.frame, SW_HIDE);
+  ::ShowWindow(g.bar, SW_HIDE);
+  ::ShowWindow(g.view, SW_HIDE);
+
+  gui::screenshot_overlay::Options opt;
+  opt.save_dir = g.opt.save_dir;
+  opt.name_template = g.opt.name_template;
+  opt.format = g.opt.format;
+  opt.jpeg_quality = g.opt.jpeg_quality;
+  opt.also_save = g.opt.also_save;
+  opt.pin_top = g.opt.pin_top;
+  opt.pin_border = g.opt.pin_border;
+  opt.exit_ask = g.opt.exit_ask;
+  std::string error;
+  if (!gui::screenshot_overlay::begin_canvas_edit(g.edit_img.data(), w, rows, w * 4, &g.doc, opt,
+                                                  &on_canvas_finish, nullptr, error)) {
+    // 起不来就原样恢复会话：用户还能继续滚 / 复制，不能因为一个附加功能把成果锁死。
+    if (g.frame != nullptr && ::IsWindow(g.frame)) {
+      ::ShowWindow(g.frame, SW_SHOWNA);
+      ::ShowWindow(g.bar, SW_SHOWNA);
+      ::ShowWindow(g.view, SW_SHOWNA);
+      register_hotkeys_soft();
+      ::SetTimer(g.frame, kTimerTick, static_cast<UINT>(g.tick_ms), nullptr);
+    }
+    g.paused = g.paused_before_edit;
+    g.busy = false;
+    g.edit_img.clear();
+    gui::toast_queue().push("长图标注启动失败：" + error, Tone::Danger);
+    return;
+  }
+  debug_log::append(L"screenshot.log", "scroll annotate enter rows=" + std::to_string(rows));
+}
+
+void on_canvas_finish(void* ctx, bool output_done, bool cancelled) {
+  (void)ctx;
+  (void)cancelled;
+  if (!g.on) return;
+  g.edit_img.clear();
+  if (output_done) {
+    // 已经在编辑器里复制/保存/贴图出去了：与直接输出同语义，收尾。
+    gui::toast_queue().push("长截图已输出（含标注）", Tone::Success);
+    finish_session();
+    return;
+  }
+  // 返回继续拼接：恢复窗口、热键、定时器，以及进入编辑前的暂停状态。
+  ::ShowWindow(g.frame, SW_SHOWNA);
+  ::ShowWindow(g.bar, SW_SHOWNA);
+  ::ShowWindow(g.view, SW_SHOWNA);
+  register_hotkeys_soft();
+  ::SetTimer(g.frame, kTimerTick, static_cast<UINT>(g.tick_ms), nullptr);
+  g.busy = false;
+  g.paused = g.paused_before_edit;
+  invalidate_bar();
+  debug_log::append(L"screenshot.log", "scroll annotate exit");
 }
 
 // ── 绘制 ──
@@ -509,6 +661,10 @@ const char* bar_cmd_label(int cmd) {
       return "另存为";
     case kCmdPin:
       return "贴图";
+    case kCmdPause:
+      return g.paused ? "继续" : "暂停";
+    case kCmdAnnotate:
+      return "标注";
     case kCmdClose:
       return "关闭";
     default:
@@ -526,6 +682,10 @@ const char* bar_cmd_key(int cmd) {
       return "Ctrl+S";
     case kCmdPin:
       return "Ctrl+T";
+    case kCmdPause:
+      return "P";
+    case kCmdAnnotate:
+      return "";  // 没有全局键位：标注是低频动作，按按钮即可（不给页面添堵）
     case kCmdClose:
       return "Esc";
     default:
@@ -544,7 +704,8 @@ void layout_bar() {
   const struct {
     int cmd;
     int w;
-  } defs[] = {{kCmdCopy, 62}, {kCmdPin, 62}, {kCmdSaveAs, 62}, {kCmdClose, 58}};
+  } defs[] = {{kCmdCopy, 62},  {kCmdPin, 62},   {kCmdSaveAs, 62},
+              {kCmdAnnotate, 62}, {kCmdPause, 62}, {kCmdClose, 58}};
   for (const auto& d : defs) {
     const int bw = scaled(d.w);
     bx -= bw;
@@ -573,7 +734,11 @@ void draw_bar(HDC dc) {
   // 状态文字：键位已经印在按钮上（第二行），这里只说进度与纠偏提示，不再重复键位。
   std::string text;
   const gui::Color* color = &p.text_secondary;
-  if (g.st.lost) {
+  if (g.paused) {
+    // 暂停是用户主动做的动作，文案要直接告诉「怎么继续」，否则用户会以为会话卡住了。
+    text = "已暂停 · 按 P 继续";
+    color = &p.caution;
+  } else if (g.st.lost) {
     text = "滚得太快了，往回滚一点";
     color = &p.caution;
   } else if (g.st.full) {
@@ -602,9 +767,11 @@ void draw_bar(HDC dc) {
     const float lw = measure_text(label, 0);
     const float kw = measure_text(key, 5);
     draw_text(&gfx, label, item.rect.x + (item.rect.w - lw) / 2.0f, item.rect.y + 1.0f, 0,
-              p.text_primary, true, half - 1.0f);
-    draw_text(&gfx, key, item.rect.x + (item.rect.w - kw) / 2.0f, item.rect.y + half - 1.0f, 5,
-              p.text_tertiary, true, half + 1.0f);
+              p.text_primary, true, key.empty() ? item.rect.h - 2.0f : half - 1.0f);
+    if (!key.empty()) {
+      draw_text(&gfx, key, item.rect.x + (item.rect.w - kw) / 2.0f, item.rect.y + half - 1.0f, 5,
+                p.text_tertiary, true, half + 1.0f);
+    }
   }
 }
 
@@ -865,6 +1032,12 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         case kCmdPin:
           do_pin();
           return 0;
+        case kCmdPause:
+          toggle_pause();
+          return 0;
+        case kCmdAnnotate:
+          do_annotate();
+          return 0;
         case kCmdClose:
           do_cancel();
           return 0;
@@ -882,18 +1055,14 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == kHotCopy || wp == kHotCopyCtrl) do_copy();
         if (wp == kHotSaveAs) do_save_as();
         if (wp == kHotPin || wp == kHotPinP) do_pin();
+        if (wp == kHotPause) toggle_pause();
         if (wp == kHotCancel) do_cancel();
         return 0;
       case WM_TIMER:
         if (wp == kTimerTick) tick();
         return 0;
       case WM_DESTROY: {
-        ::UnregisterHotKey(h, kHotCopy);
-        ::UnregisterHotKey(h, kHotCancel);
-        ::UnregisterHotKey(h, kHotSaveAs);
-        ::UnregisterHotKey(h, kHotPin);
-        ::UnregisterHotKey(h, kHotCopyCtrl);
-        ::UnregisterHotKey(h, kHotPinP);
+        unregister_hotkeys();
         // 右键钩子必须在这里摘掉：它会挡住全系统的右键，残留就会让用户「右键失灵」。
         if (g.mouse_hook != nullptr) {
           ::UnhookWindowsHookEx(g.mouse_hook);
@@ -922,6 +1091,10 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g.fast = 0;
         g.tick_ms = kTickMs;
         g.busy = false;
+        g.paused = false;
+        g.paused_before_edit = false;
+        g.doc = gui::annot_math::Doc{};
+        g.edit_img.clear();
         g.bar_items.clear();
         g.bar_hover = -1;
         g.loupe = false;
@@ -1018,6 +1191,10 @@ bool create_windows(const RECT& sel, std::string& error) {
                         std::string("scroll: ") + k.name + " 注册失败（按钮仍可用）");
     }
   }
+  // 暂停 / 继续（3.34.0）：P 单独注册，best-effort（被占用时暂停按钮照样能点）。
+  if (!::RegisterHotKey(g.frame, kHotPause, MOD_NOREPEAT, 'P')) {
+    debug_log::append(L"screenshot.log", "scroll: P 注册失败（暂停按钮仍可用）");
+  }
 
   // 右键取消的兜底（3.33.8）：帧窗口的 region 把选区挖空了，选区内的右键本来直接落到页面上，
   // 所以这里挂一个**只在会话期间存在**的低级鼠标钩子，把右键吞掉并投递取消。
@@ -1034,7 +1211,8 @@ bool create_windows(const RECT& sel, std::string& error) {
   // 宽度下限按按钮总宽算 —— 选区很窄时宁可溢出一点，也不能把按钮挤没（那是唯一的输出入口）。
   const int gap = scaled(8);
   const int bar_h = scaled(kBarH);
-  const int bar_min = scaled(62 + 62 + 62 + 58 + 3 * 6 + 20);  // 四个按钮 + 间距 + 边距
+  // 六个按钮（复制 / 贴图 / 另存为 / 标注 / 暂停 / 关闭）+ 间距 + 边距。
+  const int bar_min = scaled(62 * 5 + 58 + 5 * 6 + 20);
   const int bar_w = std::min(std::max(scaled(kBarW), bar_min), std::max(vw, bar_min));
   int bar_x = sel.left;
   int bar_y = sel.bottom + gap;
@@ -1094,6 +1272,9 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
     error = "长截图画布初始化失败";
     return false;
   }
+  // 拼接策略（3.34.0，设置页「截图 → 行为」）：顶部固定区默认开，侧栏继承默认关。
+  g.st.sticky_top = g.opt.stitch_sticky_top;
+  g.st.side_fixed = g.opt.stitch_side_fixed;
   g.tw = std::max(scaled(kViewW) - scaled(12), 8);
   g.tcap = kThumbMaxRows;
   g.thumb.assign(static_cast<std::size_t>(g.tw) * g.tcap, 0);
@@ -1102,6 +1283,10 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   g.busy = false;
   g.bar_hover = -1;
   g.bar_items.clear();
+  g.paused = false;
+  g.paused_before_edit = false;
+  g.doc = gui::annot_math::Doc{};
+  g.edit_img.clear();
 
   // 抓一次全屏拿显示器清单（DPI scale 用）+ 首帧（此刻页面与刚才的截图一致）。
   {

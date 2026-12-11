@@ -267,6 +267,9 @@ void load(UiState& st) {
     sc.theme = (shot_theme >= 0 && shot_theme <= 2) ? shot_theme : 0;
     sc.exit_ask = s.value("screenshotExitAsk", true);
     sc.long_on_scroll = s.value("screenshotLongOnScroll", false);
+    // 长截图拼接策略（3.34.0）：缺键即默认（顶部固定区开、侧栏继承关）。
+    sc.stitch_sticky_top = s.value("screenshotStitchSticky", true);
+    sc.stitch_side_fixed = s.value("screenshotStitchSide", false);
     sc.format = screenshot_naming::format_index_of(s.value("screenshotFormat", "png"));
     sc.jpeg_quality = std::clamp(s.value("screenshotJpegQuality", 90), 1, 100);
     sc.also_save = s.value("screenshotAlsoSave", false);
@@ -351,6 +354,8 @@ void persist(UiState& st) {
   s["screenshotTheme"] = st.screenshot.theme;
   s["screenshotExitAsk"] = st.screenshot.exit_ask;
   s["screenshotLongOnScroll"] = st.screenshot.long_on_scroll;
+  s["screenshotStitchSticky"] = st.screenshot.stitch_sticky_top;
+  s["screenshotStitchSide"] = st.screenshot.stitch_side_fixed;
   // 格式存 ASCII 串（png/jpg/bmp）：配置文件是给人看的，写 0/1/2 没人看得懂。
   static const char* kFormatKeys[3] = {"png", "jpg", "bmp"};
   s["screenshotFormat"] = kFormatKeys[std::clamp(st.screenshot.format, 0, 2)];

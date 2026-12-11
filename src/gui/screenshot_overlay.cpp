@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "gui/annot_math.h"
+#include "gui/canvas_view.h"
 #include "gui/pin_window.h"
 #include "gui/screenshot_math.h"
 #include "gui/theme.h"
@@ -37,6 +38,7 @@ namespace {
 
 namespace sm = gui::screenshot_math;
 namespace am = gui::annot_math;
+namespace cv = gui::canvas_view;
 
 const wchar_t* kClass = L"dormouse_screenshot_overlay";
 // 元素识别工作线程回报（避开 ui_ids.h 已占用的 WM_APP+5..12）。
@@ -128,6 +130,27 @@ struct State {
   // 绘制节流：鼠标移动会疯狂触发 WM_PAINT，4K 全屏重绘 60fps 没有意义。
   int64_t last_paint_ms = 0;
 
+  // ── 长图标注（画布模式，3.34.0）──
+  //
+  // canvas_mode = true 时整条坐标链换成「画布坐标」：客户区点经 view 反算到画布，
+  // 绘制经 view 正算回客户区。普通截图的代码路径一行不改（zoom=1、pan=0 时两者等价），
+  // 但**不要**在画布模式里复用 g.sel / 手柄 / 放大镜 —— 那些都假设画布就是屏幕。
+  bool canvas_mode = false;
+  const uint8_t* canvas_px = nullptr;  // BGRA，外置持有（会话的编辑缓冲）
+  int canvas_w = 0;
+  int canvas_h = 0;
+  int canvas_pitch = 0;
+  RECT canvas_screen{};                // 画布模式下的虚屏矩形（没有 snap 可读）
+  cv::View view;                       // 缩放 + 平移
+  am::Doc* doc_ext = nullptr;          // 会话持有的标注文档
+  CanvasFinish canvas_cb = nullptr;
+  void* canvas_ctx = nullptr;
+  // 平移手势（中键 / 空格+左键 / 指针工具在空白处拖动）
+  bool panning = false;
+  POINT pan_origin{};
+  int pan_start_x = 0;
+  int pan_start_y = 0;
+
   Diagnostics diag;
   FinishCallback cb = nullptr;
   void* cb_ctx = nullptr;
@@ -155,8 +178,16 @@ sm::RectI to_ri(const RECT& r) {
 RECT to_rect(const sm::RectI& r) { return RECT{r.x, r.y, r.right(), r.bottom()}; }
 
 float dpi_scale() {
+  // 画布模式没有快照（tiles 为空），用主屏 DPI 兜底：工具条尺寸不能是 96 的固定值，
+  // 否则 150% 缩放的屏上整条工具栏会小一号，和普通截图看起来不是同一个程序。
+  if (g.canvas_mode) {
+    HDC dc = ::GetDC(nullptr);
+    const int dpi = dc != nullptr ? ::GetDeviceCaps(dc, LOGPIXELSX) : 96;
+    if (dc != nullptr) ::ReleaseDC(nullptr, dc);
+    return dpi > 0 ? static_cast<float>(dpi) / 96.0f : 1.0f;
+  }
   // 覆盖层铺满虚屏，可能横跨不同缩放的屏；这里用「光标所在屏」的缩放，
-  // 保证工具栏与手柄在当前操作的屏上手感正确（跨屏拖框时会有轻微变化，可接受）。
+  // 保证工具栏与手柄在当前屏幕上手感正确（跨屏拖框时会有轻微变化，可接受）。
   const HMONITOR mon = ::MonitorFromPoint(g.cursor, MONITOR_DEFAULTTONEAREST);
   if (mon != nullptr) {
     MONITORINFO mi{};
@@ -184,7 +215,59 @@ const Palette& pal() {
   return current_palette();
 }
 
-RECT screen_rect() { return RECT{g.snap.vx, g.snap.vy, g.snap.vx + g.snap.vw, g.snap.vy + g.snap.vh}; }
+RECT screen_rect() {
+  if (g.canvas_mode) return g.canvas_screen;
+  return RECT{g.snap.vx, g.snap.vy, g.snap.vx + g.snap.vw, g.snap.vy + g.snap.vh};
+}
+
+// 标注文档：画布模式用会话持有的那份（返回继续拼接后撤销栈与标注都还在），
+// 普通截图用自己这份。所有读写标注的地方都必须走它，别再直接碰 g.doc。
+am::Doc& doc() { return g.doc_ext != nullptr ? *g.doc_ext : g.doc; }
+
+// 可标注范围（画布坐标）：画布模式是整张长图，普通截图是选区。
+// 用它替换 clamp_to_selection 的第二参数，长图上的标注才不会在滚动后被截断。
+RECT active_rect() {
+  if (g.canvas_mode) return RECT{0, 0, g.canvas_w, g.canvas_h};
+  return g.sel;
+}
+
+// 客户区点 → 工作坐标（普通截图 = 虚屏坐标，画布模式 = 画布坐标）。
+sm::PointI to_pt(POINT client) {
+  if (!g.canvas_mode) return sm::PointI{client.x + g.snap.vx, client.y + g.snap.vy};
+  const cv::PointI p = cv::canvas_at(g.view, cv::PointI{client.x, client.y});
+  return sm::PointI{p.x, p.y};
+}
+
+// 工作坐标 → 客户区点（文字输入框定位用；普通截图要减虚屏原点）。
+sm::PointI to_client(sm::PointI pt) {
+  if (!g.canvas_mode) return sm::PointI{pt.x - g.snap.vx, pt.y - g.snap.vy};
+  const cv::PointI p = cv::screen_at(g.view, cv::PointI{pt.x, pt.y});
+  return sm::PointI{p.x, p.y};
+}
+
+// 画布上某一像素（取色 / 文字输入框配色用）。越界给中灰，不让调用方处理空指针。
+uint32_t canvas_pixel(int x, int y) {
+  if (g.canvas_px == nullptr || x < 0 || y < 0 || x >= g.canvas_w || y >= g.canvas_h) {
+    return 0xFF808080u;
+  }
+  const uint32_t* row = reinterpret_cast<const uint32_t*>(
+      g.canvas_px + static_cast<std::size_t>(y) * static_cast<std::size_t>(g.canvas_pitch));
+  return row[x];
+}
+
+// 画布模式的 RenderContext：取样源就是长图本身（马赛克 / 放大标注要落在长图上，
+// 而不是已经滚走的屏幕快照）。
+screenshot::RenderContext canvas_context(int origin_x, int origin_y) {
+  screenshot::RenderContext rc;
+  rc.desktop = g.canvas_px;
+  rc.desktop_pitch = g.canvas_pitch;
+  rc.vx = origin_x;
+  rc.vy = origin_y;
+  rc.vw = g.canvas_w;
+  rc.vh = g.canvas_h;
+  rc.dpi = 96;
+  return rc;
+}
 
 RECT current_selection() {
   if (g.dragging_sel) {
@@ -246,7 +329,8 @@ struct ToolbarLayout {
 ToolbarLayout layout_toolbar() {
   ToolbarLayout out;
   const RECT sel = g.sel;
-  if (!sel_valid(sel)) return out;
+  // 画布模式没有选区（整张长图都是可标注区域），工具栏贴屏幕底部居中。
+  if (!g.canvas_mode && !sel_valid(sel)) return out;
 
   int btn = scaled(30);
   int gap = scaled(2);
@@ -279,12 +363,19 @@ ToolbarLayout layout_toolbar() {
     bar_w = measure(btn);
   }
   const int bar_h = btn + pad * 2;
-  const sm::SizeI size{bar_w, bar_h};
-  const sm::RectI screen_i{screen.left, screen.top, screen.right - screen.left,
-                           screen.bottom - screen.top};
-  const sm::RectI anchored = sm::anchor_toolbar(
-      sm::RectI{sel.left, sel.top, sel.right - sel.left, sel.bottom - sel.top}, size, screen_i,
-      scaled(8));
+  sm::RectI anchored{};
+  if (g.canvas_mode) {
+    // 贴屏幕底部居中：长图滚到哪一条，工具栏都在同一个位置，用户不用去找它。
+    anchored = sm::RectI{screen.left + ((screen.right - screen.left) - bar_w) / 2,
+                         screen.bottom - bar_h - scaled(16), bar_w, bar_h};
+  } else {
+    const sm::SizeI size{bar_w, bar_h};
+    const sm::RectI screen_i{screen.left, screen.top, screen.right - screen.left,
+                             screen.bottom - screen.top};
+    anchored = sm::anchor_toolbar(
+        sm::RectI{sel.left, sel.top, sel.right - sel.left, sel.bottom - sel.top}, size, screen_i,
+        scaled(8));
+  }
   out.bar = RECT{anchored.x, anchored.y, anchored.right(), anchored.bottom()};
 
   int x = anchored.x + pad;
@@ -730,7 +821,7 @@ std::string name_of_slot(int slot) {
 // 为什么要它：快捷键是**固定表**（见 on_key_down），没有它的话用户根本不知道有哪些键 ——
 // 工具栏上只有图标，快捷键等于藏起来了。提示条与按钮同宽居中，贴着工具条上沿 4px。
 void draw_toolbar_tip(Gdiplus::Graphics& gfx) {
-  if (!g.editing || g.hover == CMD_NONE) return;
+  if ((!g.editing && !g.canvas_mode) || g.hover == CMD_NONE) return;
   const ToolbarLayout layout = layout_toolbar();
   if (!layout.valid) return;
   const RectF* target = nullptr;
@@ -766,7 +857,9 @@ void draw_toolbar_tip(Gdiplus::Graphics& gfx) {
 }
 
 void draw_magnifier(Gdiplus::Graphics& gfx) {
-  if (!g.cursor_inside || g.editing) return;
+  // 画布模式不弹取色放大镜：它的取样源是屏幕快照（g.snap），而长图上看到的不是屏幕，
+  // 取到的色会是「长图外面那块桌面」的颜色，比不显示更误导。要看细节用「放大标注」工具。
+  if (!g.cursor_inside || g.editing || g.canvas_mode) return;
   // 光标落在工具栏上时不弹放大镜（那会挡住要点的按钮）。
   // 两边都是虚屏坐标（bar 来自 layout_toolbar，cursor 来自 on_mouse_move 的换算），
   // 不要再减 vx/vy —— 减了在原点非 0 的多屏布局上会判断到别的屏上去。
@@ -841,7 +934,11 @@ void draw_magnifier(Gdiplus::Graphics& gfx) {
 void draw_hint(Gdiplus::Graphics& gfx) {
   const Palette& p = pal();
   std::string text;
-  if (!g.editing) {
+  if (g.canvas_mode) {
+    // 长图编辑的手势与普通截图完全不同，必须明写出来 —— 用户第一次进到这里时
+    // 屏幕上是「一张不像截图的长图 + 一条工具栏」，不写就不知道能滚/能缩。
+    text = "滚轮滚动 · Ctrl+滚轮缩放 · 中键/空格拖动平移 · 拖标注可移动 · Enter 复制 · Esc 返回";
+  } else if (!g.editing) {
     text = "拖拽选择区域 · 滚轮切换窗口/控件 · 单击选中高亮 · 方向键微调 · Esc 取消";
   } else {
     // 3.23.1：工具栏每个按钮都有固定快捷键，悬停即可看到（见 draw_toolbar_tip）。
@@ -881,13 +978,72 @@ void draw_toast(Gdiplus::Graphics& gfx) {
   draw_text(&gfx, g.toast, x + scaled(12), y, 5, fg, true, h);
 }
 
+// 画布模式的底图 + 标注。调用前 render 已经平移过虚屏原点，所以这里都按虚屏坐标写。
+//
+// 只重采样**可见源矩形**：整张长图最多 160MB（kMaxPixels * 4），每个 WM_MOUSEMOVE 都
+// 全图重采样一次会让滚动掉到个位数帧率；而且 GDI+ 对超大 Bitmap 的插值本身也慢。
+void draw_canvas_view(Gdiplus::Graphics& gfx) {
+  const RECT v = g.canvas_screen;
+  // 长图比窗口窄时露出的部分用深灰：既不是黑（会被当成未加载），也不像内容。
+  fill(gfx, v, Gdiplus::Color(255, 32, 32, 32));
+  if (g.canvas_px == nullptr || g.canvas_w <= 0 || g.canvas_h <= 0) return;
+
+  const cv::RectI src = cv::visible_src(g.view);
+  if (src.w > 0 && src.h > 0) {
+    Gdiplus::Bitmap bmp(g.canvas_w, g.canvas_h, g.canvas_pitch, PixelFormat32bppRGB,
+                        const_cast<BYTE*>(g.canvas_px));
+    if (bmp.GetLastStatus() == Gdiplus::Ok) {
+      const cv::PointI p0 = cv::screen_at(g.view, cv::PointI{src.x, src.y});
+      const cv::PointI p1 = cv::screen_at(g.view, cv::PointI{src.x + src.w, src.y + src.h});
+      // 放大用最近邻（像素边界清楚，好对位），缩小用双线性（避免细线摩尔纹）。
+      gfx.SetInterpolationMode(g.view.zoom >= 1.0
+                                   ? Gdiplus::InterpolationModeNearestNeighbor
+                                   : Gdiplus::InterpolationModeHighQualityBilinear);
+      gfx.DrawImage(&bmp,
+                    Gdiplus::Rect(v.left + p0.x, v.top + p0.y, p1.x - p0.x, p1.y - p0.y), src.x,
+                    src.y, src.w, src.h, Gdiplus::UnitPixel);
+      gfx.SetInterpolationMode(Gdiplus::InterpolationModeDefault);
+    }
+  }
+
+  // 标注的变换用显式矩阵写死：screen = (canvas - pan) * zoom。
+  // 不用 Scale/Translate 链式调用 —— GDI+ 的变换是 prepend（新变换乘在左边），
+  // 顺序写反就是「标注与底图差一个缩放倍数」，而 1:1 时这个错完全看不出来。
+  const Gdiplus::Matrix m(
+      static_cast<Gdiplus::REAL>(g.view.zoom), 0.0f, 0.0f, static_cast<Gdiplus::REAL>(g.view.zoom),
+      static_cast<Gdiplus::REAL>(v.left) - static_cast<Gdiplus::REAL>(g.view.pan_x) *
+                                             static_cast<Gdiplus::REAL>(g.view.zoom),
+      static_cast<Gdiplus::REAL>(v.top) - static_cast<Gdiplus::REAL>(g.view.pan_y) *
+                                            static_cast<Gdiplus::REAL>(g.view.zoom));
+  const Gdiplus::GraphicsState st = gfx.Save();
+  gfx.SetTransform(&m);
+  const screenshot::RenderContext rc = canvas_context(0, 0);
+  const std::vector<am::Shape>& shapes = doc().shapes();
+  for (std::size_t i = 0; i < shapes.size(); ++i) {
+    screenshot::draw_shape(&gfx, rc, shapes[i], doc().selected() == static_cast<int>(i));
+  }
+  if (g.drawing) screenshot::draw_shape(&gfx, rc, g.draft, false);
+  gfx.Restore(st);
+}
+
 void render(Gdiplus::Graphics& gfx) {
   gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   // 全部绘制都用**虚屏坐标**书写（选区、标注、工具条都以虚屏为准），而位图的 (0,0) 是虚屏
   // 左上角。副屏在左 / 上时虚屏原点是负数，不在这里平移一次，整幅画面就会偏出去
   // （单屏原点为 0 时看不出来，副屏一插到主屏左边立刻错位）。
-  gfx.TranslateTransform(static_cast<float>(-g.snap.vx), static_cast<float>(-g.snap.vy));
+  const int origin_x = g.canvas_mode ? g.canvas_screen.left : g.snap.vx;
+  const int origin_y = g.canvas_mode ? g.canvas_screen.top : g.snap.vy;
+  gfx.TranslateTransform(static_cast<float>(-origin_x), static_cast<float>(-origin_y));
   const RECT v = screen_rect();
+
+  if (g.canvas_mode) {
+    draw_canvas_view(gfx);
+    draw_toolbar(gfx);
+    draw_toolbar_tip(gfx);
+    draw_hint(gfx);
+    draw_toast(gfx);
+    return;
+  }
 
   draw_desktop_region(gfx, v);
 
@@ -902,9 +1058,9 @@ void render(Gdiplus::Graphics& gfx) {
   if (has_sel) {
     draw_desktop_region(gfx, sel);
     const screenshot::RenderContext rc = render_context();
-    const std::vector<am::Shape>& shapes = g.doc.shapes();
+    const std::vector<am::Shape>& shapes = doc().shapes();
     for (std::size_t i = 0; i < shapes.size(); ++i) {
-      const bool selected = g.editing && g.doc.selected() == static_cast<int>(i);
+      const bool selected = g.editing && doc().selected() == static_cast<int>(i);
       screenshot::draw_shape(&gfx, rc, shapes[i], selected);
     }
     if (g.drawing) screenshot::draw_shape(&gfx, rc, g.draft, false);
@@ -1053,7 +1209,7 @@ void commit_text(bool keep) {
     am::Shape shape;
     bool editing_existing = false;
     if (g.text_shape >= 0) {
-      const am::Shape* existing = g.doc.at(g.text_shape);
+      const am::Shape* existing = doc().at(g.text_shape);
       if (existing != nullptr) {
         shape = *existing;
         editing_existing = true;
@@ -1073,13 +1229,13 @@ void commit_text(bool keep) {
     shape.rect.h = static_cast<int>(std::lround(scaled(22)));
     shape.rect.w = static_cast<int>(std::lround(measure_text(utf8, 2) + scaled(4)));
     if (editing_existing) {
-      g.doc.replace(g.text_shape, shape);
+      doc().replace(g.text_shape, shape);
     } else {
-      g.doc.add(shape);
+      doc().add(shape);
     }
-  } else if (g.text_shape >= 0 && g.doc.at(g.text_shape) != nullptr) {
+  } else if (g.text_shape >= 0 && doc().at(g.text_shape) != nullptr) {
     // 清空文字等于删除这条标注（否则屏幕上留下一个看不见的空框）。
-    g.doc.remove(g.text_shape);
+    doc().remove(g.text_shape);
   }
   g.text_shape = -1;
   if (g.hwnd != nullptr) ::SetFocus(g.hwnd);
@@ -1090,13 +1246,17 @@ void begin_text(const sm::PointI& pt) {
   if (g.edit != nullptr) commit_text(true);
   if (g.hwnd == nullptr) return;
 
-  const int x = pt.x - g.snap.vx;
-  const int y = pt.y - g.snap.vy;
+  // 子窗口用客户区坐标：普通截图要减虚屏原点，画布模式要用 view 正算回去
+  //（滚动/缩放后，同一个画布点对应的屏幕位置完全变了）。
+  const sm::PointI client = to_client(pt);
+  const int x = client.x;
+  const int y = client.y;
   g.text_anchor = pt;
 
   // 编辑框配色：底色取点击处那一像素（输入时几乎「直接写在画面上」），
   // 文字取它的对比色 —— 深色截图上用白字、浅色截图上用黑字，两种都不会「看不见」。
-  const uint32_t px = screenshot::pixel_at(g.snap, pt.x, pt.y);
+  const uint32_t px =
+      g.canvas_mode ? canvas_pixel(pt.x, pt.y) : screenshot::pixel_at(g.snap, pt.x, pt.y);
   const int pr = static_cast<int>((px >> 16) & 0xFF);
   const int pg = static_cast<int>((px >> 8) & 0xFF);
   const int pb = static_cast<int>(px & 0xFF);
@@ -1134,14 +1294,141 @@ void notify_finish(const std::string& message, bool error_like) {
 void close_overlay(const std::string& message, bool error_like);
 void destroy_overlay();  // 只关窗、不汇报结论（贴图用，见 finish_pin）
 
+// ── 画布模式的输出（3.34.0）──
+//
+// 底图不是快照而是会话外置的长图缓冲；标注要合进这份缓冲（draw_shapes_on_bgra 原地画，
+// 省掉一次最多 160MB 的复制）。马赛克 / 放大标注的取样源由 canvas_context 的 vx/vy 决定。
+bool build_canvas_image(std::vector<uint8_t>& out, std::string& error) {
+  const int w = g.canvas_w;
+  const int h = g.canvas_h;
+  const int pitch = g.canvas_pitch;
+  if (g.canvas_px == nullptr || w <= 0 || h <= 0 || pitch < w * 4) {
+    error = "长图为空";
+    return false;
+  }
+  out.resize(static_cast<std::size_t>(pitch) * static_cast<std::size_t>(h));
+  std::memcpy(out.data(), g.canvas_px, out.size());
+  if (!screenshot::draw_shapes_on_bgra(out.data(), w, h, pitch, canvas_context(0, 0),
+                                       doc().shapes())) {
+    error = "标注合成失败";
+    return false;
+  }
+  return true;
+}
+
+// 结束画布编辑：先把回调取下来（release_resources 会清空 g），再销毁窗口，最后通知会话。
+// 顺序不能反：会话在回调里会重新显示自己的窗口，若覆盖层还活着会盖住它。
+void finish_canvas(bool output_done) {
+  CanvasFinish cb = g.canvas_cb;
+  void* ctx = g.canvas_ctx;
+  g.canvas_cb = nullptr;
+  g.canvas_ctx = nullptr;
+  g.diag.captured = output_done;
+  destroy_overlay();
+  if (cb != nullptr) cb(ctx, output_done, !output_done);
+}
+
+void finish_copy_canvas() {
+  std::vector<uint8_t> buf;
+  std::string error;
+  if (!build_canvas_image(buf, error)) {
+    show_toast(error, true);
+    return;
+  }
+  if (!screenshot::image_io::copy_bgra(g.hwnd, buf.data(), g.canvas_w, g.canvas_h, g.canvas_pitch,
+                                       error)) {
+    show_toast(error.empty() ? "复制失败" : error, true);
+    return;
+  }
+  if (g.opt.also_save) {
+    const std::wstring target = screenshot::image_io::resolve_target(
+        g.opt.save_dir, g.opt.name_template, g.opt.format);
+    std::string save_error;
+    if (!screenshot::image_io::save_bgra(target, buf.data(), g.canvas_w, g.canvas_h,
+                                         g.canvas_pitch, g.opt.format, g.opt.jpeg_quality,
+                                         save_error)) {
+      show_toast("已复制，但保存失败：" + save_error, true);
+      return;
+    }
+  }
+  finish_canvas(true);
+}
+
+void finish_save_canvas() {
+  std::wstring dir = g.opt.save_dir;
+  if (dir.empty()) dir = screenshot::image_io::pictures_dir();
+  const std::wstring suggested =
+      screenshot::image_io::default_path(dir, g.opt.name_template, g.opt.format);
+  const std::wstring path =
+      screenshot::image_io::ask_save_path(g.hwnd, suggested, g.opt.format);
+  if (path.empty()) return;  // 取消不是错误
+  std::vector<uint8_t> buf;
+  std::string error;
+  if (!build_canvas_image(buf, error)) {
+    show_toast(error, true);
+    return;
+  }
+  if (!screenshot::image_io::save_bgra(path, buf.data(), g.canvas_w, g.canvas_h, g.canvas_pitch,
+                                       g.opt.format, g.opt.jpeg_quality, error)) {
+    show_toast(error.empty() ? "保存失败" : error, true);
+    return;
+  }
+  finish_canvas(true);
+}
+
+// 贴图只贴**当前视口**：整张长图可能有几万像素高，贴成窗口会被系统夹成一条细线，
+// 而且在长图上贴图本来也没意义（要看的地方就是屏幕上正在看的那一段）。
+void finish_pin_canvas() {
+  const cv::RectI src = cv::visible_src(g.view);
+  if (src.w <= 0 || src.h <= 0 || g.canvas_px == nullptr) {
+    show_toast("当前视口为空", true);
+    return;
+  }
+  const int w = src.w;
+  const int h = src.h;
+  std::vector<uint8_t> buf(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u);
+  for (int y = 0; y < h; ++y) {
+    std::memcpy(buf.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u,
+                g.canvas_px +
+                    static_cast<std::size_t>(src.y + y) * static_cast<std::size_t>(g.canvas_pitch) +
+                    static_cast<std::size_t>(src.x) * 4u,
+                static_cast<std::size_t>(w) * 4u);
+  }
+  if (!screenshot::draw_shapes_on_bgra(buf.data(), w, h, w * 4, canvas_context(src.x, src.y),
+                                       doc().shapes())) {
+    show_toast("标注合成失败", true);
+    return;
+  }
+  pin_window::Options opt;
+  opt.topmost = g.opt.pin_top;
+  opt.show_border = g.opt.pin_border;
+  const POINT pos{g.canvas_screen.left, g.canvas_screen.top};
+  CanvasFinish cb = g.canvas_cb;
+  void* ctx = g.canvas_ctx;
+  g.canvas_cb = nullptr;
+  g.canvas_ctx = nullptr;
+  g.diag.captured = true;
+  destroy_overlay();
+  std::string error;
+  if (!pin_window::show_pin(buf.data(), w, h, w * 4, pos, opt, error)) {
+    if (cb != nullptr) cb(ctx, false, false);
+    return;
+  }
+  if (cb != nullptr) cb(ctx, true, false);
+}
+
 void finish_copy() {
+  if (g.canvas_mode) {
+    finish_copy_canvas();
+    return;
+  }
   const RECT sel = g.sel;
   if (!sel_valid(sel)) {
     show_toast("请先框选区域", true);
     return;
   }
   std::string error;
-  const bool ok = screenshot::image_io::copy_region(g.hwnd, g.snap, g.doc.shapes(), sel, error);
+  const bool ok = screenshot::image_io::copy_region(g.hwnd, g.snap, doc().shapes(), sel, error);
   if (!ok) {
     show_toast(error.empty() ? "复制失败" : error, true);
     return;
@@ -1152,7 +1439,7 @@ void finish_copy() {
                                                                     g.opt.name_template,
                                                                     g.opt.format);
     std::string save_error;
-    if (screenshot::image_io::save_region(g.snap, g.doc.shapes(), sel, target, g.opt.format,
+    if (screenshot::image_io::save_region(g.snap, doc().shapes(), sel, target, g.opt.format,
                                           g.opt.jpeg_quality, save_error)) {
       saved_path = target;
     } else {
@@ -1167,6 +1454,10 @@ void finish_copy() {
 }
 
 void finish_save() {
+  if (g.canvas_mode) {
+    finish_save_canvas();
+    return;
+  }
   const RECT sel = g.sel;
   if (!sel_valid(sel)) {
     show_toast("请先框选区域", true);
@@ -1180,7 +1471,7 @@ void finish_save() {
       screenshot::image_io::ask_save_path(g.hwnd, suggested, g.opt.format);
   if (path.empty()) return;  // 取消不是错误
   std::string error;
-  if (!screenshot::image_io::save_region(g.snap, g.doc.shapes(), sel, path, g.opt.format,
+  if (!screenshot::image_io::save_region(g.snap, doc().shapes(), sel, path, g.opt.format,
                                          g.opt.jpeg_quality, error)) {
     show_toast(error.empty() ? "保存失败" : error, true);
     return;
@@ -1190,6 +1481,10 @@ void finish_save() {
 }
 
 void finish_pin() {
+  if (g.canvas_mode) {
+    finish_pin_canvas();
+    return;
+  }
   const RECT sel = g.sel;
   if (!sel_valid(sel)) {
     show_toast("请先框选区域", true);
@@ -1198,7 +1493,7 @@ void finish_pin() {
   int w = 0;
   int h = 0;
   std::vector<uint8_t> pixels =
-      screenshot::image_io::region_to_bgra(g.snap, g.doc.shapes(), sel, w, h);
+      screenshot::image_io::region_to_bgra(g.snap, doc().shapes(), sel, w, h);
   if (pixels.empty()) {
     show_toast("选区为空", true);
     return;
@@ -1224,7 +1519,9 @@ void finish_pin() {
 
 bool has_content() {
   // 只认「用户真的动过手」：初始高亮的候选不算 —— 否则每次按 Esc 都要确认一次。
-  return g.editing || !g.doc.empty();
+  // 画布模式只有标注算内容（长图本身是会话的，不算「这张截图要丢了」）。
+  if (g.canvas_mode) return !doc().empty();
+  return g.editing || !doc().empty();
 }
 
 void destroy_overlay() {
@@ -1238,9 +1535,18 @@ void close_overlay(const std::string& message, bool error_like) {
 
 void request_cancel() {
   if (has_content() && g.opt.exit_ask) {
-    const int answer = ::MessageBoxW(g.hwnd, L"当前截图尚未复制或保存，确定退出？",
-                                     L"放弃这张截图", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+    // 画布模式的「退出」是返回拼接，不是丢弃 —— 长图仍在会话里，文案必须照实说，
+    // 否则用户会以为自己要丢掉刚拼好的那一屏。
+    const wchar_t* text = g.canvas_mode ? L"当前标注尚未输出，返回拼接？"
+                                        : L"当前截图尚未复制或保存，确定退出？";
+    const wchar_t* title = g.canvas_mode ? L"返回拼接" : L"放弃这张截图";
+    const int answer =
+        ::MessageBoxW(g.hwnd, text, title, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
     if (answer != IDYES) return;
+  }
+  if (g.canvas_mode) {
+    finish_canvas(false);
+    return;
   }
   close_overlay("已取消截图", false);
 }
@@ -1254,9 +1560,9 @@ void apply_toolbar_command(Cmd cmd) {
   } else if (slot >= kOverlaySlotToolFirst && slot < kOverlaySlotToolFirst + am::kToolCount) {
     g.tool = slot - kOverlaySlotToolFirst;
   } else if (slot == kOverlaySlotUndo) {
-    if (!g.doc.undo()) show_toast("没有可撤销的操作", false);
+    if (!doc().undo()) show_toast("没有可撤销的操作", false);
   } else if (slot == kOverlaySlotRedo) {
-    if (!g.doc.redo()) show_toast("没有可重做的操作", false);
+    if (!doc().redo()) show_toast("没有可重做的操作", false);
   } else if (slot == kOverlaySlotCopy) {
     finish_copy();
     return;
@@ -1272,21 +1578,21 @@ void apply_toolbar_command(Cmd cmd) {
   } else if (slot >= kOverlaySlotColorFirst && slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
     g.color = kOverlayColors[slot - kOverlaySlotColorFirst];
     // 改颜色时同步到当前选中的标注（否则用户会以为「改了没反应」）。
-    if (g.doc.selected() >= 0) {
-      am::Shape shape = *g.doc.at(g.doc.selected());
+    if (doc().selected() >= 0) {
+      am::Shape shape = *doc().at(doc().selected());
       shape.argb = g.color;
-      g.doc.replace(g.doc.selected(), shape);
+      doc().replace(doc().selected(), shape);
     }
   } else if (slot >= kOverlaySlotThicknessFirst &&
              slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
     g.thickness = kOverlaySizes[slot - kOverlaySlotThicknessFirst];
-    if (g.doc.selected() >= 0) {
-      am::Shape shape = *g.doc.at(g.doc.selected());
+    if (doc().selected() >= 0) {
+      am::Shape shape = *doc().at(doc().selected());
       shape.thickness = g.thickness;
-      g.doc.replace(g.doc.selected(), shape);
+      doc().replace(doc().selected(), shape);
     }
   } else if (slot == kOverlaySlotDelete) {
-    if (g.doc.selected() >= 0) g.doc.remove(g.doc.selected());
+    if (doc().selected() >= 0) doc().remove(doc().selected());
   }
   invalidate();
 }
@@ -1326,10 +1632,23 @@ void apply_handle_drag(const sm::PointI& pt);
 void update_cursor_shape();
 
 void on_mouse_move(POINT client) {
-  const sm::PointI pt{client.x + g.snap.vx, client.y + g.snap.vy};
+  const sm::PointI pt = to_pt(client);
   g.cursor.x = pt.x;
   g.cursor.y = pt.y;
   g.cursor_inside = true;
+
+  if (g.canvas_mode && g.panning) {
+    // 平移是画布模式独有的：按**视口位移 / zoom** 换回画布位移，
+    // 否则放大到 4 倍时拖一格会跳四格，手感完全对不上。
+    const double z = g.view.zoom > 0.0 ? g.view.zoom : 1.0;
+    g.view.pan_x =
+        g.pan_start_x - static_cast<int>(std::lround((client.x - g.pan_origin.x) / z));
+    g.view.pan_y =
+        g.pan_start_y - static_cast<int>(std::lround((client.y - g.pan_origin.y) / z));
+    cv::clamp_pan(g.view);
+    invalidate();
+    return;
+  }
 
   if (g.dragging_sel) {
     g.sel = current_selection();
@@ -1366,7 +1685,7 @@ void on_mouse_move(POINT client) {
       g.draft.pts[1] = pt;
       g.draft.rect = am::shape_bounds(g.draft);
     } else {
-      g.draft.rect = am::clamp_to_selection(sm::normalize(g.shape_origin, pt), to_ri(g.sel));
+      g.draft.rect = am::clamp_to_selection(sm::normalize(g.shape_origin, pt), to_ri(active_rect()));
     }
     invalidate();
     return;
@@ -1376,7 +1695,7 @@ void on_mouse_move(POINT client) {
     const int dy = pt.y - g.shape_origin.y;
     am::Shape moved = g.shape_base;
     am::translate_shape(moved, dx, dy);
-    g.doc.replace(g.dragging_shape, moved);
+    doc().replace(g.dragging_shape, moved);
     invalidate();
     return;
   }
@@ -1391,7 +1710,9 @@ void on_mouse_move(POINT client) {
 }
 
 sm::Handle hit_handle_at(const sm::PointI& pt) {
-  if (!g.editing) return sm::Handle::None;
+  // 画布模式没有「选区手柄」这回事：整张长图都是编辑区，拖边角改的是选图范围，
+  // 在这里会变成「想把长图拉宽」，是纯粹的误操作。
+  if (!g.editing || g.canvas_mode) return sm::Handle::None;
   const sm::RectI sel{g.sel.left, g.sel.top, g.sel.right - g.sel.left, g.sel.bottom - g.sel.top};
   return sm::hit_handle(sel, pt, scaled(kHandleSize), scaled(kMinSelection));
 }
@@ -1405,7 +1726,7 @@ sm::Handle hit_handle_at(const sm::PointI& pt) {
 sm::Handle handle_at_point(const sm::PointI& pt) {
   const sm::Handle tol = hit_handle_at(pt);  // 注：不能用 near —— windows.h 里 near/far 是宏
   if (tol != sm::Handle::None) return tol;
-  if (!g.editing || !sel_valid(g.sel)) return sm::Handle::None;
+  if (!g.editing || g.canvas_mode || !sel_valid(g.sel)) return sm::Handle::None;
 
   const bool out_l = pt.x < g.sel.left;
   const bool out_r = pt.x > g.sel.right;
@@ -1437,10 +1758,25 @@ void apply_handle_drag(const sm::PointI& pt) {
   g.sel = RECT{resized.x, resized.y, resized.right(), resized.bottom()};
 }
 
+void start_pan(POINT client) {
+  g.panning = true;
+  g.pan_origin = client;
+  g.pan_start_x = g.view.pan_x;
+  g.pan_start_y = g.view.pan_y;
+  ::SetCapture(g.hwnd);
+  ::SetCursor(::LoadCursorW(nullptr, (LPCWSTR)IDC_SIZEALL));
+}
+
 void on_lbutton_down(POINT client) {
-  const sm::PointI pt{client.x + g.snap.vx, client.y + g.snap.vy};
+  const sm::PointI pt = to_pt(client);
   g.cursor.x = pt.x;
   g.cursor.y = pt.y;
+
+  // 画布模式：空格+左键在任何工具下都是平移（与看图软件一致），优先于标注。
+  if (g.canvas_mode && (::GetKeyState(VK_SPACE) & 0x8000) != 0) {
+    start_pan(client);
+    return;
+  }
 
   if (g.editing) {
     const Cmd cmd = hit_toolbar(client);
@@ -1479,13 +1815,16 @@ void on_lbutton_down(POINT client) {
     }
     if (g.tool < 0) {
       // 指针模式：优先选中/移动已有标注；没有标注则**平移整个选区**（工具栏第一个按钮的语义）。
-      const int hit = am::hit_shape(g.doc.shapes(), pt, scaled(kGrabTolerance));
-      g.doc.select(hit);
+      const int hit = am::hit_shape(doc().shapes(), pt, scaled(kGrabTolerance));
+      doc().select(hit);
       if (hit >= 0) {
         g.dragging_shape = hit;
         g.shape_origin = pt;
-        g.shape_base = *g.doc.at(hit);
+        g.shape_base = *doc().at(hit);
         ::SetCapture(g.hwnd);
+      } else if (g.canvas_mode) {
+        // 长图上没有「选区」可拖，指针工具在空白处按下 = 平移画面。
+        start_pan(client);
       } else {
         g.moving_sel = true;
         g.move_base = g.sel;
@@ -1506,8 +1845,8 @@ void on_lbutton_down(POINT client) {
       shape.rect = sm::RectI{pt.x - size / 2, pt.y - size / 2, size, size};
       shape.argb = g.color;
       shape.thickness = g.thickness;
-      shape.number = am::next_number(g.doc.shapes());
-      g.doc.add(shape);
+      shape.number = am::next_number(doc().shapes());
+      doc().add(shape);
       invalidate();
       return;
     }
@@ -1532,8 +1871,13 @@ void on_lbutton_down(POINT client) {
 }
 
 void on_lbutton_up(POINT client) {
-  const sm::PointI pt{client.x + g.snap.vx, client.y + g.snap.vy};
+  const sm::PointI pt = to_pt(client);
 
+  if (g.panning) {
+    g.panning = false;
+    ::ReleaseCapture();
+    return;
+  }
   if (g.drag_handle != sm::Handle::None) {
     g.drag_handle = sm::Handle::None;
     ::ReleaseCapture();
@@ -1556,8 +1900,8 @@ void on_lbutton_up(POINT client) {
     const bool too_small = !am::is_track_tool(shape.tool) &&
                            (shape.rect.w < 2 || shape.rect.h < 2);
     if (!too_small && !shape.rect.empty()) {
-      shape.rect = am::clamp_to_selection(shape.rect, to_ri(g.sel));
-      if (!shape.rect.empty()) g.doc.add(shape);
+      shape.rect = am::clamp_to_selection(shape.rect, to_ri(active_rect()));
+      if (!shape.rect.empty()) doc().add(shape);
     }
     g.draft = am::Shape{};
     invalidate();
@@ -1590,7 +1934,7 @@ void on_lbutton_up(POINT client) {
 // 判定用 lParam 的**屏幕坐标**（WM_MOUSEWHEEL 的 lParam 不是客户区坐标），与 g.sel
 // 同属虚屏坐标系，可以直接比。
 bool try_long_capture(int delta, POINT screen_pt) {
-  if (!g.editing || !g.opt.long_on_scroll) return false;
+  if (!g.editing || g.canvas_mode || !g.opt.long_on_scroll) return false;
   if (delta == 0) return false;
   const RECT sel = g.sel;
   if (!sel_valid(sel)) return false;
@@ -1607,6 +1951,19 @@ bool try_long_capture(int delta, POINT screen_pt) {
 }
 
 void on_mousewheel(int delta, POINT screen_pt) {
+  if (g.canvas_mode) {
+    // Ctrl+滚轮 = 以光标为锚缩放；裸滚轮 = 纵向滚动（按画布像素算步长）。
+    POINT client = screen_pt;
+    ::ScreenToClient(g.hwnd, &client);
+    if ((::GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+      const double factor = delta > 0 ? 1.15 : (1.0 / 1.15);
+      cv::zoom_at(g.view, cv::PointI{client.x, client.y}, factor);
+    } else {
+      cv::pan_by(g.view, 0, cv::scroll_step(g.view, delta));
+    }
+    invalidate();
+    return;
+  }
   if (try_long_capture(delta, screen_pt)) return;
   if (g.editing) return;
   if (g.chain.empty()) return;
@@ -1630,8 +1987,8 @@ void on_key_down(int vk, bool ctrl, bool shift) {
       return;
     case VK_DELETE:
     case VK_BACK:
-      if (g.doc.selected() >= 0) {
-        g.doc.remove(g.doc.selected());
+      if (doc().selected() >= 0) {
+        doc().remove(doc().selected());
         invalidate();
       }
       return;
@@ -1639,6 +1996,20 @@ void on_key_down(int vk, bool ctrl, bool shift) {
     case VK_RIGHT:
     case VK_UP:
     case VK_DOWN: {
+      if (g.canvas_mode) {
+        // 画布模式下方向键滚动画面（一次 1/8 视口），对齐「滚轮滚动」的手感。
+        const double z = g.view.zoom > 0.0 ? g.view.zoom : 1.0;
+        const int step = std::max(1, static_cast<int>(std::lround(g.view.vh / z / 8.0)));
+        int dx = 0;
+        int dy = 0;
+        if (vk == VK_LEFT) dx = -step;
+        if (vk == VK_RIGHT) dx = step;
+        if (vk == VK_UP) dy = -step;
+        if (vk == VK_DOWN) dy = step;
+        cv::pan_by(g.view, dx, dy);
+        invalidate();
+        return;
+      }
       if (!sel_valid(g.sel) || g.dragging_sel) return;
       const int step = sm::nudge_step(shift);
       int dx = 0;
@@ -1770,8 +2141,8 @@ void update_cursor_shape() {
   if (g.editing) {
     // 拖动进行中优先：光标要一直停在「正在做的那个手势」的形状上，
     // 否则拖过工具栏/选区边缘时形状会来回跳。
-    if (g.moving_sel || g.dragging_shape >= 0) {
-      name = (LPCWSTR)IDC_SIZEALL;  // 四向箭头：正在平移选区 / 拖动标注
+    if (g.moving_sel || g.dragging_shape >= 0 || g.panning) {
+      name = (LPCWSTR)IDC_SIZEALL;  // 四向箭头：正在平移选区 / 拖动标注 / 平移长图
     } else if (g.drawing) {
       name = (LPCWSTR)IDC_CROSS;
     } else if (g.hover != CMD_NONE) {
@@ -1829,7 +2200,7 @@ LRESULT CALLBACK overlay_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
       const POINT client{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
       // 节流：4K 全屏每 2ms 重绘一次会拖垮手感，而 30fps 足够跟手。
       if (now_ms() - g.last_paint_ms < 16 && !g.dragging_sel && g.drag_handle == sm::Handle::None &&
-          !g.drawing && g.dragging_shape < 0) {
+          !g.drawing && g.dragging_shape < 0 && !g.panning) {
         return 0;
       }
       on_mouse_move(client);
@@ -1848,6 +2219,20 @@ LRESULT CALLBACK overlay_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
       on_lbutton_up(POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
       update_cursor_shape();
       return 0;
+    case WM_MBUTTONDOWN:
+      // 中键拖动平移（长图编辑的第二种平移手势，看图软件同款）。
+      if (g.canvas_mode) {
+        start_pan(POINT{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)});
+        return 0;
+      }
+      break;
+    case WM_MBUTTONUP:
+      if (g.panning) {
+        g.panning = false;
+        ::ReleaseCapture();
+        return 0;
+      }
+      break;
     case WM_RBUTTONUP:
       request_cancel();
       return 0;
@@ -1947,6 +2332,18 @@ void release_resources() {
   g.chain_index = 0;
   g.doc = am::Doc{};
   g.sel = RECT{0, 0, 0, 0};
+  // 画布模式的状态一律在这里清掉：外置指针不归我们释放，只是不再引用。
+  g.canvas_mode = false;
+  g.canvas_px = nullptr;
+  g.canvas_w = 0;
+  g.canvas_h = 0;
+  g.canvas_pitch = 0;
+  g.canvas_screen = RECT{0, 0, 0, 0};
+  g.view = cv::View{};
+  g.doc_ext = nullptr;
+  g.canvas_cb = nullptr;
+  g.canvas_ctx = nullptr;
+  g.panning = false;
   g.toast.clear();
   g.hwnd = nullptr;
   if (g.text_bg_brush != nullptr) {
@@ -1954,6 +2351,39 @@ void release_resources() {
     g.text_bg_brush = nullptr;
   }
   edit_hfont(0);  // 释放缓存的输入框字体（GDI 对象不能活过窗口销毁）
+}
+
+// 抢前台（普通截图与长图标注共用）。
+//
+// 前台是**提权窗口**（任务管理器 / 管理员命令行）时，低完整性进程调 SetForegroundWindow
+// 会被拒绝：窗口虽然置顶显示了，却拿不到键盘焦点 —— 用户看到窗口却按 Esc / Ctrl+C
+// 都没反应，体感仍然是「快捷键没生效」。这里依次尝试：直接抢 → 提到最前再抢 →
+// 把输入队列挂到前台线程上抢（绕过前台锁的标准做法，UIPI 下 attach 会失败，无副作用）。
+bool activate_self() {
+  bool activated = ::SetForegroundWindow(g.hwnd) != FALSE;
+  if (!activated) {
+    ::BringWindowToTop(g.hwnd);
+    ::SetWindowPos(g.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    activated = ::SetForegroundWindow(g.hwnd) != FALSE;
+  }
+  if (!activated) {
+    const HWND fg = ::GetForegroundWindow();
+    const DWORD fg_tid = fg != nullptr ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
+    const DWORD self_tid = ::GetCurrentThreadId();
+    bool attached = false;
+    if (fg_tid != 0 && fg_tid != self_tid) {
+      attached = ::AttachThreadInput(self_tid, fg_tid, TRUE) != FALSE;
+    }
+    if (attached) {
+      ::BringWindowToTop(g.hwnd);
+      activated = ::SetForegroundWindow(g.hwnd) != FALSE;
+      ::AttachThreadInput(self_tid, fg_tid, FALSE);
+    }
+  }
+  ::SetActiveWindow(g.hwnd);
+  ::SetFocus(g.hwnd);
+  return ::GetForegroundWindow() == g.hwnd;
 }
 
 }  // namespace
@@ -1970,6 +2400,13 @@ bool begin(const Options& opt, std::string& error) {
   g.opt = opt;
   g.color = opt.color;
   g.thickness = opt.thickness;
+  // 上一次若是画布模式（长图标注），这些字段会残留：先清干净再走普通截图。
+  g.canvas_mode = false;
+  g.canvas_px = nullptr;
+  g.doc_ext = nullptr;
+  g.canvas_cb = nullptr;
+  g.canvas_ctx = nullptr;
+  g.panning = false;
 
   std::string backend = opt.backend;
   if (backend == "auto") backend = "dxgi";
@@ -2024,40 +2461,88 @@ bool begin(const Options& opt, std::string& error) {
   }
 
   ::ShowWindow(g.hwnd, SW_SHOW);
-  // 抢焦点（3.23.3）：前台是**提权窗口**（任务管理器 / 以管理员运行的命令行 / 终端）时，
-  // 低完整性进程调 SetForegroundWindow 会被拒绝。这时截图窗口虽然置顶显示了，却拿不到
-  // 键盘焦点 —— 用户看到窗口却按 Esc / Ctrl+C 都没反应，体感仍然是「快捷键没生效」。
-  // 处理：先 SetForegroundWindow；失败就提到最前再试一次；仍失败则明确告诉用户点一下窗口
-  // （鼠标点击不受 UIPI 限制，点哪都行）。
-  bool activated = ::SetForegroundWindow(g.hwnd) != FALSE;
-  if (!activated) {
-    ::BringWindowToTop(g.hwnd);
-    ::SetWindowPos(g.hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    activated = ::SetForegroundWindow(g.hwnd) != FALSE;
-  }
-  if (!activated) {
-    // 前台锁（规则：只有前台进程、或刚收到输入事件的进程才能抢前台）挡住的第二种情况：
-    // 前台是本进程之外、**但同为普通权限**的应用。此时可以把自己的输入队列挂到前台线程上，
-    // 短暂取到前台权后再摘掉 —— 这是绕过前台锁的标准做法（UIPI 下 attach 会失败，无副作用）。
-    const HWND fg = ::GetForegroundWindow();
-    const DWORD fg_tid = fg != nullptr ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
-    const DWORD self_tid = ::GetCurrentThreadId();
-    bool attached = false;
-    if (fg_tid != 0 && fg_tid != self_tid) {
-      attached = ::AttachThreadInput(self_tid, fg_tid, TRUE) != FALSE;
-    }
-    if (attached) {
-      ::BringWindowToTop(g.hwnd);
-      activated = ::SetForegroundWindow(g.hwnd) != FALSE;
-      ::AttachThreadInput(self_tid, fg_tid, FALSE);
-    }
-  }
-  ::SetActiveWindow(g.hwnd);
-  ::SetFocus(g.hwnd);
-  g.diag.activated = (::GetForegroundWindow() == g.hwnd);
+  g.diag.activated = activate_self();
   if (!g.diag.activated) {
     show_toast("前台程序是管理员权限，点一下截图窗口即可用键盘操作", false);
+  }
+  ::InvalidateRect(g.hwnd, nullptr, FALSE);
+  return true;
+}
+
+bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, gui::annot_math::Doc* doc,
+                       const Options& opt, CanvasFinish cb, void* ctx, std::string& error) {
+  error.clear();
+  if (g.active) {
+    error = "截图已在进行中";
+    return false;
+  }
+  if (bgra == nullptr || w < 32 || h < 32 || pitch < w * 4) {
+    error = "长图为空";
+    return false;
+  }
+  g.cb = g.cb;  // 同 begin：进程级回调只设一次
+  g.opt = opt;
+  g.color = opt.color;
+  g.thickness = opt.thickness;
+
+  if (!ensure_class()) {
+    error = "注册覆盖层窗口类失败";
+    return false;
+  }
+
+  // 与普通截图同一种窗口形态：铺满整个虚屏（工具条位置、缩放、坐标换算都按客户区算）。
+  // 没有快照可读，直接问系统要虚屏矩形。
+  const int vx = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+  const int vy = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+  const int vw = ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  const int vh = ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  if (vw <= 0 || vh <= 0) {
+    error = "取不到虚拟屏幕尺寸";
+    return false;
+  }
+
+  g.hwnd = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClass, L"长图标注", WS_POPUP, vx, vy,
+                             vw, vh, nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+  if (g.hwnd == nullptr) {
+    error = "创建长图标注窗口失败";
+    return false;
+  }
+
+  g.active = true;
+  // editing = true：借用普通截图「已进入标注阶段」的全套分支（工具条、工具切换、
+  // 标注拖拽、文字输入）。差异只在于没有选区，凡是用到 g.sel 的地方都被
+  // active_rect() / canvas_mode 分支挡住（见 hit_handle_at、layout_toolbar）。
+  g.editing = true;
+  g.canvas_mode = true;
+  g.canvas_px = static_cast<const uint8_t*>(bgra);
+  g.canvas_w = w;
+  g.canvas_h = h;
+  g.canvas_pitch = pitch;
+  g.canvas_screen = RECT{vx, vy, vx + vw, vy + vh};
+  g.doc_ext = doc;
+  g.canvas_cb = cb;
+  g.canvas_ctx = ctx;
+  g.chain.clear();
+  g.chain_index = 0;
+  g.sel = RECT{0, 0, 0, 0};
+  g.tool = -1;
+  g.hover = CMD_NONE;
+  g.cursor_inside = false;
+  g.panning = false;
+  g.diag = Diagnostics{};
+  g.diag.backend_used = "canvas";
+
+  g.view = gui::canvas_view::View{};
+  g.view.cw = w;
+  g.view.ch = h;
+  g.view.vw = vw;
+  g.view.vh = vh;
+  gui::canvas_view::fit_width(g.view);
+
+  ::ShowWindow(g.hwnd, SW_SHOW);
+  g.diag.activated = activate_self();
+  if (!g.diag.activated) {
+    show_toast("前台程序是管理员权限，点一下标注窗口即可用键盘操作", false);
   }
   ::InvalidateRect(g.hwnd, nullptr, FALSE);
   return true;

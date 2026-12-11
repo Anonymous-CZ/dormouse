@@ -1844,6 +1844,12 @@ void on_screenshot_command(Cmd id, UiState& st) {
     case kShotSlotLongOnScroll:
       sc.long_on_scroll = !sc.long_on_scroll;
       break;
+    case kShotSlotStitchSticky:
+      sc.stitch_sticky_top = !sc.stitch_sticky_top;
+      break;
+    case kShotSlotStitchSide:
+      sc.stitch_side_fixed = !sc.stitch_side_fixed;
+      break;
     case kShotSlotPinTop:
       sc.pin_top = !sc.pin_top;
       break;

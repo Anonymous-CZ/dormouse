@@ -457,6 +457,16 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
                    "Enter 复制 / Ctrl+S 保存为 / Ctrl+T 贴图 / Esc 取消；不滚动就是普通截图",
                    sc.long_on_scroll, screenshot_page_cmd(kShotSlotLongOnScroll));
   y += 56;
+  draw_toggle_line(fc, l_x, y, l_w, "长截图检测顶部固定区",
+                   "页面滚动时固定在顶部的表头 / 工具条不再被重复拼进长图"
+                   "（固定侧栏见下一项）",
+                   sc.stitch_sticky_top, screenshot_page_cmd(kShotSlotStitchSticky));
+  y += 56;
+  draw_toggle_line(fc, l_x, y, l_w, "长截图继承左右侧栏",
+                   "把每行最左 / 最右的一窄条统一成首帧的样子，"
+                   "避免侧栏高亮或独立滚动污染长图（默认关闭）",
+                   sc.stitch_side_fixed, screenshot_page_cmd(kShotSlotStitchSide));
+  y += 56;
   draw_toggle_line(fc, l_x, y, l_w, "全屏程序在前台时让出热键",
                    "看视频 / 玩游戏时按截图键不会打断（默认关闭）", sc.block_fullscreen,
                    screenshot_page_cmd(kShotSlotBlockFullscreen));

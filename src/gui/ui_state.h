@@ -430,6 +430,12 @@ struct ScreenshotPageState {
   int theme = 0;                 // 0 跟随系统 / 1 亮 / 2 暗
   bool exit_ask = true;
   bool long_on_scroll = false;   // 框选后在选区内滚动滚轮拼接成长图（3.31.0 起）
+  // 长截图拼接策略（3.34.0）：
+  //   stitch_sticky_top —— 顶部固定区检测（默认开）：sticky 表头不重复拼进画布，
+  //     也不会在丢帧后被当成正文把视口拉回顶部。
+  //   stitch_side_fixed —— 左右侧栏继承（默认关）：每行的边距列统一成画布首行。
+  bool stitch_sticky_top = true;
+  bool stitch_side_fixed = false;
   int format = 0;                // 0 PNG / 1 JPG / 2 BMP
   int jpeg_quality = 90;
   bool also_save = false;

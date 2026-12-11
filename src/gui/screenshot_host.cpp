@@ -242,6 +242,9 @@ void begin_scroll_session() {
   opt.pin_top = st->screenshot.pin_top;
   opt.pin_border = st->screenshot.pin_border;
   opt.exit_ask = st->screenshot.exit_ask;
+  // 拼接策略（3.34.0）：顶部固定区检测 / 左右侧栏继承，由截图页「行为」分组控制。
+  opt.stitch_sticky_top = st->screenshot.stitch_sticky_top;
+  opt.stitch_side_fixed = st->screenshot.stitch_side_fixed;
   std::string error;
   if (!screenshot_scroll::begin(sel, opt, error)) {
     push_toast(error.empty() ? "长截图启动失败" : error, Tone::Danger);

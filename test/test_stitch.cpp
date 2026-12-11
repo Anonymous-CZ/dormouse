@@ -3,7 +3,9 @@
 // 根本看不出来（错位/重复/丢行要到用户手里才知道），所以必须能独立链接验证。
 //
 // 覆盖点：初始化上限与分块、首帧入画布、静止帧去重、滚动拼接的连续性与定位精度、
-// 页脚扣留与结束补全、滚太快 lost、画布到顶。
+// 页脚扣留与结束补全、滚太快 lost、画布到顶；
+// 3.34.0 起补：顶部固定区（sticky 表头）检测与「表头只出现一次」、
+// 左右侧栏继承（边距列统一成首行且不影响定位）。
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -287,6 +289,217 @@ void test_relocate_after_lost() {
   CHECK(seamless, "重定位后长图依旧连续（无重复无错位）");
 }
 
+// ───────────────────────── 顶部固定区（sticky 表头） ─────────────────────────
+
+// 带固定表头的页面：顶部 head 行钉在视口顶部（滚动时不移动），其余行随页面滚动。
+// 防的症状：滚动一屏时表头被当成正文追加，长图中间多出一截表头副本；
+// 以及 lost 之后表头参与投票，把视口拉回画布顶部，后面的正文再也接不上。
+struct StickyPage {
+  int w = 0;
+  int page_h = 0;  // 页面总行数
+  int H = 0;       // 选区高度（帧的行数）
+  int head = 0;    // 固定表头行数
+  std::vector<uint32_t> px;   // 正文页：每行内容唯一
+  std::vector<uint32_t> bar;  // 表头：固定内容（与正文任何一行都不同）
+
+  StickyPage(int w_, int page_h_, int H_, int head_) : w(w_), page_h(page_h_), H(H_), head(head_),
+      px(static_cast<std::size_t>(w_) * page_h_), bar(static_cast<std::size_t>(w_) * head_) {
+    for (int y = 0; y < page_h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        uint64_t v = 0x9E3779B97F4A7C15ull;
+        v = (v ^ (static_cast<uint64_t>(y) * 0x100000001B3ull)) * 0xFF51AFD7ED558CCDull;
+        v = (v ^ (static_cast<uint64_t>(x) * 0x100000001B3ull + 7)) * 0xC4CEB9FE1A85EC53ull;
+        px[static_cast<std::size_t>(y) * w + x] = static_cast<uint32_t>(v >> 32);
+      }
+    }
+    for (int y = 0; y < head; ++y) {
+      for (int x = 0; x < w; ++x) {
+        uint64_t v = (0x5A5A5A5A12345678ull ^ (static_cast<uint64_t>(y) * 0x9E3779B1ull)) *
+                     0xD6E8FEB86659FD93ull;
+        v ^= static_cast<uint64_t>(x) * 0x2545F4914F6CDD1Dull;
+        bar[static_cast<std::size_t>(y) * w + x] = static_cast<uint32_t>(v >> 32) | 0xFF000000u;
+      }
+    }
+  }
+
+  // 滚动 d 行后的选区：顶部 head 行 = 表头，其余 = 页面 [d, d+H-head)。
+  std::vector<uint32_t> frame(int d) const {
+    std::vector<uint32_t> out(static_cast<std::size_t>(w) * H);
+    for (int y = 0; y < head; ++y) {
+      const uint32_t* src = bar.data() + static_cast<std::size_t>(y) * w;
+      std::copy(src, src + w, out.data() + static_cast<std::size_t>(y) * w);
+    }
+    for (int y = head; y < H; ++y) {
+      const uint32_t* src = px.data() + static_cast<std::size_t>(d + y - head) * w;
+      std::copy(src, src + w, out.data() + static_cast<std::size_t>(y) * w);
+    }
+    return out;
+  }
+};
+
+void test_sticky_header() {
+  const int W = 64, H = 96, HEAD = 8;
+  st::State s;
+  st::start(s, W, H);
+  StickyPage p(W, 600, H, HEAD);
+
+  st::stitch_frame(s, p.frame(0).data());
+  CHECK(s.rows == H, "首帧整帧入画布（表头只在长图顶部出现一次）");
+
+  for (int d = 8; d <= 240; d += 8) {
+    st::stitch_frame(s, p.frame(d).data());
+  }
+  CHECK(!s.lost, "带固定表头连续滚动不丢帧");
+  CHECK(s.head == HEAD, "帧顶与画布顶一致的 HEAD 行被认成固定区");
+  CHECK(s.rows == H + 240, "画布行数 = 首帧 + 滚过的行数（表头没有重复追加）");
+  CHECK(s.pos == 240, "帧顶定位到画布第 240 行");
+
+  // 表头只出现在画布顶部：其余任何一行都不得与表头某行完全相同。
+  bool dup = false;
+  for (int y = HEAD; y < s.rows && !dup; ++y) {
+    const uint32_t* row = s.canvas.data() + static_cast<std::size_t>(y) * W;
+    for (int b = 0; b < HEAD && !dup; ++b) {
+      const uint32_t* bar = p.bar.data() + static_cast<std::size_t>(b) * W;
+      dup = std::equal(row, row + W, bar);
+    }
+  }
+  CHECK(!dup, "画布中除顶部外不再出现表头（防「长图中间多一截表头」）");
+
+  bool seamless = true;
+  for (int y = HEAD; y < s.rows; ++y) {
+    const uint32_t* expect = p.px.data() + static_cast<std::size_t>(y - HEAD) * W;
+    const uint32_t* got = s.canvas.data() + static_cast<std::size_t>(y) * W;
+    for (int x = 0; x < W; ++x) seamless = seamless && expect[x] == got[x];
+  }
+  CHECK(seamless, "表头以下的正文与页面逐行一致（无重复、无错位）");
+}
+
+// 关闭开关（设置页默认开启，但用户可能关掉）后：不排除任何行，正常滚动仍应连续。
+// 这条是回归保护 —— 顶部固定区检测不能改变「页面没有固定区」时的既有行为。
+void test_sticky_off_keeps_plain_scroll() {
+  const int W = 64, H = 96, HEAD = 8;
+  st::State s;
+  st::start(s, W, H);
+  s.sticky_top = false;
+  StickyPage p(W, 600, H, HEAD);
+
+  st::stitch_frame(s, p.frame(0).data());
+  for (int d = 8; d <= 240; d += 8) {
+    st::stitch_frame(s, p.frame(d).data());
+  }
+  CHECK(s.head == 0, "关闭检测后不记录固定区行数");
+  CHECK(!s.lost, "关闭检测后仍能正常定位（表头靠与上一帧相同被去重）");
+  CHECK(s.rows == H + 240, "关闭检测后画布行数不变");
+}
+
+// 检测边界：太短的相同行（页面顶部静态 2~3 行）不能当固定区 —— 误判会让这几行
+// 不参与定位，本来能接上的帧变成 lost。
+void test_top_fixed_detect() {
+  const int W = 64, H = 96;
+  {
+    st::State s;
+    st::start(s, W, H);
+    Page p(W, 600, H);
+    st::stitch_frame(s, p.frame(0).data());
+    st::stitch_frame(s, p.frame(8).data());
+    CHECK(s.head == 0, "普通页面（帧顶随滚动变化）不误判为固定区");
+  }
+  {
+    st::State s;
+    st::start(s, W, H);
+    StickyPage p(W, 600, H, 3);
+    st::stitch_frame(s, p.frame(0).data());
+    st::stitch_frame(s, p.frame(8).data());
+    CHECK(s.head == 0, "固定区不足 4 行时不认");
+  }
+  {
+    st::State s;
+    st::start(s, W, H);
+    s.sticky_top = false;
+    StickyPage p(W, 600, H, 8);
+    st::stitch_frame(s, p.frame(0).data());
+    st::stitch_frame(s, p.frame(8).data());
+    CHECK(s.head == 0, "开关关闭时一律不认固定区");
+  }
+}
+
+// ───────────────────────── 左右侧栏继承 ─────────────────────────
+
+// 边距列（x0 = w/16）随滚动变化 —— 真实页面里侧栏会高亮当前章节 / 有独立滚动位置。
+// 继承开启后每一行的边距列都要统一成画布首行；关闭时保持每帧自己的样子（对照）。
+struct SidePage {
+  int w = 0;
+  int page_h = 0;
+  int H = 0;
+  int x0 = 0;
+  std::vector<uint32_t> px;
+
+  SidePage(int w_, int page_h_, int H_) : w(w_), page_h(page_h_), H(H_), x0(w_ / 16),
+      px(static_cast<std::size_t>(w_) * page_h_) {
+    for (int y = 0; y < page_h; ++y) {
+      for (int x = 0; x < w; ++x) {
+        uint64_t v = 0x9E3779B97F4A7C15ull;
+        v = (v ^ (static_cast<uint64_t>(y) * 0x100000001B3ull)) * 0xFF51AFD7ED558CCDull;
+        v = (v ^ (static_cast<uint64_t>(x) * 0x100000001B3ull + 7)) * 0xC4CEB9FE1A85EC53ull;
+        px[static_cast<std::size_t>(y) * w + x] = static_cast<uint32_t>(v >> 32);
+      }
+    }
+  }
+
+  std::vector<uint32_t> frame(int d) const {
+    std::vector<uint32_t> out(static_cast<std::size_t>(w) * H);
+    for (int y = 0; y < H; ++y) {
+      const uint32_t* src = px.data() + static_cast<std::size_t>(y + d) * w;
+      std::copy(src, src + w, out.data() + static_cast<std::size_t>(y) * w);
+    }
+    // 边距列随帧变化（侧栏高亮 / 独立滚动）：每帧都不一样，且与首帧不同。
+    for (int y = 0; y < H; ++y) {
+      uint32_t* row = out.data() + static_cast<std::size_t>(y) * w;
+      for (int x = 0; x < x0; ++x) {
+        row[x] = 0xFF000000u | static_cast<uint32_t>((d * 7 + y) & 0xFF);
+        row[w - 1 - x] = 0xFF000000u | static_cast<uint32_t>((d * 13 + y) & 0xFF);
+      }
+    }
+    return out;
+  }
+};
+
+void test_side_fixed() {
+  const int W = 64, H = 48;
+  SidePage p(W, 400, H);
+
+  st::State s;
+  st::start(s, W, H);
+  s.side_fixed = true;
+  st::stitch_frame(s, p.frame(0).data());
+  for (int d = 8; d <= 64; d += 8) st::stitch_frame(s, p.frame(d).data());
+  CHECK(!s.lost, "侧栏像素变化不影响定位（边距列不在哈希采样范围）");
+  CHECK(s.rows == H + 64, "侧栏继承不改变画布行数");
+
+  bool same_sides = true;
+  const uint32_t* top = s.canvas.data();
+  for (int y = 1; y < s.rows; ++y) {
+    const uint32_t* row = s.canvas.data() + static_cast<std::size_t>(y) * W;
+    for (int x = 0; x < s.x0; ++x) {
+      same_sides = same_sides && row[x] == top[x] && row[W - 1 - x] == top[W - 1 - x];
+    }
+  }
+  CHECK(same_sides, "开启侧栏继承：每行边距列与画布首行一致（侧栏高亮不污染长图）");
+
+  st::State off;
+  st::start(off, W, H);
+  off.side_fixed = false;
+  st::stitch_frame(off, p.frame(0).data());
+  for (int d = 8; d <= 64; d += 8) st::stitch_frame(off, p.frame(d).data());
+  const uint32_t* otop = off.canvas.data();
+  bool differs = false;
+  for (int y = H; y < off.rows && !differs; ++y) {
+    const uint32_t* row = off.canvas.data() + static_cast<std::size_t>(y) * W;
+    for (int x = 0; x < off.x0; ++x) differs = differs || row[x] != otop[x];
+  }
+  CHECK(differs, "关闭侧栏继承：追加行保留这一帧自己的边距像素（对照）");
+}
+
 // ───────────────────────── 上限 ─────────────────────────
 
 void test_max_rows() {
@@ -326,6 +539,10 @@ int main() {
   run("test_footer_hold", test_footer_hold);
   run("test_lost", test_lost);
   run("test_relocate_after_lost", test_relocate_after_lost);
+  run("test_sticky_header", test_sticky_header);
+  run("test_sticky_off_keeps_plain_scroll", test_sticky_off_keeps_plain_scroll);
+  run("test_top_fixed_detect", test_top_fixed_detect);
+  run("test_side_fixed", test_side_fixed);
   run("test_max_rows", test_max_rows);
 
   if (g_fail != 0) {

@@ -293,4 +293,19 @@ bool render_region(const RenderContext& rc, const std::vector<am::Shape>& shapes
   return true;
 }
 
+bool draw_shapes_on_bgra(void* dst, int w, int h, int pitch, const RenderContext& rc,
+                         const std::vector<am::Shape>& shapes) {
+  if (dst == nullptr || w <= 0 || h <= 0 || pitch < w * 4) return false;
+  // 直接包装既有内存：GDI+ 的绘制会写回这块缓冲，不需要额外的副本。
+  Gdiplus::Bitmap out(w, h, pitch, PixelFormat32bppRGB, static_cast<BYTE*>(dst));
+  if (out.GetLastStatus() != Gdiplus::Ok) return false;
+  Gdiplus::Graphics g(&out);
+  g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  // rc.vx/vy 决定马赛克与放大标注从哪取样：整图时 0，贴视口时是视口左上角的画布坐标。
+  for (const am::Shape& s : shapes) draw_shape(&g, rc, s, false);
+  g.Flush();
+  return true;
+}
+
 }  // namespace screenshot

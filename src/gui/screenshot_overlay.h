@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <string>
 
+#include "gui/annot_math.h"
 #include "gui/screenshot_naming.h"
 
 namespace gui::screenshot_overlay {
@@ -49,6 +50,22 @@ struct Options {
 // 发起一次截图。失败返回 false 并填真因（枚举不到显示器 / 建不出 DIB / 窗口创建失败）。
 // **必须从 UI 线程调用**（会建窗口、抓屏走 GDI）。
 bool begin(const Options& opt, std::string& error);
+
+// ── 长图标注编辑（3.34.0）──
+//
+// 长截图会话拼出一张比屏幕高得多的图，用户要在上面标注/马赛克。本入口让覆盖层以
+// 「虚拟画布」方式打开：画布可缩放（Ctrl+滚轮，锚点固定）与纵向滚动（滚轮）、
+// 可平移（中键 / 空格+左键 / 指针工具拖空白处）；11 种标注工具全部可用，
+// 马赛克与放大标注的取样源是**长图本身**（见 RenderContext 的 vx/vy 语义）。
+//
+// 所有权：bgra 与 doc 都由调用方（长截图会话）持有 —— 编辑期间会话冻结抓帧、
+// 画布不 realloc，覆盖层只借指针；返回后标注仍留在会话里，继续拼接不会让标注错位
+// （标注存的是画布行坐标，画布只向下增长）。
+// 结束回调：output_done = 复制/保存/贴图成功；cancelled = Esc / 关闭返回。
+// 两者都要让会话恢复（前者回执、后者继续拼接），所以回调**一定会被调用一次**。
+using CanvasFinish = void (*)(void* ctx, bool output_done, bool cancelled);
+bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, annot_math::Doc* doc,
+                       const Options& opt, CanvasFinish cb, void* ctx, std::string& error);
 
 bool active();
 HWND hwnd();

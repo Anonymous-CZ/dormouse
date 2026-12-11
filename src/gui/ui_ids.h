@@ -924,6 +924,9 @@ constexpr int kShotSlotOpenDir = 30;
 constexpr int kShotSlotResetDefaults = 31;
 constexpr int kShotSlotPinTop = 32;     // 「贴图恒置顶」开关
 constexpr int kShotSlotPinBorder = 34;  // 「贴图显示边框」开关（3.24.0）
+// 长截图拼接策略（3.34.0）：顶部固定区检测 / 左右侧栏继承。
+constexpr int kShotSlotStitchSticky = 36;
+constexpr int kShotSlotStitchSide = 37;
 // 文件名模板下拉：槽位 33 = 展开/收起按钮；16..22 原来的 7 个格子命令**保留为下拉项命令**
 // （号位复用，避免动 kScreenshotPageCmdMax 与谓词；绘制侧不再画那 7 个并排格子）。
 constexpr int kShotSlotTemplateDropdown = 33;

@@ -48,6 +48,14 @@ void draw_shape(void* gfx, const RenderContext& rc, const gui::annot_math::Shape
 bool render_region(const RenderContext& rc, const std::vector<gui::annot_math::Shape>& shapes,
                    const RECT& region, void* dst, int dst_pitch);
 
+// 把标注直接画到**已有的** BGRA 缓冲上（原地，不再复制一张底图）（3.34.0）。
+// 长图编辑用：整张长图最多 160MB，只为合成标注再复制一份不值得；而且长图的
+// 「原图」就是这块缓冲本身，马赛克 / 放大标注的取样自然落在长图上。
+// rc 必须指向同一块缓冲（desktop/pitch），vx/vy 是这块缓冲在「画布坐标」里的原点
+// （整图 = 0,0；贴当前视口时是视口左上角）。
+bool draw_shapes_on_bgra(void* dst, int w, int h, int pitch, const RenderContext& rc,
+                         const std::vector<gui::annot_math::Shape>& shapes);
+
 // 宽字符 → UTF-8（文字标注走工程统一的 gui::draw_text，它吃 UTF-8）。
 std::string wide_to_utf8(const std::wstring& text);
 
