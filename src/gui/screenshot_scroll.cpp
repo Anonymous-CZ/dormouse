@@ -25,9 +25,12 @@
 #include "gui/overlays.h"
 #include "gui/pin_window.h"
 #include "gui/runtime.h"
+#include "gui/screenshot_math.h"
 #include "gui/screenshot_naming.h"
 #include "gui/screenshot_overlay.h"
+#include "gui/shot_toolbar.h"
 #include "gui/theme.h"
+#include "gui/ui_ids.h"
 #include "gui/widgets.h"
 #include "screenshot/annot.h"
 #include "screenshot/capture.h"
@@ -37,6 +40,9 @@
 namespace gui::screenshot_scroll {
 
 namespace {
+
+namespace sm = gui::screenshot_math;
+namespace am = gui::annot_math;
 
 constexpr UINT kTimerTick = 1;
 constexpr int kTickMs = 30;
@@ -67,28 +73,42 @@ constexpr UINT_PTR kHotPinP = 0x5005;      // Ctrl+P
 // 暂停 / 继续（3.34.0）：P 不与页面滚动冲突（Space / PageDown / 方向键都留给页面）。
 // best-effort：被占用只记日志，操作条按钮照样能点。
 constexpr UINT_PTR kHotPause = 0x5006;     // P
+// 标注撤销/重做（3.35.0）：工具条上写了这两个键位就必须真注册，否则文案是假的。
+constexpr UINT_PTR kHotUndo = 0x5007;      // Ctrl+Z
+constexpr UINT_PTR kHotRedo = 0x5008;      // Ctrl+Y
 
 // 操作条：按钮做成**两行**（名称 + 快捷键），否则用户看不到「按哪个键能干这件事」——
 // 覆盖层工具栏靠 hover 浮层提示键位，这里没有浮层空间，就把键位常驻印在按钮上。
 // 高度因此比覆盖层的 30px 级按钮高一档（46 条 / 36 按钮）。
-constexpr int kBarH = 46;      // 操作条高（逻辑像素）
-constexpr int kBarW = 600;     // 操作条宽（逻辑像素）
-constexpr int kBarBtnH = 36;   // 条上按钮高（两行：名称 + 键位）
+constexpr int kBarH = 46;      // 工具条高下限（逻辑像素；图标按钮 30 + 内边距 8×2）
 constexpr int kViewW = 140;    // 缩略图条宽（逻辑像素）
 constexpr int kThumbMaxRows = 4000;  // 缩略图行上限（预览条放得下的量）
 
 const wchar_t* kScrollClass = L"dormouse.screenshot_scroll";
 
-// 操作条按钮命令（语义与覆盖层 finish_copy / finish_save / finish_pin / request_cancel 对齐）。
-// 3.34.0 新增 kCmdAnnotate（进长图标注编辑）。
+// 工具条上的动作类命令（其余格子是标注工具 / 颜色 / 线宽，命中后只改当前笔刷）。
+// 语义与覆盖层 finish_copy / finish_save / finish_pin / request_cancel 对齐。
 //
-// 3.34.1：**暂停不做按钮**，只留 P 键（状态文字会写「已暂停 · 按 P 继续」）。
-// 原因是 bar 上「暂停」与「标注」并排，用户会以为必须先按暂停才能标注 —— 而标注本来
-// 就不需要暂停（见 do_annotate），多这一格只是在制造一个不存在的先后顺序。
-enum BarCmd { kCmdCopy = 1, kCmdSaveAs, kCmdPin, kCmdAnnotate, kCmdClose };
+// 3.35.0：操作条升级为**常驻标注工具条**（不再有「标注」按钮、不再打开全屏编辑器）。
+// 3.34.1 的经验：暂停不做按钮（只留 P 键），否则用户会以为「必须先暂停才能标注」。
+enum BarCmd {
+  kCmdNone = 0,
+  kCmdCopy = 1,
+  kCmdSaveAs,
+  kCmdPin,
+  kCmdUndo,
+  kCmdRedo,
+  kCmdClear,
+  kCmdClose
+};
 
 // 会话窗口自有消息：低级鼠标钩子捕获右键后投递到 frame（钩子里不能直接弹确认框）。
 constexpr UINT kMsgScrollCancel = WM_APP + 0x62;
+// 直接标注（3.35.0）：钩子把「选区内的左键 + 移动 + 抬起」投递到 frame。
+// 坐标在 wParam/lParam 里（屏幕坐标，虚屏原点可能为负，不能挤进 16 位 MAKELPARAM）。
+constexpr UINT kMsgAnnotDown = WM_APP + 0x63;
+constexpr UINT kMsgAnnotMove = WM_APP + 0x64;
+constexpr UINT kMsgAnnotUp = WM_APP + 0x65;
 
 struct Session {
   bool on = false;
@@ -126,22 +146,58 @@ struct Session {
   // 全画布重定位接回原位置（3.33.6），不需要用户滚回原处。
   bool paused = false;
   // 长图标注（3.34.0）：标注存**画布行坐标**（画布只向下增长，继续拼接不会让它错位）。
-  // 文档由会话持有 —— 编辑器只借指针，返回后撤销栈与标注都还在。
   gui::annot_math::Doc doc;
-  std::vector<uint8_t> edit_img;  // 进编辑器时 materialize 的底图（w × rows × 4，BGRA）
+
+  // ── 直接标注（3.35.0）──
+  //
+  // 不冻结、不开编辑器：标注画在一个**透明标注层**上（点击穿透、排除出抓屏），
+  // 左键由低级鼠标钩子在选区内截获，滚轮/键盘照常归页面 —— 这就是「边滚边标」。
+  // 只有选中了工具（annot_tool >= 0）才截获左键；指针模式下页面可正常点击。
+  int annot_tool = -1;  // -1 = 指针；否则是 am::Tool 的值
+  uint32_t annot_color = 0xFFFF3B30;
+  int annot_thickness = 3;
+  bool annot_active = false;   // 左键按下中（钩子据此决定是否继续投递移动/抬起）
+  am::Shape annot_draft;
+  POINT annot_origin{};
+  ULONGLONG annot_last_post = 0;  // 钩子里节流 mousemove 投递（8ms 一次，画线才跟手）
+  HWND anno = nullptr;            // 透明标注层窗口
+  HDC anno_dc = nullptr;          // 32bpp PARGB DIB 的兼容 DC（UpdateLayeredWindow 用）
+  HBITMAP anno_bmp = nullptr;
+  void* anno_bits = nullptr;
+  int anno_w = 0;
+  int anno_h = 0;
+  // 文字标注的输入框（唯一需要输入法焦点的工具：临时抢一次焦点，输完立刻放开）。
+  HWND annot_edit = nullptr;
+  WNDPROC annot_edit_old = nullptr;
+  POINT annot_text_pt{};  // 文字落点的**画布坐标**
   // 操作条 / 预览条几何（绘制与命中共用一份）。
   int bar_w = 0;
   int bar_h = 0;
   int view_w = 0;
   int view_h = 0;
   // 操作条按钮表：**画在哪就能点哪**（与覆盖层 layout_toolbar/hit_toolbar 同一约定）。
+  // cmd != 0 是动作（复制/保存/…），cmd == 0 是笔刷项（工具/颜色/线宽），slot 决定图标。
   struct BarItem {
     gui::RectF rect;
     int cmd = 0;
+    int slot = -1;
   };
   std::vector<BarItem> bar_items;
   int bar_hover = -1;
   int bar_text_right = 0;  // 状态文字可用的右边界（layout_bar 算，绘制用）
+  // 工具条几何（create_windows 算一次，layout_bar 与绘制共用）：
+  // 尺寸随屏幕宽度在「30/24 按钮」两档之间切，和覆盖层工具栏同一套参数。
+  int bar_btn = 0;
+  int bar_gap = 0;
+  int bar_pad = 0;
+  int bar_sep = 0;
+  int bar_color_w = 0;
+  int bar_thick_w = 0;
+  // 工具条 / 预览条的屏幕矩形（缓存给鼠标钩子用：钩子里不能做 GetWindowRect 这类调用，
+  // 但必须知道「这一点是不是点在工具栏上」—— 选区几乎占满屏幕时工具栏会回退到选区内部，
+  // 那时不排除就会把点按钮当成画标注）。
+  RECT bar_rect{};
+  RECT view_rect{};
   std::vector<screenshot::MonitorTile> tiles;  // begin 时抓一次拿 DPI
 };
 
@@ -261,6 +317,277 @@ void thumb_update() {
   }
 }
 
+// ── 直接标注（3.35.0）──
+//
+// 结构：选区上盖一个**透明的**标注层窗口（WS_EX_LAYERED + WS_EX_TRANSPARENT，
+// 鼠标完全穿透），每次标注变化用 UpdateLayeredWindow 重画；左键由低级鼠标钩子在
+// 选区内截获后投递到 frame（钩子只做坐标判断 + PostMessage）。
+//
+// 为什么标注层必须排除出抓屏：抓帧是 BitBlt 选区，标注层正好盖在选区上 ——
+// 不排除的话标注会被「烧」进画布，之后又叠加矢量标注，等于画两遍。
+//
+// 坐标：屏幕点 → 画布行（st.pos + 相对选区顶部的 y）。画布只向下增长，所以标注
+// 一旦落下就永远跟着那段内容走，滚走再从上面滚回来也还是原位。
+POINT canvas_point(int sx, int sy) {
+  return POINT{sx - g.sel.left, g.st.pos + (sy - g.sel.top)};
+}
+
+void destroy_anno_dib() {
+  if (g.anno_dc != nullptr) {
+    if (g.anno_bmp != nullptr) ::SelectObject(g.anno_dc, nullptr);
+    ::DeleteDC(g.anno_dc);
+    g.anno_dc = nullptr;
+  }
+  if (g.anno_bmp != nullptr) {
+    ::DeleteObject(g.anno_bmp);
+    g.anno_bmp = nullptr;
+  }
+  g.anno_bits = nullptr;
+  g.anno_w = 0;
+  g.anno_h = 0;
+}
+
+bool ensure_anno_dib() {
+  if (g.anno_dc != nullptr && g.anno_w == g.w && g.anno_h == g.h) return true;
+  destroy_anno_dib();
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = g.w;
+  bi.bmiHeader.biHeight = -g.h;  // 自顶向下（与 frame_buf / draw_shape 的坐标一致）
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HDC screen = ::GetDC(nullptr);
+  const HBITMAP bmp = ::CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  ::ReleaseDC(nullptr, screen);
+  if (bmp == nullptr) return false;
+  const HDC dc = ::CreateCompatibleDC(nullptr);
+  if (dc == nullptr) {
+    ::DeleteObject(bmp);
+    return false;
+  }
+  ::SelectObject(dc, bmp);
+  g.anno_dc = dc;
+  g.anno_bmp = bmp;
+  g.anno_bits = bits;
+  g.anno_w = g.w;
+  g.anno_h = g.h;
+  return true;
+}
+
+// 重画标注层。没有标注时直接隐藏窗口（零开销）。
+void redraw_annot() {
+  if (g.anno == nullptr || !::IsWindow(g.anno)) return;
+  if ((g.doc.empty() && !g.annot_active) || g.st.lost || g.st.rows <= 0) {
+    ::ShowWindow(g.anno, SW_HIDE);
+    return;
+  }
+  if (!ensure_anno_dib()) return;
+  std::memset(g.anno_bits, 0,
+              static_cast<std::size_t>(g.anno_w) * static_cast<std::size_t>(g.anno_h) * 4u);
+  {
+    Gdiplus::Bitmap bmp(g.anno_w, g.anno_h, g.anno_w * 4, PixelFormat32bppPARGB,
+                        static_cast<BYTE*>(g.anno_bits));
+    if (bmp.GetLastStatus() != Gdiplus::Ok) return;
+    Gdiplus::Graphics gfx(&bmp);
+    gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+    // 标注坐标是画布行，屏幕行 = 画布行 - pos。
+    gfx.TranslateTransform(0.0f, -static_cast<float>(g.st.pos));
+
+    screenshot::RenderContext rc;
+    rc.desktop = reinterpret_cast<const uint8_t*>(g.frame_buf.data());
+    rc.desktop_pitch = g.w * 4;
+    rc.vx = 0;
+    rc.vy = -g.st.pos;  // 取样点 = 画布坐标 + (vx,vy) = 屏幕坐标，正好落在当前帧上
+    rc.vw = g.w;
+    rc.vh = g.h;
+    rc.dpi = 96;
+
+    const int top = g.st.pos;
+    const int bottom = g.st.pos + g.h;
+    for (const am::Shape& s : g.doc.shapes()) {
+      // 视口外的标注不画：马赛克 / 放大标注还会从 frame_buf 取样，越界只能取到黑。
+      if (s.rect.y >= bottom || s.rect.bottom() <= top) continue;
+      screenshot::draw_shape(&gfx, rc, s, false);
+    }
+    if (g.annot_active) screenshot::draw_shape(&gfx, rc, g.annot_draft, false);
+  }
+
+  POINT dst{g.sel.left, g.sel.top};
+  POINT src{0, 0};
+  SIZE size{g.anno_w, g.anno_h};
+  BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+  HDC screen = ::GetDC(nullptr);
+  ::UpdateLayeredWindow(g.anno, screen, &dst, &size, g.anno_dc, &src, 0, &bf, ULW_ALPHA);
+  ::ReleaseDC(nullptr, screen);
+  ::ShowWindow(g.anno, SW_SHOWNOACTIVATE);
+}
+
+void commit_annot() {
+  const bool too_small =
+      !am::is_track_tool(g.annot_draft.tool) &&
+      (g.annot_draft.rect.w < 2 || g.annot_draft.rect.h < 2);
+  if (!too_small && !g.annot_draft.rect.empty()) g.doc.add(g.annot_draft);
+  g.annot_draft = am::Shape{};
+}
+
+// 文字标注：唯一必须走输入法的工具，所以是唯一「临时抢焦点」的地方。
+// 用**顶层** EDIT 而不是会话窗口的子控件 —— 会话窗口的 region 把选区挖空了，
+// 落在里面的子窗口会被裁剪（曾经把边框画在镂空区就是这样什么都看不到）。
+void commit_annot_text(bool keep) {
+  if (g.annot_edit == nullptr) return;
+  wchar_t buf[512] = {0};
+  const int len = ::GetWindowTextW(g.annot_edit, buf,
+                                   static_cast<int>(sizeof(buf) / sizeof(buf[0])));
+  const HWND edit = g.annot_edit;
+  g.annot_edit = nullptr;  // 先清：WM_KILLFOCUS 会再进来一次
+  ::DestroyWindow(edit);
+  g.annot_edit_old = nullptr;
+  if (keep && len > 0) {
+    am::Shape s;
+    s.tool = am::Tool::Text;
+    s.text.assign(buf, static_cast<std::size_t>(len));
+    s.argb = g.annot_color;
+    s.thickness = g.annot_thickness;
+    s.rect.x = g.annot_text_pt.x;
+    s.rect.y = g.annot_text_pt.y;
+    s.rect.h = static_cast<int>(std::lround(scaled(22)));
+    s.rect.w = static_cast<int>(std::lround(measure_text(to_utf8(s.text), 2) + scaled(4)));
+    g.doc.add(s);
+  }
+  g.annot_active = false;
+  redraw_annot();
+  invalidate_bar();
+}
+
+LRESULT CALLBACK annot_edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
+  if (m == WM_KEYDOWN) {
+    if (w == VK_RETURN) {
+      commit_annot_text(true);
+      return 0;
+    }
+    if (w == VK_ESCAPE) {
+      commit_annot_text(false);
+      return 0;
+    }
+  }
+  if (m == WM_KILLFOCUS) {
+    commit_annot_text(true);
+    return 0;
+  }
+  if (g.annot_edit_old != nullptr) return ::CallWindowProcW(g.annot_edit_old, h, m, w, l);
+  return ::DefWindowProcW(h, m, w, l);
+}
+
+void begin_annot_text(POINT canvas_pt) {
+  g.annot_text_pt = canvas_pt;
+  const int sx = g.sel.left + canvas_pt.x;
+  const int sy = g.sel.top + (canvas_pt.y - g.st.pos);
+  g.annot_edit = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"EDIT", L"",
+                                   WS_POPUP | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL, sx, sy,
+                                   scaled(240), scaled(26), nullptr, nullptr,
+                                   ::GetModuleHandleW(nullptr), nullptr);
+  if (g.annot_edit == nullptr) return;
+  ::SendMessageW(g.annot_edit, WM_SETFONT,
+                 reinterpret_cast<WPARAM>(::GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+  g.annot_edit_old = reinterpret_cast<WNDPROC>(
+      ::SetWindowLongPtrW(g.annot_edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(annot_edit_proc)));
+  ::ShowWindow(g.annot_edit, SW_SHOW);
+  // 抢焦点：用户刚在选区上点了一下（属于「刚收到输入事件」的进程），前台锁允许。
+  ::SetForegroundWindow(g.annot_edit);
+  ::SetFocus(g.annot_edit);
+}
+
+void annot_down(int sx, int sy) {
+  if (!g.on || g.st.lost || g.st.rows <= 0 || g.annot_tool < 0) {
+    g.annot_active = false;
+    return;
+  }
+  const POINT pt = canvas_point(sx, sy);
+  g.annot_active = true;
+  g.annot_origin = pt;
+  g.annot_draft = am::Shape{};
+  g.annot_draft.tool = static_cast<am::Tool>(g.annot_tool);
+  g.annot_draft.argb = g.annot_color;
+  g.annot_draft.thickness = g.annot_thickness;
+  g.annot_draft.pts.push_back(am::PointI{pt.x, pt.y});
+  if (am::is_two_point_tool(g.annot_draft.tool)) g.annot_draft.pts.push_back(am::PointI{pt.x, pt.y});
+  g.annot_draft.rect = am::RectI{pt.x, pt.y, 1, 1};
+
+  if (g.annot_draft.tool == am::Tool::Number) {
+    const int size = scaled(8 + g.annot_thickness * 4);
+    am::Shape s;
+    s.tool = am::Tool::Number;
+    s.rect = am::RectI{pt.x - size / 2, pt.y - size / 2, size, size};
+    s.argb = g.annot_color;
+    s.thickness = g.annot_thickness;
+    s.number = am::next_number(g.doc.shapes());
+    g.doc.add(s);
+    g.annot_active = false;
+    g.annot_draft = am::Shape{};
+  } else if (am::is_text_tool(g.annot_draft.tool)) {
+    g.annot_active = false;
+    g.annot_draft = am::Shape{};
+    begin_annot_text(POINT{pt.x, pt.y});
+    return;
+  }
+  redraw_annot();
+}
+
+void annot_move(int sx, int sy) {
+  if (!g.annot_active) return;
+  const POINT pt = canvas_point(sx, sy);
+  if (am::is_drag_tool(g.annot_draft.tool)) {
+    g.annot_draft.pts.push_back(am::PointI{pt.x, pt.y});
+    g.annot_draft.rect = am::shape_bounds(g.annot_draft);
+  } else if (am::is_two_point_tool(g.annot_draft.tool)) {
+    g.annot_draft.pts.resize(2);
+    g.annot_draft.pts[1] = am::PointI{pt.x, pt.y};
+    g.annot_draft.rect = am::shape_bounds(g.annot_draft);
+  } else {
+    g.annot_draft.rect = am::clamp_to_selection(
+        sm::normalize(sm::PointI{g.annot_origin.x, g.annot_origin.y},
+                      sm::PointI{pt.x, pt.y}),
+        sm::RectI{0, 0, g.w, g.st.rows});
+  }
+  redraw_annot();
+}
+
+void annot_up(int sx, int sy) {
+  if (!g.annot_active) return;
+  const POINT pt = canvas_point(sx, sy);
+  if (am::is_drag_tool(g.annot_draft.tool)) {
+    g.annot_draft.pts.push_back(am::PointI{pt.x, pt.y});
+    g.annot_draft.rect = am::shape_bounds(g.annot_draft);
+  } else if (am::is_two_point_tool(g.annot_draft.tool)) {
+    g.annot_draft.pts.resize(2);
+    g.annot_draft.pts[1] = am::PointI{pt.x, pt.y};
+    g.annot_draft.rect = am::shape_bounds(g.annot_draft);
+  } else {
+    g.annot_draft.rect = am::clamp_to_selection(
+        sm::normalize(sm::PointI{g.annot_origin.x, g.annot_origin.y},
+                      sm::PointI{pt.x, pt.y}),
+        sm::RectI{0, 0, g.w, g.st.rows});
+  }
+  g.annot_active = false;
+  commit_annot();
+  redraw_annot();
+}
+
+void reset_annot_tool() {
+  g.annot_tool = -1;
+  g.annot_active = false;
+  redraw_annot();
+}
+
+void set_annot_tool(int tool) {
+  g.annot_tool = tool;
+  g.annot_active = false;
+  redraw_annot();
+}
+
 // ── tick ──
 void tick() {
   // 暂停 / 输出进行中不抓帧。定时器照跑（一次判断的代价远小于 KillTimer/SetTimer
@@ -290,6 +617,8 @@ void tick() {
   } else if (g.quiet < kQuietLimit) {
     ++g.quiet;
   }
+  // 标注贴在画布内容上：页面一滚（pos 变）就要跟着重画，否则标注会「浮」在原处。
+  if (!g.doc.empty() && g.st.pos != pos_before) redraw_annot();
   // lost 翻转要刷新操作条（提示文字是「滚得太快了」），与画布有没有变化无关。
   // 同时记一行：排查「用户说滚了但没拼上」时，这一行能区分「丢帧」和「根本没滚」。
   if (g.st.lost != lost_before) {
@@ -427,6 +756,8 @@ void unregister_hotkeys() {
   ::UnregisterHotKey(g.frame, kHotCopyCtrl);
   ::UnregisterHotKey(g.frame, kHotPinP);
   ::UnregisterHotKey(g.frame, kHotPause);
+  ::UnregisterHotKey(g.frame, kHotUndo);
+  ::UnregisterHotKey(g.frame, kHotRedo);
 }
 
 // 恢复失败无所谓：按钮仍然可用，且会话很快就结束。
@@ -439,6 +770,8 @@ void register_hotkeys_soft() {
   ::RegisterHotKey(g.frame, kHotCopyCtrl, MOD_CONTROL, 'C');
   ::RegisterHotKey(g.frame, kHotPinP, MOD_CONTROL, 'P');
   ::RegisterHotKey(g.frame, kHotPause, MOD_NOREPEAT, 'P');
+  ::RegisterHotKey(g.frame, kHotUndo, MOD_CONTROL, 'Z');
+  ::RegisterHotKey(g.frame, kHotRedo, MOD_CONTROL, 'Y');
 }
 
 // 弹模态对话框（另存为 / 放弃确认）之前必须做的两件事，作用域结束自动恢复：
@@ -547,96 +880,6 @@ void toggle_pause() {
   set_paused(!g.paused);
 }
 
-// 进长图标注编辑（3.34.0）：冻结抓帧 → 把画布 materialize 成连续 BGRA → 收起会话三窗、
-// 注销热键 → 交给覆盖层的「虚拟画布」。
-//
-// 为什么不把扣住的页脚也 materialize 进去：页脚不属于画布的增长序列 —— 一旦并进底图，
-// 用户返回继续滚动时正文会从页脚之后开始追加，页脚就卡在长图中间了（见 stitch.h 末尾）。
-// 标注只针对正文，输出时页脚照旧补在最后。
-void on_canvas_finish(void* ctx, bool output_done, bool cancelled);
-
-void do_annotate() {
-  if (!g.on || g.busy) return;
-  const int w = g.w;
-  const int rows = g.st.rows;
-  if (w <= 0 || rows <= g.h) {
-    gui::toast_queue().push("长截图内容太少，再滚一点再标注", Tone::Neutral);
-    return;
-  }
-  g.busy = true;
-  // 与 P 键暂停**完全解耦**：这里停抓帧只是因为编辑器盖住了选区（继续抓会抓到编辑器
-  // 自己），**不动 g.paused** —— 用户按过的暂停状态原样保留，也不需要先按暂停。
-  g.edit_img.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(rows) * 4u);
-  std::memcpy(g.edit_img.data(), g.st.canvas.data(),
-              static_cast<std::size_t>(w) * static_cast<std::size_t>(rows) * 4u);
-
-  // 热键与定时器都要先让路：编辑期间按 P / Enter 不能被会话抢走；抓帧抓到的也只是
-  // 被藏起来的会话自己（窗口藏了但屏幕内容还在变，抓了就是污染）。
-  unregister_hotkeys();
-  ::KillTimer(g.frame, kTimerTick);
-  ::ShowWindow(g.frame, SW_HIDE);
-  ::ShowWindow(g.bar, SW_HIDE);
-  ::ShowWindow(g.view, SW_HIDE);
-
-  gui::screenshot_overlay::Options opt;
-  opt.save_dir = g.opt.save_dir;
-  opt.name_template = g.opt.name_template;
-  opt.format = g.opt.format;
-  opt.jpeg_quality = g.opt.jpeg_quality;
-  opt.also_save = g.opt.also_save;
-  opt.pin_top = g.opt.pin_top;
-  opt.pin_border = g.opt.pin_border;
-  opt.exit_ask = g.opt.exit_ask;
-  // 打开时对准**当前拼接位置**（用户刚看的那一屏），而不是长图顶部 ——
-  // 长图几千行，从顶部开始等于让用户自己滚回去找，这是标注流程最大的摩擦点。
-  const int focus_row = std::min(std::max(g.st.pos, 0), std::max(rows - 1, 0));
-  std::string error;
-  if (!gui::screenshot_overlay::begin_canvas_edit(g.edit_img.data(), w, rows, w * 4, focus_row,
-                                                  &g.doc, opt, &on_canvas_finish, nullptr, error)) {
-    // 起不来就原样恢复会话：用户还能继续滚 / 复制，不能因为一个附加功能把成果锁死。
-    if (g.frame != nullptr && ::IsWindow(g.frame)) {
-      ::ShowWindow(g.frame, SW_SHOWNA);
-      ::ShowWindow(g.bar, SW_SHOWNA);
-      ::ShowWindow(g.view, SW_SHOWNA);
-      register_hotkeys_soft();
-      ::SetTimer(g.frame, kTimerTick, static_cast<UINT>(g.tick_ms), nullptr);
-    }
-    g.busy = false;
-    g.edit_img.clear();
-    gui::toast_queue().push("长图标注启动失败：" + error, Tone::Danger);
-    return;
-  }
-  debug_log::append(L"screenshot.log", "scroll annotate enter rows=" + std::to_string(rows));
-}
-
-void on_canvas_finish(void* ctx, bool output_done, bool cancelled) {
-  (void)ctx;
-  (void)cancelled;
-  if (!g.on) return;
-  g.edit_img.clear();
-  if (output_done) {
-    // 已经在编辑器里复制/保存/贴图出去了：与直接输出同语义，收尾。
-    gui::toast_queue().push("长截图已输出（含标注）", Tone::Success);
-    finish_session();
-    return;
-  }
-  // 返回继续拼接：恢复窗口、热键、定时器，以及进入编辑前的暂停状态。
-  ::ShowWindow(g.frame, SW_SHOWNA);
-  ::ShowWindow(g.bar, SW_SHOWNA);
-  ::ShowWindow(g.view, SW_SHOWNA);
-  register_hotkeys_soft();
-  ::SetTimer(g.frame, kTimerTick, static_cast<UINT>(g.tick_ms), nullptr);
-  g.busy = false;
-  // 不碰 g.paused：按过 P 的人回来仍是暂停（那是他自己的选择），否则立刻恢复抓帧。
-  invalidate_bar();
-  debug_log::append(L"screenshot.log", "scroll annotate exit");
-  if (!g.paused) {
-    // 必须说一句「已经回来了」：在编辑器里滚过滚轮的人会误以为滚轮滚的是页面，
-    // 结果页面没动，回到会话后再滚才拼上 —— 不提示的话体感就是「标注完卡住了」。
-    gui::toast_queue().push("已返回拼接：滚轮滚页面继续，Enter 输出", Tone::Neutral);
-  }
-}
-
 // ── 绘制 ──
 
 void draw_frame(HDC dc) {
@@ -663,7 +906,7 @@ void draw_frame(HDC dc) {
   }
 }
 
-const char* bar_cmd_label(int cmd) {
+const char* bar_cmd_name(int cmd) {
   switch (cmd) {
     case kCmdCopy:
       return "复制";
@@ -671,8 +914,12 @@ const char* bar_cmd_label(int cmd) {
       return "另存为";
     case kCmdPin:
       return "贴图";
-    case kCmdAnnotate:
-      return "标注";
+    case kCmdUndo:
+      return "撤销";
+    case kCmdRedo:
+      return "重做";
+    case kCmdClear:
+      return "清空标注";
     case kCmdClose:
       return "关闭";
     default:
@@ -680,8 +927,8 @@ const char* bar_cmd_label(int cmd) {
   }
 }
 
-// 按钮第二行印的键位。**必须与 WM_HOTKEY 那张表逐条一致**（改一处等于改两处），
-// 文案也照抄覆盖层 shortcut_of_slot（Ctrl+C / Ctrl+S / Ctrl+T / Esc），两边读到的是同一组键。
+// 动作项的键位。**必须与 WM_HOTKEY 那张表逐条一致**（改一处等于改两处）。
+// 笔刷项（工具 / 颜色 / 线宽）没有全局键位 —— 会话里的键位全留给页面滚动与输出。
 const char* bar_cmd_key(int cmd) {
   switch (cmd) {
     case kCmdCopy:
@@ -690,8 +937,10 @@ const char* bar_cmd_key(int cmd) {
       return "Ctrl+S";
     case kCmdPin:
       return "Ctrl+T";
-    case kCmdAnnotate:
-      return "";  // 没有全局键位：标注是低频动作，按按钮即可（不给页面添堵）
+    case kCmdUndo:
+      return "Ctrl+Z";
+    case kCmdRedo:
+      return "Ctrl+Y";
     case kCmdClose:
       return "Esc";
     default:
@@ -699,29 +948,97 @@ const char* bar_cmd_key(int cmd) {
   }
 }
 
-// 操作条布局：按钮从右往左填，最终的**视觉次序照抄覆盖层工具栏尾巴**
-// （关闭 → 另存为 → 贴图 → 复制，复制落在最右端），用户的肌肉记忆不用重排。
+// 一个工具条项的名称（hover 时显示在左侧状态文字处，替代「已拼接 N 行」）。
+std::string bar_item_name(const Session::BarItem& item) {
+  if (item.cmd != kCmdNone) return bar_cmd_name(item.cmd);
+  if (item.slot == kOverlaySlotPointer) return "指针（左键还给页面）";
+  if (item.slot >= kOverlaySlotToolFirst && item.slot < kOverlaySlotToolFirst + am::kToolCount) {
+    return am::tool_label(static_cast<am::Tool>(item.slot - kOverlaySlotToolFirst));
+  }
+  if (item.slot >= kOverlaySlotColorFirst &&
+      item.slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
+    return "标注颜色";
+  }
+  if (item.slot >= kOverlaySlotThicknessFirst &&
+      item.slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
+    return "线宽";
+  }
+  return "";
+}
+
+// 工具条几何参数。与覆盖层 layout_toolbar 同一套数值（30 按钮 / 8 内边距 / 2 间距 /
+// 9 分隔 / 20 色块 / 24 线宽），窄屏整体缩到 24/6/1/7/16/20 一档 —— 两处视觉必须一致，
+// 否则「普通截图点得准、长截图点不准」这种差异用户只会归因于「长截图有毛病」。
+struct BarMetrics {
+  int btn = 0;
+  int gap = 0;
+  int pad = 0;
+  int sep = 0;
+  int color_w = 0;
+  int thick_w = 0;
+  int content_w = 0;
+};
+
+// 内容宽 = 19 个方按钮（指针 + 11 工具 + 撤销/重做/清空 + 4 动作）+ 9 色块 + 5 线宽
+// + 28 个项间 gap（其中 4 处由段间 sep 替掉）。
+BarMetrics bar_metrics(int max_content_w) {
+  BarMetrics m;
+  auto calc = [&m](int btn, int gap, int pad, int sep, int color_w, int thick_w) {
+    m.btn = btn;
+    m.gap = gap;
+    m.pad = pad;
+    m.sep = sep;
+    m.color_w = color_w;
+    m.thick_w = thick_w;
+    m.content_w = pad * 2 + 19 * btn + 9 * color_w + 5 * thick_w + 24 * gap + 4 * (sep - gap);
+  };
+  calc(scaled(30), scaled(2), scaled(8), scaled(9), scaled(20), scaled(24));
+  if (m.content_w > max_content_w) {
+    calc(scaled(24), scaled(1), scaled(6), scaled(7), scaled(16), scaled(20));
+  }
+  return m;
+}
+
+// 工具条布局：从右往左填，**视觉次序照抄覆盖层工具栏尾巴**
+// （关闭 → 另存为 → 贴图 → 复制，复制落在最右端），工具与色板在左半段。
 // 画与命中都只认这一份表 —— 「画在哪就能点哪」，别在两处各算一遍几何。
 void layout_bar() {
   g.bar_items.clear();
-  const int bh = scaled(kBarBtnH);
+  const int bh = g.bar_btn;
+  if (bh <= 0) return;
   const int by = (g.bar_h - bh) / 2;
-  int bx = g.bar_w - scaled(10);
-  const struct {
-    int cmd;
-    int w;
-  } defs[] = {{kCmdCopy, 62}, {kCmdPin, 62}, {kCmdSaveAs, 62}, {kCmdAnnotate, 62},
-              {kCmdClose, 58}};
-  for (const auto& d : defs) {
-    const int bw = scaled(d.w);
-    bx -= bw;
+  int x = g.bar_w - g.bar_pad;
+  auto add = [&](int cmd, int slot, int w) {
+    x -= w;
     g.bar_items.push_back(
-        {gui::RectF(static_cast<float>(bx), static_cast<float>(by), static_cast<float>(bw),
+        {gui::RectF(static_cast<float>(x), static_cast<float>(by), static_cast<float>(w),
                     static_cast<float>(bh)),
-         d.cmd});
-    bx -= scaled(6);
+         cmd, slot});
+    x -= g.bar_gap;
+  };
+
+  add(kCmdCopy, kOverlaySlotCopy, g.bar_btn);
+  add(kCmdPin, kOverlaySlotPin, g.bar_btn);
+  add(kCmdSaveAs, kOverlaySlotSave, g.bar_btn);
+  add(kCmdClose, kOverlaySlotClose, g.bar_btn);
+  x -= g.bar_sep - g.bar_gap;
+  add(kCmdRedo, kOverlaySlotRedo, g.bar_btn);
+  add(kCmdUndo, kOverlaySlotUndo, g.bar_btn);
+  add(kCmdClear, kOverlaySlotClear, g.bar_btn);
+  x -= g.bar_sep - g.bar_gap;
+  for (int i = kOverlaySlotThicknessCount - 1; i >= 0; --i) {
+    add(kCmdNone, kOverlaySlotThicknessFirst + i, g.bar_thick_w);
   }
-  g.bar_text_right = bx;  // 状态文字可用的右边界
+  x -= g.bar_sep - g.bar_gap;
+  for (int i = kOverlaySlotColorCount - 1; i >= 0; --i) {
+    add(kCmdNone, kOverlaySlotColorFirst + i, g.bar_color_w);
+  }
+  x -= g.bar_sep - g.bar_gap;
+  for (int i = am::kToolCount - 1; i >= 0; --i) {
+    add(kCmdNone, kOverlaySlotToolFirst + i, g.bar_btn);
+  }
+  add(kCmdNone, kOverlaySlotPointer, g.bar_btn);
+  g.bar_text_right = x - scaled(6);  // 状态文字可用的右边界
 }
 
 void draw_bar(HDC dc) {
@@ -737,10 +1054,20 @@ void draw_bar(HDC dc) {
   fill_rounded_safe(&gfx, card, p.layer, radius);
   draw_rounded_stroke(&gfx, card, p.stroke_card, radius);
 
-  // 状态文字：键位已经印在按钮上（第二行），这里只说进度与纠偏提示，不再重复键位。
+  // 状态文字：hover 时换成「名称 · 键位」。工具条是独立小窗口（46px 高），画不了覆盖层
+  // 那种浮在卡片外的提示条 —— 借用这一行是最省事又不丢可读性的做法。
   std::string text;
   const gui::Color* color = &p.text_secondary;
-  if (g.paused) {
+  if (g.bar_hover >= 0 && g.bar_hover < static_cast<int>(g.bar_items.size())) {
+    const Session::BarItem& it = g.bar_items[static_cast<std::size_t>(g.bar_hover)];
+    text = bar_item_name(it);
+    const char* key = it.cmd != kCmdNone ? bar_cmd_key(it.cmd) : "";
+    if (key[0] != '\0') {
+      text += " · ";
+      text += key;
+    }
+    color = &p.text_primary;
+  } else if (g.paused) {
     // 暂停是用户主动做的动作，文案要直接告诉「怎么继续」，否则用户会以为会话卡住了。
     text = "已暂停 · 按 P 继续";
     color = &p.caution;
@@ -749,6 +1076,9 @@ void draw_bar(HDC dc) {
     color = &p.caution;
   } else if (g.st.full) {
     text = "已达最大长度";
+  } else if (g.annot_tool >= 0) {
+    text = std::string(am::tool_label(static_cast<am::Tool>(g.annot_tool))) +
+           " · 在选区里拖动绘制 · 选指针回到页面";
   } else if (g.st.rows <= g.h) {
     text = "滚动页面拼接 · 复制后结束";
   } else {
@@ -760,24 +1090,58 @@ void draw_bar(HDC dc) {
     draw_text(&gfx, ellipsize(text, 0, text_w), text_x, 0.0f, 0, *color, true, h);
   }
 
-  // 按钮：两行（名称 + 键位）。hover 提亮（与覆盖层 toolbar 同一组色）。
+  // 按钮：图标（与覆盖层 toolbar 同一套 glyph、同一组 hover/选中色）。
   for (std::size_t i = 0; i < g.bar_items.size(); ++i) {
     const Session::BarItem& item = g.bar_items[i];
-    if (g.bar_hover == static_cast<int>(i)) {
+    bool active = false;
+    bool is_color = false;
+    bool is_thick = false;
+    int index = -1;
+    if (item.slot == kOverlaySlotPointer) {
+      active = g.annot_tool < 0;
+    } else if (item.slot >= kOverlaySlotToolFirst &&
+               item.slot < kOverlaySlotToolFirst + am::kToolCount) {
+      active = g.annot_tool == item.slot - kOverlaySlotToolFirst;
+    } else if (item.slot >= kOverlaySlotColorFirst &&
+               item.slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
+      is_color = true;
+      index = item.slot - kOverlaySlotColorFirst;
+      active = g.annot_color == gui::shot_toolbar::kColors[index];
+    } else if (item.slot >= kOverlaySlotThicknessFirst &&
+               item.slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
+      is_thick = true;
+      index = item.slot - kOverlaySlotThicknessFirst;
+      active = g.annot_thickness == gui::shot_toolbar::kSizes[index];
+    }
+    const bool hovered = g.bar_hover == static_cast<int>(i);
+    if (active) {
+      fill_rounded_safe(&gfx, item.rect, p.accent_subtle, static_cast<float>(scaled(5)));
+      draw_rounded_stroke(&gfx, item.rect, p.accent, static_cast<float>(scaled(5)));
+    } else if (hovered) {
       fill_rounded_safe(&gfx, item.rect, p.control_hover, static_cast<float>(scaled(5)));
     }
-    const std::string label = bar_cmd_label(item.cmd);
-    const std::string key = bar_cmd_key(item.cmd);
-    // 两行各自在自己的半区里垂直居中：名称偏上、键位偏下（键位小一号、次级色）。
-    const float half = item.rect.h / 2.0f;
-    const float lw = measure_text(label, 0);
-    const float kw = measure_text(key, 5);
-    draw_text(&gfx, label, item.rect.x + (item.rect.w - lw) / 2.0f, item.rect.y + 1.0f, 0,
-              p.text_primary, true, key.empty() ? item.rect.h - 2.0f : half - 1.0f);
-    if (!key.empty()) {
-      draw_text(&gfx, key, item.rect.x + (item.rect.w - kw) / 2.0f, item.rect.y + half - 1.0f, 5,
-                p.text_tertiary, true, half + 1.0f);
+    if (is_color) {
+      const gui::RectF dot(item.rect.x + scaled(3), item.rect.y + scaled(7),
+                           item.rect.w - scaled(6), item.rect.h - scaled(14));
+      Gdiplus::SolidBrush brush(Gdiplus::Color(
+          255, static_cast<BYTE>((gui::shot_toolbar::kColors[index] >> 16) & 0xFF),
+          static_cast<BYTE>((gui::shot_toolbar::kColors[index] >> 8) & 0xFF),
+          static_cast<BYTE>(gui::shot_toolbar::kColors[index] & 0xFF)));
+      gfx.FillRectangle(&brush, static_cast<INT>(dot.x), static_cast<INT>(dot.y),
+                        static_cast<INT>(dot.w), static_cast<INT>(dot.h));
+      draw_rounded_stroke(&gfx, dot, active ? p.accent : p.stroke_strong, 3.0f);
+      continue;
     }
+    if (is_thick) {
+      const int px = gui::shot_toolbar::kSizes[index];
+      Gdiplus::SolidBrush brush(Gdiplus::Color(255, p.text_primary.r, p.text_primary.g,
+                                               p.text_primary.b));
+      const float sz = std::min(static_cast<float>(scaled(px + 2)), item.rect.h - 8.0f);
+      gfx.FillEllipse(&brush, item.rect.x + (item.rect.w - sz) / 2,
+                      item.rect.y + (item.rect.h - sz) / 2, sz, sz);
+      continue;
+    }
+    gui::shot_toolbar::draw_glyph(&gfx, item.slot, item.rect, active ? p.accent : p.text_primary);
   }
 }
 
@@ -901,12 +1265,48 @@ void draw_view(HDC dc) {
 // 代价（与热键同性质）：会话这几十秒内，**任何**窗口上的右键都会被吃掉 —— 会话是显式模态
 // 操作，这个取舍与覆盖层一致（覆盖层整屏占住时同样是它先收到右键）。
 LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
-  if (code == HC_ACTION && (wp == WM_RBUTTONDOWN || wp == WM_RBUTTONUP)) {
-    HWND frame = g.frame;
-    if (frame != nullptr && ::IsWindow(frame)) {
-      if (wp == WM_RBUTTONUP) ::PostMessageW(frame, kMsgScrollCancel, 0, 0);
-      return 1;  // 吞掉：不让页面弹右键菜单，也不让别的窗口收到
+  if (code != HC_ACTION) return ::CallNextHookEx(nullptr, code, wp, lp);
+  HWND frame = g.frame;
+  if (frame == nullptr || !::IsWindow(frame)) return ::CallNextHookEx(nullptr, code, wp, lp);
+
+  if (wp == WM_RBUTTONDOWN || wp == WM_RBUTTONUP) {
+    if (wp == WM_RBUTTONUP) ::PostMessageW(frame, kMsgScrollCancel, 0, 0);
+    return 1;  // 吞掉：不让页面弹右键菜单，也不让别的窗口收到
+  }
+
+  // 直接标注（3.35.0）：只有**选中了工具**才截获左键；指针模式下左键照常给页面
+  // （「加载更多」「展开」这类按钮还得能点）。钩子里只做坐标判断 + 投递，不做慢活。
+  if (g.annot_tool < 0) return ::CallNextHookEx(nullptr, code, wp, lp);
+  const MSLLHOOKSTRUCT* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
+  const POINT pt = ms->pt;
+  const bool inside = pt.x >= g.sel.left && pt.x < g.sel.right && pt.y >= g.sel.top &&
+                      pt.y < g.sel.bottom;
+  if (!inside || ::PtInRect(&g.bar_rect, pt) || ::PtInRect(&g.view_rect, pt)) {
+    return ::CallNextHookEx(nullptr, code, wp, lp);
+  }
+  switch (wp) {
+    case WM_LBUTTONDOWN:
+      if (!inside) break;  // 选区外（工具栏、页面别处）放行
+      ::PostMessageW(frame, kMsgAnnotDown, static_cast<WPARAM>(pt.x),
+                     static_cast<LPARAM>(pt.y));
+      return 1;
+    case WM_MOUSEMOVE: {
+      if (!g.annot_active) break;
+      // 8ms 节流：画线要跟手，但没必要每次鼠标抖动都投递一条消息。
+      const ULONGLONG now = ::GetTickCount64();
+      if (now - g.annot_last_post < 8) return 1;
+      g.annot_last_post = now;
+      ::PostMessageW(frame, kMsgAnnotMove, static_cast<WPARAM>(pt.x),
+                     static_cast<LPARAM>(pt.y));
+      return 1;
     }
+    case WM_LBUTTONUP:
+      if (!g.annot_active) break;
+      ::PostMessageW(frame, kMsgAnnotUp, static_cast<WPARAM>(pt.x),
+                     static_cast<LPARAM>(pt.y));
+      return 1;
+    default:
+      break;
   }
   return ::CallNextHookEx(nullptr, code, wp, lp);
 }
@@ -1028,25 +1428,51 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     const float py = static_cast<float>(static_cast<short>(HIWORD(lp)));
     for (const Session::BarItem& item : g.bar_items) {
       if (!item.rect.contains(px, py)) continue;
-      switch (item.cmd) {
-        case kCmdCopy:
-          do_copy();
-          return 0;
-        case kCmdSaveAs:
-          do_save_as();
-          return 0;
-        case kCmdPin:
-          do_pin();
-          return 0;
-        case kCmdAnnotate:
-          do_annotate();
-          return 0;
-        case kCmdClose:
-          do_cancel();
-          return 0;
-        default:
-          return 0;
+      if (item.cmd != kCmdNone) {
+        switch (item.cmd) {
+          case kCmdCopy:
+            do_copy();
+            return 0;
+          case kCmdSaveAs:
+            do_save_as();
+            return 0;
+          case kCmdPin:
+            do_pin();
+            return 0;
+          case kCmdUndo:
+            if (!g.doc.undo()) gui::toast_queue().push("没有可撤销的操作", Tone::Neutral);
+            break;
+          case kCmdRedo:
+            if (!g.doc.redo()) gui::toast_queue().push("没有可重做的操作", Tone::Neutral);
+            break;
+          case kCmdClear:
+            g.doc.clear();
+            break;
+          case kCmdClose:
+            do_cancel();
+            return 0;
+          default:
+            return 0;
+        }
+        redraw_annot();
+        invalidate_bar();
+        return 0;
       }
+      // 笔刷项：工具 / 颜色 / 线宽。只改当前笔刷，不碰画布。
+      if (item.slot == kOverlaySlotPointer) {
+        set_annot_tool(-1);
+      } else if (item.slot >= kOverlaySlotToolFirst &&
+                 item.slot < kOverlaySlotToolFirst + am::kToolCount) {
+        set_annot_tool(item.slot - kOverlaySlotToolFirst);
+      } else if (item.slot >= kOverlaySlotColorFirst &&
+                 item.slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
+        g.annot_color = gui::shot_toolbar::kColors[item.slot - kOverlaySlotColorFirst];
+      } else if (item.slot >= kOverlaySlotThicknessFirst &&
+                 item.slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
+        g.annot_thickness = gui::shot_toolbar::kSizes[item.slot - kOverlaySlotThicknessFirst];
+      }
+      invalidate_bar();
+      return 0;
     }
     return 0;
   }
@@ -1059,10 +1485,30 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (wp == kHotSaveAs) do_save_as();
         if (wp == kHotPin || wp == kHotPinP) do_pin();
         if (wp == kHotPause) toggle_pause();
+        if (wp == kHotUndo) {
+          g.doc.undo();
+          redraw_annot();
+          invalidate_bar();
+        }
+        if (wp == kHotRedo) {
+          g.doc.redo();
+          redraw_annot();
+          invalidate_bar();
+        }
         if (wp == kHotCancel) do_cancel();
         return 0;
       case WM_TIMER:
         if (wp == kTimerTick) tick();
+        return 0;
+      // 直接标注：钩子投递过来的左键三件套（屏幕坐标）。
+      case kMsgAnnotDown:
+        annot_down(static_cast<int>(wp), static_cast<int>(lp));
+        return 0;
+      case kMsgAnnotMove:
+        annot_move(static_cast<int>(wp), static_cast<int>(lp));
+        return 0;
+      case kMsgAnnotUp:
+        annot_up(static_cast<int>(wp), static_cast<int>(lp));
         return 0;
       case WM_DESTROY: {
         unregister_hotkeys();
@@ -1075,10 +1521,19 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         // 界面永久留在屏幕上（曾经每次会话结束都泄漏两个窗口）。
         const HWND bar = g.bar;
         const HWND view = g.view;
+        const HWND anno = g.anno;
         g.bar = nullptr;
         g.view = nullptr;
+        g.anno = nullptr;
         if (bar != nullptr && ::IsWindow(bar)) ::DestroyWindow(bar);
         if (view != nullptr && ::IsWindow(view)) ::DestroyWindow(view);
+        if (anno != nullptr && ::IsWindow(anno)) ::DestroyWindow(anno);
+        destroy_anno_dib();
+        if (g.annot_edit != nullptr) {
+          const HWND edit = g.annot_edit;
+          g.annot_edit = nullptr;  // 先清：WM_KILLFOCUS 会再进来一次
+          ::DestroyWindow(edit);
+        }
         // 会话结束留一行：rows 与选区高 h 的关系就是「滚动手势有没有被接住」的结论
         // （rows == h 表示一帧都没拼进去）。用户回贴日志时这一行最有信息量。
         {
@@ -1096,7 +1551,9 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g.busy = false;
         g.paused = false;
         g.doc = gui::annot_math::Doc{};
-        g.edit_img.clear();
+        g.annot_tool = -1;
+        g.annot_active = false;
+        g.annot_draft = am::Shape{};
         g.bar_items.clear();
         g.bar_hover = -1;
         g.loupe = false;
@@ -1186,7 +1643,9 @@ bool create_windows(const RECT& sel, std::string& error) {
   } ctrl_keys[] = {{static_cast<int>(kHotCopyCtrl), MOD_CONTROL, 'C', "Ctrl+C"},
                    {static_cast<int>(kHotSaveAs), MOD_CONTROL, 'S', "Ctrl+S"},
                    {static_cast<int>(kHotPin), MOD_CONTROL, 'T', "Ctrl+T"},
-                   {static_cast<int>(kHotPinP), MOD_CONTROL, 'P', "Ctrl+P"}};
+                   {static_cast<int>(kHotPinP), MOD_CONTROL, 'P', "Ctrl+P"},
+                   {static_cast<int>(kHotUndo), MOD_CONTROL, 'Z', "Ctrl+Z"},
+                   {static_cast<int>(kHotRedo), MOD_CONTROL, 'Y', "Ctrl+Y"}};
   for (const auto& k : ctrl_keys) {
     if (!::RegisterHotKey(g.frame, k.id, k.mod, k.vk)) {
       debug_log::append(L"screenshot.log",
@@ -1212,10 +1671,17 @@ bool create_windows(const RECT& sel, std::string& error) {
   // 操作条：选区下方，空间不够翻到上方，再不够塞进选区内部（覆盖层锚定同款回退）。
   // 宽度下限按按钮总宽算 —— 选区很窄时宁可溢出一点，也不能把按钮挤没（那是唯一的输出入口）。
   const int gap = scaled(8);
-  const int bar_h = scaled(kBarH);
-  // 五个按钮（复制 / 贴图 / 另存为 / 标注 / 关闭）+ 间距 + 边距。
-  const int bar_min = scaled(62 * 4 + 58 + 4 * 6 + 20);
-  const int bar_w = std::min(std::max(scaled(kBarW), bar_min), std::max(vw, bar_min));
+  // 宽度按工具条内容算（19 个方按钮 + 9 色块 + 5 线宽 + 4 处段间分隔），
+  // 左侧留 200px 给状态文字 / hover 名称。
+  const BarMetrics bm = bar_metrics(std::max(vw - scaled(32), scaled(240)));
+  g.bar_btn = bm.btn;
+  g.bar_gap = bm.gap;
+  g.bar_pad = bm.pad;
+  g.bar_sep = bm.sep;
+  g.bar_color_w = bm.color_w;
+  g.bar_thick_w = bm.thick_w;
+  const int bar_h = std::max(scaled(kBarH), bm.btn + bm.pad * 2);
+  const int bar_w = std::min(bm.content_w + scaled(200), std::max(vw - scaled(8), bm.content_w));
   int bar_x = sel.left;
   int bar_y = sel.bottom + gap;
   if (bar_y + bar_h > vr.bottom) bar_y = sel.top - gap - bar_h;
@@ -1254,6 +1720,32 @@ bool create_windows(const RECT& sel, std::string& error) {
     return false;
   }
   exclude_from_capture_if_overlapping(g.view, view_x, sel.top, view_w, g.h, sel);
+  // 缓存两块 UI 的屏幕矩形给鼠标钩子（见 Session::bar_rect 的注释）。
+  g.bar_rect = RECT{bar_x, bar_y, bar_x + bar_w, bar_y + bar_h};
+  g.view_rect = RECT{view_x, sel.top, view_x + view_w, sel.top + g.h};
+
+  // 透明标注层（3.35.0）：盖住选区但**完全不吃鼠标**（WS_EX_TRANSPARENT 让左键/滚轮
+  // 穿透到页面），绘制走 UpdateLayeredWindow。必须排除出抓屏 —— 它正好压在选区上，
+  // 不排除的话下一帧 BitBlt 会把标注「烧」进画布（矢量标注又画一遍 = 双重污染，且不可撤销）。
+  g.anno = ::CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+      kScrollClass, L"", WS_POPUP, sel.left, sel.top, g.w, g.h, nullptr, nullptr, nullptr,
+      nullptr);
+  if (g.anno == nullptr) {
+    error = "长截图标注层创建失败";
+    return false;
+  }
+  if (!::SetWindowDisplayAffinity(g.anno, WDA_EXCLUDEFROMCAPTURE)) {
+    // 排除不了就不做直接标注：宁可不给这个功能，也不能让标注被烧进画布。
+    debug_log::append(L"screenshot.log", "scroll: 标注层无法排除出抓屏，直接标注已关闭");
+    ::DestroyWindow(g.anno);
+    g.anno = nullptr;
+  }
+  if (g.anno != nullptr) {
+    // 标注层覆盖整个选区，而工具栏可能回退到选区内部 —— 必须把它压到工具栏下面，
+    // 否则鼠标停在工具栏上时看到的是一块透明标注层（点不到按钮）。
+    ::SetWindowPos(g.anno, g.bar, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
   return true;
 }
 
@@ -1287,7 +1779,10 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   g.bar_items.clear();
   g.paused = false;
   g.doc = gui::annot_math::Doc{};
-  g.edit_img.clear();
+  g.annot_tool = -1;
+  g.annot_active = false;
+  g.annot_draft = am::Shape{};
+  g.anno = nullptr;
 
   // 抓一次全屏拿显示器清单（DPI scale 用）+ 首帧（此刻页面与刚才的截图一致）。
   {

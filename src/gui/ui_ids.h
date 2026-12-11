@@ -954,6 +954,9 @@ constexpr int kOverlaySlotCopy = 14;
 constexpr int kOverlaySlotSave = 15;
 constexpr int kOverlaySlotPin = 16;
 constexpr int kOverlaySlotClose = 17;
+// 清空标注（3.35.0）：只有长截图工具条画它（覆盖层的 layout_toolbar 是显式 add 列表，
+// 多了这个常量不会自动出现在覆盖层上）。撤销只能一步步退，「全部重来」需要它。
+constexpr int kOverlaySlotClear = 18;
 constexpr int kOverlaySlotColorFirst = 20;      // 20..28：9 个预设色
 constexpr int kOverlaySlotColorCount = 9;
 constexpr int kOverlaySlotThicknessFirst = 30;  // 30..34：5 档线宽

@@ -1,0 +1,27 @@
+// 截图工具条图标（3.35.0）：普通截图覆盖层与长截图会话共用同一套图标绘制。
+//
+// 为什么要单独成文件：draw_glyph 原本在 screenshot_overlay.cpp 的匿名 namespace 里，
+// 长截图会话要画同一套图标就只能复制一份 —— 17 个图标各写两遍必然漂移。历史上已经
+// 因为手画图标摆不准被用户报过「图标是乱的」（见 debug_render_glyphs 的注释），
+// 所以这里保持**唯一一份**实现，两边都调它。
+#pragma once
+
+#include <cstdint>
+
+#include "gui/widgets.h"
+
+namespace gui::shot_toolbar {
+
+// 预设标注色（ARGB）与线宽档位。**只有这一份**：色块高亮、键盘选色、实际落笔三处
+// 都要对上，各写一份必然出现「选了红色、画出来是蓝色」这种极难发现的错误。
+inline constexpr uint32_t kColors[9] = {0xFFFF3B30, 0xFFFF9500, 0xFFFFCC00, 0xFF34C759,
+                                        0xFF32ADE6, 0xFF007AFF, 0xFFAF52DE, 0xFFFFFFFF,
+                                        0xFF1C1C1E};
+inline constexpr int kSizes[5] = {1, 2, 3, 5, 8};
+
+// 画一个图标。slot 取值与 ui_ids.h 的 kOverlaySlot* 完全一致（覆盖层直接传自己的 slot，
+// 长截图工具条也用同一批常量）。
+// gfx 是 Gdiplus::Graphics*：头文件不引 gdiplus，与本工程其它模块的前置声明风格一致。
+void draw_glyph(void* gfx, int slot, const RectF& r, const Color& color);
+
+}  // namespace gui::shot_toolbar

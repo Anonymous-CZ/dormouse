@@ -89,6 +89,8 @@ set(DORMOUSE_SOURCES
   src/gui/page_screenshot.cpp
   src/gui/screenshot_host.cpp
   src/gui/screenshot_overlay.cpp
+  # 工具条图标（3.35.0）：覆盖层与长截图会话共用同一份手画图标
+  src/gui/shot_toolbar.cpp
   # 长截图会话（3.31.0）：截图后滚动页面自动拼接（手动滚动，sniplite 同款算法）
   src/gui/screenshot_scroll.cpp
   src/gui/pin_window.cpp
