@@ -292,7 +292,12 @@ bool grab_frame() {
   bool ok = false;
   if (dib != nullptr && mem != nullptr) {
     ::SelectObject(mem, dib);
-    ::BitBlt(mem, 0, 0, g.w, g.h, scr, g.sel.left, g.sel.top, SRCCOPY | CAPTUREBLT);
+    // 标注层是分层窗口：WDA_EXCLUDEFROMCAPTURE 成功时由系统排除，失败时靠**去掉
+    // CAPTUREBLT** 兜底 —— 这个标志正是「把分层窗口也画进来」的开关，去掉它标注层
+    // 就不会入镜。只在确实有标注时去掉，平时仍然保留（Discord 覆盖层等要靠它才抓得到）。
+    const bool has_annot = !g.doc.empty() || g.annot_active;
+    const DWORD rop = (has_annot && !g.anno_capture_safe) ? SRCCOPY : (SRCCOPY | CAPTUREBLT);
+    ::BitBlt(mem, 0, 0, g.w, g.h, scr, g.sel.left, g.sel.top, rop);
     std::memcpy(g.frame_buf.data(), bits, static_cast<std::size_t>(g.w) * g.h * 4);
     ok = true;
   }
@@ -603,9 +608,10 @@ void reset_annot_tool() {
 }
 
 void set_annot_tool(int tool) {
-  if (tool >= 0 && (!g.anno_capture_safe || g.anno == nullptr)) {
-    // 明确告诉用户「为什么点了没反应」，而不是静默失败（这正是上一版最难排查的形态）。
-    gui::toast_queue().push("当前系统无法把标注层排除出抓屏，就地标注不可用", Tone::Caution);
+  // 只有「标注层根本不存在」才拒绝（那种情况画了也没处显示）。WDA 排除抓屏失败不算：
+  // 抓帧那边有「有标注时去掉 CAPTUREBLT」的兜底，功能照样可用。
+  if (tool >= 0 && g.anno == nullptr) {
+    gui::toast_queue().push("标注层未创建，就地标注不可用", Tone::Danger);
     g.annot_tool = -1;
     return;
   }
@@ -1343,6 +1349,63 @@ void draw_view(HDC dc) {
 // 这里吞掉 DOWN/UP 两条，页面既收不到右键菜单、我们也能像覆盖层一样「右键即取消」。
 // 代价（与热键同性质）：会话这几十秒内，**任何**窗口上的右键都会被吃掉 —— 会话是显式模态
 // 操作，这个取舍与覆盖层一致（覆盖层整屏占住时同样是它先收到右键）。
+// 工具条点击（3.35.1）：**按下就分发**。上一版只在 WM_LBUTTONUP 里命中，UP 的坐标
+// 稍有偏差、或按下与抬起之间鼠标动了一格，整次点击就被丢掉 —— 用户看到的是
+// 「点了没反应」。工具条没有「按住后拖出取消」的需求，按下即触发更稳。
+void bar_click_at(float px, float py) {
+  for (const Session::BarItem& item : g.bar_items) {
+    if (!item.rect.contains(px, py)) continue;
+    debug_log::append(L"screenshot.log",
+                      "scroll bar click slot=" + std::to_string(item.slot) +
+                          " cmd=" + std::to_string(item.cmd));
+    if (item.cmd != kCmdNone) {
+      switch (item.cmd) {
+        case kCmdCopy:
+          do_copy();
+          return;
+        case kCmdSaveAs:
+          do_save_as();
+          return;
+        case kCmdPin:
+          do_pin();
+          return;
+        case kCmdUndo:
+          if (!g.doc.undo()) gui::toast_queue().push("没有可撤销的操作", Tone::Neutral);
+          break;
+        case kCmdRedo:
+          if (!g.doc.redo()) gui::toast_queue().push("没有可重做的操作", Tone::Neutral);
+          break;
+        case kCmdClear:
+          g.doc.clear();
+          break;
+        case kCmdClose:
+          do_cancel();
+          return;
+        default:
+          return;
+      }
+      redraw_annot();
+      invalidate_bar();
+      return;
+    }
+    // 笔刷项：工具 / 颜色 / 线宽。只改当前笔刷，不碰画布。
+    if (item.slot == kOverlaySlotPointer) {
+      set_annot_tool(-1);
+    } else if (item.slot >= kOverlaySlotToolFirst &&
+               item.slot < kOverlaySlotToolFirst + am::kToolCount) {
+      set_annot_tool(item.slot - kOverlaySlotToolFirst);
+    } else if (item.slot >= kOverlaySlotColorFirst &&
+               item.slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
+      g.annot_color = gui::shot_toolbar::kColors[item.slot - kOverlaySlotColorFirst];
+    } else if (item.slot >= kOverlaySlotThicknessFirst &&
+               item.slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
+      g.annot_thickness = gui::shot_toolbar::kSizes[item.slot - kOverlaySlotThicknessFirst];
+    }
+    invalidate_bar();
+    return;
+  }
+}
+
 LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
   if (code != HC_ACTION) return ::CallNextHookEx(nullptr, code, wp, lp);
   HWND frame = g.frame;
@@ -1502,57 +1565,10 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     }
     return 0;
   }
-  if (h == g.bar && m == WM_LBUTTONUP) {
-    const float px = static_cast<float>(static_cast<short>(LOWORD(lp)));
-    const float py = static_cast<float>(static_cast<short>(HIWORD(lp)));
-    for (const Session::BarItem& item : g.bar_items) {
-      if (!item.rect.contains(px, py)) continue;
-      if (item.cmd != kCmdNone) {
-        switch (item.cmd) {
-          case kCmdCopy:
-            do_copy();
-            return 0;
-          case kCmdSaveAs:
-            do_save_as();
-            return 0;
-          case kCmdPin:
-            do_pin();
-            return 0;
-          case kCmdUndo:
-            if (!g.doc.undo()) gui::toast_queue().push("没有可撤销的操作", Tone::Neutral);
-            break;
-          case kCmdRedo:
-            if (!g.doc.redo()) gui::toast_queue().push("没有可重做的操作", Tone::Neutral);
-            break;
-          case kCmdClear:
-            g.doc.clear();
-            break;
-          case kCmdClose:
-            do_cancel();
-            return 0;
-          default:
-            return 0;
-        }
-        redraw_annot();
-        invalidate_bar();
-        return 0;
-      }
-      // 笔刷项：工具 / 颜色 / 线宽。只改当前笔刷，不碰画布。
-      if (item.slot == kOverlaySlotPointer) {
-        set_annot_tool(-1);
-      } else if (item.slot >= kOverlaySlotToolFirst &&
-                 item.slot < kOverlaySlotToolFirst + am::kToolCount) {
-        set_annot_tool(item.slot - kOverlaySlotToolFirst);
-      } else if (item.slot >= kOverlaySlotColorFirst &&
-                 item.slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
-        g.annot_color = gui::shot_toolbar::kColors[item.slot - kOverlaySlotColorFirst];
-      } else if (item.slot >= kOverlaySlotThicknessFirst &&
-                 item.slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
-        g.annot_thickness = gui::shot_toolbar::kSizes[item.slot - kOverlaySlotThicknessFirst];
-      }
-      invalidate_bar();
-      return 0;
-    }
+  // 工具条：按下即分发（见 bar_click_at 的注释）。抬起不做事，避免一次点击触发两回。
+  if (h == g.bar && m == WM_LBUTTONDOWN) {
+    bar_click_at(static_cast<float>(static_cast<short>(LOWORD(lp))),
+                 static_cast<float>(static_cast<short>(HIWORD(lp))));
     return 0;
   }
   if (h == g.frame) {
