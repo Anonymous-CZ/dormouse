@@ -206,9 +206,15 @@
 //        区域），默认档升到「元素(UIA)」；未确认选区时鼠标指向即自动跟随最深候选（滚轮
 //        锁定只在光标仍位于当前候选内时生效）；长截图右侧预览条移除「双击放大」，改成
 //        缩略图滚动条 —— 点击 / 拖动 / 条身上滚轮即驱动页面滚动，把左边画面带到对应行。
+//        3.35.7 修 3.35.6 的三处回归：拖拽快路径改回「画到后备缓冲再 BitBlt 上屏」
+//        （直接画窗口 DC 会闪）且拖拽中不再画放大镜；滚动条跳转删掉每拍挪光标
+//        （WM_MOUSEWHEEL 归前台窗口，与光标位置无关 —— 那正是「抢鼠标」）并加
+//        「连续 6 拍无变化 / 60 拍硬上限」停止条件；UIA 向下递归补上 CacheRequest
+//        （Chromium provider 对空 cache 的 FindAllBuildCache 返回空，元素档此前
+//        实际拿不到子元素），并加识别深度日志。
 #pragma once
 
-#define DORMOUSE_VERSION "3.35.6"
+#define DORMOUSE_VERSION "3.35.7"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

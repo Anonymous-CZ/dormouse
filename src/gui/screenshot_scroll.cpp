@@ -149,7 +149,9 @@ struct Session {
   // 线程，抓帧 tick 一停，页面再怎么滚也拼不上（用户看到「点了没反应然后冻住」）。
   bool jumping = false;
   int jump_target = 0;          // 目标画布行
-  POINT jump_origin{};          // 跳转前的光标位置（结束还原）
+  int jump_ticks = 0;           // 已发事件拍数（硬上限防失控）
+  int jump_stall = 0;           // 连续无变化拍数（页面不吃滚轮即停）
+  int jump_last_pos = 0;        // 上一拍的 st.pos
   Options opt{};
   bool busy = false;  // 输出动作进行中（防连按 / 防定时器与对话框并发抓帧）
   // 暂停抓帧（3.34.0）：冻结画面，让用户去页面调试 / 等加载；恢复后靠 stitch 的
@@ -1481,22 +1483,28 @@ void draw_view(HDC dc) {
   if (target != dc) ::BitBlt(dc, 0, 0, w, h, target, 0, 0, SRCCOPY);
 }
 
-// ── 缩略图滚动条跳转（3.35.6）──
+// ── 缩略图滚动条跳转（3.35.6，3.35.7 重写）──
 //
-// 目标画布行 R → 驱动页面滚动：合成滚轮事件发给页面（选区中心；页面是前台窗口，
-// WM_MOUSEWHEEL 本来就归它 —— 这正是长截图能让页面滚起来的那条链路），stitch 的
-// tick 每拍更新 st.pos，闭环校正到 |pos − R| ≤ 2 行。
+// 目标画布行 R → 驱动页面滚动：合成 MOUSEEVENTF_WHEEL 事件发给页面（页面是前台窗口，
+// WM_MOUSEWHEEL 本来就归它 —— 这正是长截图能让页面滚起来的那条链路），stitch 的 tick
+// 每拍更新 st.pos，闭环校正到 |pos − R| ≤ 2 行。
+//
+// 3.35.6 的三个教训（用户实测「点一下就抢鼠标一直上下滚」）：
+//   1. **绝不挪光标**：WM_MOUSEWHEEL 发给前台窗口，与光标位置无关。第一版每拍
+//      SetCursorPos(选区中心)，用户光标被反复抢走 —— 这就是「抢鼠标」；
+//   2. **每拍只发一个事件**：一次灌 4 个会让页面冲过头，闭环来回纠 = 震荡滚动；
+//   3. **必须有多重停止条件**：页面不吃滚轮（自定义滚动控件）或 stitch 跟不上时
+//      pos 永远到不了 target，只靠 |pos−R|≤2 会无限滚 —— 加「连续 6 拍 pos 无变化」
+//      与「总拍数 60 硬上限」（约 900ms）。
 //
 // 为什么不在消息回调里同步等页面滚完：滚动 + 拼接要几百毫秒，同步等会卡死 UI 线程，
 // 抓帧 tick 一停，页面再怎么滚也拼不上。状态机：jump_start 登记目标并启动定时器，
-// jump_tick 每拍补事件，jump_stop 收摊并还原光标（跳转期间光标被挪到选区中心）。
+// jump_tick 每拍补一个事件，jump_stop 收摊。
 void jump_stop() {
   if (!g.jumping) return;
   g.jumping = false;
+  g.jump_ticks = 0;
   if (g.frame != nullptr && ::IsWindow(g.frame)) ::KillTimer(g.frame, kJumpTimer);
-  if (g.jump_origin.x != 0 || g.jump_origin.y != 0) {
-    ::SetCursorPos(g.jump_origin.x, g.jump_origin.y);
-  }
   invalidate_view();
 }
 
@@ -1505,8 +1513,9 @@ void jump_start(int target_row) {
   if (g.st.rows <= 0) return;
   g.jump_target = std::min(std::max(target_row, 0), g.st.rows - 1);
   if (!g.jumping) {
-    if (!::GetCursorPos(&g.jump_origin)) g.jump_origin = {};
     g.jumping = true;
+    g.jump_ticks = 0;
+    g.jump_last_pos = g.st.pos;
     ::SetTimer(g.frame, kJumpTimer, 15, nullptr);
   }
 }
@@ -1526,28 +1535,26 @@ void jump_tick() {
     jump_stop();
     return;
   }
-  // 每拍合成的事件数：剩余行数 / 每事件行数，封顶 4 —— 封顶是怕一次灌太多把页面
-  // 冲过头（页面动画 / 惯性让实际位移大于请求量），闭环下一拍再纠。
-  int lines_per_notch = 3;
-  UINT wheel_lines = 0;
-  if (::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &wheel_lines, 0) && wheel_lines > 0) {
-    lines_per_notch =
-        std::min(static_cast<int>(wheel_lines), std::max(g.h, 1));  // 「一屏」按选区高算
+  // 页面没滚（pos 没变）或已超时：再发也是白发，停手。3.35.6 无限滚动的根因。
+  if (g.st.pos == g.jump_last_pos) {
+    if (++g.jump_stall >= 6) {
+      jump_stop();
+      return;
+    }
+  } else {
+    g.jump_stall = 0;
+    g.jump_last_pos = g.st.pos;
   }
-  const int remaining = target - g.st.pos;  // >0 = 要看更下面的内容
-  const int notches =
-      std::min(std::max(std::abs(remaining) / std::max(lines_per_notch, 1), 1), 4);
+  if (++g.jump_ticks > 60) {
+    jump_stop();
+    return;
+  }
   INPUT in{};
   in.type = INPUT_MOUSE;
   in.mi.dwFlags = MOUSEEVENTF_WHEEL;
   in.mi.mouseData =
-      remaining > 0 ? static_cast<LONG>(-WHEEL_DELTA) : static_cast<LONG>(WHEEL_DELTA);  // 负 = 向下滚
-  const POINT center{g.sel.left + g.w / 2, g.sel.top + g.h / 2};
-  ::SetCursorPos(center.x, center.y);
-  for (int i = 0; i < notches; ++i) {
-    ::SendInput(1, &in, sizeof(in));
-    ::Sleep(10);  // 事件之间留一拍：页面按事件顺序处理，灌太密会丢
-  }
+      target > g.st.pos ? static_cast<LONG>(-WHEEL_DELTA) : static_cast<LONG>(WHEEL_DELTA);
+  ::SendInput(1, &in, sizeof(in));
 }
 
 // ── 窗口过程 ──

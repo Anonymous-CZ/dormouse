@@ -963,11 +963,18 @@ void ensure_backbuffer(HDC hdc, int w, int h) {
 // BitBlt 直拷（快一个数量级），GDI+ 只画暗幕、选区框、手柄、标签这些几何量小的件。
 // 与 Tools3000 的「缓存位图 + 分层窗口直绘」同一思路：底图不动，只动选区。
 // 快照的 mem_dc 本身就是 DIB section（capture.h），BitBlt 即是最快的拷贝路径。
+//
+// 3.35.7 教训：**必须画到后备缓冲再 BitBlt 上屏**。第一版直接画窗口 DC —— GDI+
+// 有自己的内部缓冲，直接 Flush 到 BeginPaint 的 DC 与系统合成都不同步，用户实测
+// 「一拉框就闪」。放大镜同样不画：它的位置随光标每帧变，脏区失效不含旧位置，
+// 拖动中就是一条拖尾。
 void paint_drag_fast(HDC hdc, int w, int h) {
+  ensure_backbuffer(hdc, w, h);
+  if (g.mem_dc == nullptr) return;
   if (g.snap.mem_dc != nullptr) {
-    ::BitBlt(hdc, 0, 0, w, h, g.snap.mem_dc, 0, 0, SRCCOPY);
+    ::BitBlt(g.mem_dc, 0, 0, w, h, g.snap.mem_dc, 0, 0, SRCCOPY);
   }
-  Gdiplus::Graphics gfx(hdc);
+  Gdiplus::Graphics gfx(g.mem_dc);
   gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   const RECT sel = current_selection();
   draw_dim(gfx, sel_valid(sel) ? sel : RECT{0, 0, 0, 0});
@@ -975,7 +982,6 @@ void paint_drag_fast(HDC hdc, int w, int h) {
     draw_selection_frame(gfx, sel);
     draw_selection_label(gfx, sel);
   }
-  draw_magnifier(gfx);
 }
 
 void paint(HWND hwnd) {
@@ -991,6 +997,7 @@ void paint(HWND hwnd) {
   }
   if (drag_fast_active()) {
     paint_drag_fast(hdc, w, h);
+    ::BitBlt(hdc, 0, 0, w, h, g.mem_dc, 0, 0, SRCCOPY);
   } else {
     ensure_backbuffer(hdc, w, h);
     if (g.mem_dc == nullptr) {

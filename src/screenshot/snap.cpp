@@ -13,8 +13,11 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <mutex>
 #include <thread>
+
+#include "gui/debug_log.h"
 
 namespace screenshot::snap {
 namespace {
@@ -165,6 +168,16 @@ bool rect_contains_tol(const RECT& r, POINT pt) {
   return pt.x >= r.left - 2 && pt.x < r.right + 2 && pt.y >= r.top - 2 && pt.y < r.bottom + 2;
 }
 
+// 包围盒：优先读缓存（CacheRequest 里 AddProperty 过），失败回退实时查询。
+RECT uia_bounds(IUIAutomationElement* el) {
+  RECT rc{};
+  if (el == nullptr) return rc;
+  if (FAILED(el->get_CachedBoundingRectangle(&rc))) {
+    el->get_CurrentBoundingRectangle(&rc);
+  }
+  return rc;
+}
+
 // 从 node 向下找包含 pt 的**最深**元素（3.35.6）。
 //
 // 为什么必须向下：VSCode / Chrome 这类 Electron/Chromium 应用是**单 HWND**，从根元素
@@ -172,20 +185,23 @@ bool rect_contains_tol(const RECT& r, POINT pt) {
 // Tools3000 的 WindowElementDetector 同款做法：从根向下 FindAll 找包含光标的最深元素，
 // 再从它向上收整条链。
 //
+// 3.35.7 教训：**FindAllBuildCache 必须带 CacheRequest**。Chromium 的 UIA provider
+// 对 cache request 为 nullptr 的调用返回空数组（3.35.6 实测「所有档都只能选整窗」的
+// 直接原因）；Tools3000 同样先 CreateCacheRequest 再 AddProperty(BoundingRectangle)。
+//
 // 引用约定：命中时返回的元素带一次 AddRef（调用方负责 Release）；返回 nullptr 时
 // **不持有** node 的引用（node 由调用方拥有）。
 IUIAutomationElement* find_deepest_uia(IUIAutomation* uia, IUIAutomationElement* node,
-                                       IUIAutomationCondition* cond, POINT pt, int depth,
+                                       IUIAutomationCondition* cond,
+                                       IUIAutomationCacheRequest* cache, POINT pt, int depth,
                                        int64_t deadline_ms) {
   if (node == nullptr || depth > kUiaMaxDepth || now_ms() > deadline_ms) return nullptr;
-  RECT rc{};
-  if (FAILED(node->get_CurrentBoundingRectangle(&rc)) || rc.right <= rc.left || rc.bottom <= rc.top) {
-    return nullptr;
-  }
+  const RECT rc = uia_bounds(node);
+  if (rc.right <= rc.left || rc.bottom <= rc.top) return nullptr;
   if (!rect_contains_tol(rc, pt)) return nullptr;  // 不含光标的子树整棵剪掉
 
   IUIAutomationElementArray* children = nullptr;
-  if (SUCCEEDED(node->FindAllBuildCache(TreeScope_Children, cond, nullptr, &children)) &&
+  if (SUCCEEDED(node->FindAllBuildCache(TreeScope_Children, cond, cache, &children)) &&
       children != nullptr) {
     int count = 0;
     if (SUCCEEDED(children->get_Length(&count)) && count > 0) {
@@ -193,7 +209,8 @@ IUIAutomationElement* find_deepest_uia(IUIAutomation* uia, IUIAutomationElement*
       for (int i = 0; i < n; ++i) {
         IUIAutomationElement* child = nullptr;
         if (SUCCEEDED(children->GetElement(i, &child)) && child != nullptr) {
-          IUIAutomationElement* deeper = find_deepest_uia(uia, child, cond, pt, depth + 1, deadline_ms);
+          IUIAutomationElement* deeper =
+              find_deepest_uia(uia, child, cond, cache, pt, depth + 1, deadline_ms);
           if (deeper != nullptr) {
             children->Release();
             node->Release();
@@ -238,14 +255,27 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
   }
 
   // 只枚举「控件类」元素：网页/Electron 的文档、文本节点有几千个，不加过滤的话
-  // FindAll 本身就足以把识别拖到半秒（过滤失败就按无过滤处理，功能不丢）。
+  // FindAll 本身就足以把识别拖到半秒。Tools3000 用 get_ControlViewCondition。
   IUIAutomationCondition* cond = nullptr;
-  VARIANT ctrl{};
-  ctrl.vt = VT_BOOL;
-  ctrl.boolVal = VARIANT_TRUE;
-  uia->CreatePropertyCondition(UIA_IsControlElementPropertyId, ctrl, &cond);
+  uia->get_ControlViewCondition(&cond);
+  if (cond == nullptr) {
+    VARIANT ctrl{};
+    ctrl.vt = VT_BOOL;
+    ctrl.boolVal = VARIANT_TRUE;
+    uia->CreatePropertyCondition(UIA_IsControlElementPropertyId, ctrl, &cond);
+  }
+
+  // CacheRequest（3.35.7）：Chromium 系 provider 对 cache request 为空的
+  // FindAllBuildCache 返回空数组 —— 没有它「元素」档对 VSCode 永远只有整窗。
+  IUIAutomationCacheRequest* cache = nullptr;
+  if (SUCCEEDED(uia->CreateCacheRequest(&cache)) && cache != nullptr) {
+    cache->AddProperty(UIA_BoundingRectanglePropertyId);
+    cache->AddProperty(UIA_IsOffscreenPropertyId);
+    cache->put_TreeScope(TreeScope_Element);
+  }
 
   IUIAutomationElement* deepest = nullptr;
+  int deepest_depth = 0;  // 诊断：向下递归到第几层（排查「只能选整窗」用）
   // **优先从 HWND 进树**（ElementFromHandle），而不是 ElementFromPoint：
   // 后者在覆盖层显示期间命中的是覆盖层自己那个元素（它同样是 UIA 树里的一个 HWND 元素），
   // 于是「元素」档给出的永远是整块虚屏 —— 与「整窗 / 控件」看起来毫无区别。
@@ -253,8 +283,17 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
   if (root != nullptr) {
     IUIAutomationElement* root_el = nullptr;
     if (SUCCEEDED(uia->ElementFromHandle(root, &root_el)) && root_el != nullptr) {
-      deepest = find_deepest_uia(uia, root_el, cond, pt, 0, started + std::max(budget_ms, 150));
+      deepest = find_deepest_uia(uia, root_el, cond, cache, pt, 0, started + std::max(budget_ms, 150));
       root_el->Release();
+      // 深度粗记：命中元素的包围盒面积远小于整窗即视为「深入成功」。
+      if (deepest != nullptr) {
+        const RECT drc = uia_bounds(deepest);
+        const RECT wrc = out.empty() ? RECT{} : out.front().rc;
+        deepest_depth = (drc.right - drc.left) * (drc.bottom - drc.top) <
+                                (wrc.right - wrc.left) * (wrc.bottom - wrc.top) / 4
+                            ? 2
+                            : 0;
+      }
     }
   }
   if (deepest == nullptr) {
@@ -262,6 +301,7 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
     IUIAutomationElement* el = nullptr;
     if (SUCCEEDED(uia->ElementFromPoint(pt, &el)) && el != nullptr) deepest = el;
   }
+  if (cache != nullptr) cache->Release();
   if (deepest != nullptr) {
     IUIAutomationElement* cur = deepest;
     for (int depth = 0; depth < 8 && cur != nullptr; ++depth) {
@@ -297,6 +337,16 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
   if (cond != nullptr) cond->Release();
   walker->Release();
   uia->Release();
+  // 诊断（3.35.7）：「元素档只能选整窗」的排查入口 —— deep=0 且候选只有整窗
+  // 说明 CacheRequest 缺失 / provider 不支持；deep=1 说明深入成功、问题在别处。
+  if (!out.empty() && deepest != nullptr) {
+    char line[128];
+    std::snprintf(line, sizeof(line), "uia chain n=%d deep=%d first=%dx%d",
+                  static_cast<int>(out.size()), deepest_depth,
+                  out.front().rc.right - out.front().rc.left,
+                  out.front().rc.bottom - out.front().rc.top);
+    gui::debug_log::append(L"screenshot.log", line);
+  }
   return out;
 }
 
