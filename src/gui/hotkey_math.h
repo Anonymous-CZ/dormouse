@@ -611,7 +611,11 @@ inline void default_bindings(Binding (&out)[kActionCount]) {
   // 截图四个动作的出厂绑定：**必须带修饰键**。normalize() 会把裸键（无修饰键）
   // 一律退成「未设置」—— 裸键绑定的运行期语义是「吞掉系统里该键的每一次按下」，
   // PrintScreen 正是最不能吞的那种键。
-  out[static_cast<int>(Action::Screenshot)] = Binding{kModCtrl | kModAlt, Trigger::Key, 'A'};
+  //
+  // 3.35.5：截图默认从 Ctrl+Alt+A 改成 **Alt+1**。Ctrl+Alt+A 与微信 / QQ 的截图键
+  // 完全重合，装完就被对方抢走（RegisterHotKey 先到先得），用户看到的是「截图键没反应」。
+  // 其余三个暂不动 —— 改默认只对「配置里没有该键」的人生效，已存过绑定的要在设置页自己改。
+  out[static_cast<int>(Action::Screenshot)] = Binding{kModAlt, Trigger::Key, '1'};
   out[static_cast<int>(Action::QuickCapture)] = Binding{kModCtrl | kModAlt, Trigger::Key, 'S'};
   out[static_cast<int>(Action::PinClipboard)] = Binding{kModCtrl | kModAlt, Trigger::Key, 'V'};
   out[static_cast<int>(Action::TogglePins)] = Binding{kModCtrl | kModAlt, Trigger::Key, 'X'};

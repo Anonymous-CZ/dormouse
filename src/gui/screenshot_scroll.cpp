@@ -174,6 +174,17 @@ struct Session {
   int anno_w = 0;
   int anno_h = 0;
   bool anno_shown = false;  // 只在可见性变化时 ShowWindow（每帧调用会干扰合成）
+  // 草稿层（3.35.4）：拖动中的草稿画在**一个只有草稿包围盒那么大的小窗口**上。
+  // 主标注层一次上传是整个选区（1920×1080 约 8MB、4K 约 33MB，5~20ms），拖动时每帧
+  // 做一次会把 UI 线程占满；而低级鼠标钩子就在同一线程，被饿死后系统等钩子返回 ——
+  // 表现就是「按住左键鼠标动不了」。草稿窗口通常几十万像素，上传不到 1ms。
+  HWND draft_wnd = nullptr;
+  HDC draft_dc = nullptr;
+  HBITMAP draft_bmp = nullptr;
+  void* draft_bits = nullptr;
+  int draft_w = 0;
+  int draft_h = 0;
+  bool draft_shown = false;
   // 标注层能否排除出抓屏（WDA_EXCLUDEFROMCAPTURE）。失败时不启用直接标注，
   // 否则标注会被下一帧 BitBlt 烧进画布（不可撤销的污染）。
   bool anno_capture_safe = true;
@@ -401,7 +412,8 @@ bool ensure_anno_dib() {
 // 重画标注层。没有标注时直接隐藏窗口（零开销）。
 void redraw_annot() {
   if (g.anno == nullptr || !::IsWindow(g.anno)) return;
-  if ((g.doc.empty() && !g.annot_active) || g.st.lost || g.st.rows <= 0) {
+  // 拖动中的草稿不在这里画 —— 见 draft_wnd（整窗上传会把 UI 线程占满，钩子被饿死）。
+  if (g.doc.empty() || g.st.lost || g.st.rows <= 0) {
     if (g.anno_shown) {
       ::ShowWindow(g.anno, SW_HIDE);
       g.anno_shown = false;
@@ -437,7 +449,6 @@ void redraw_annot() {
       if (s.rect.y >= bottom || s.rect.bottom() <= top) continue;
       screenshot::draw_shape(&gfx, rc, s, false);
     }
-    if (g.annot_active) screenshot::draw_shape(&gfx, rc, g.annot_draft, false);
   }
 
   POINT dst{g.sel.left, g.sel.top};
@@ -450,6 +461,114 @@ void redraw_annot() {
   if (!g.anno_shown) {
     ::ShowWindow(g.anno, SW_SHOWNOACTIVATE);
     g.anno_shown = true;
+  }
+}
+
+void destroy_draft_dib() {
+  if (g.draft_dc != nullptr) {
+    if (g.draft_bmp != nullptr) ::SelectObject(g.draft_dc, nullptr);
+    ::DeleteDC(g.draft_dc);
+    g.draft_dc = nullptr;
+  }
+  if (g.draft_bmp != nullptr) {
+    ::DeleteObject(g.draft_bmp);
+    g.draft_bmp = nullptr;
+  }
+  g.draft_bits = nullptr;
+  g.draft_w = 0;
+  g.draft_h = 0;
+}
+
+bool ensure_draft_dib(int w, int h) {
+  if (g.draft_dc != nullptr && g.draft_w == w && g.draft_h == h) return true;
+  destroy_draft_dib();
+  BITMAPINFO bi{};
+  bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bi.bmiHeader.biWidth = w;
+  bi.bmiHeader.biHeight = -h;
+  bi.bmiHeader.biPlanes = 1;
+  bi.bmiHeader.biBitCount = 32;
+  bi.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HDC screen = ::GetDC(nullptr);
+  const HBITMAP bmp = ::CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  ::ReleaseDC(nullptr, screen);
+  if (bmp == nullptr) return false;
+  const HDC dc = ::CreateCompatibleDC(nullptr);
+  if (dc == nullptr) {
+    ::DeleteObject(bmp);
+    return false;
+  }
+  ::SelectObject(dc, bmp);
+  g.draft_dc = dc;
+  g.draft_bmp = bmp;
+  g.draft_bits = bits;
+  g.draft_w = w;
+  g.draft_h = h;
+  return true;
+}
+
+void hide_draft() {
+  if (g.draft_wnd != nullptr && g.draft_shown) {
+    ::ShowWindow(g.draft_wnd, SW_HIDE);
+    g.draft_shown = false;
+  }
+}
+
+// 只画「拖动中的草稿」，窗口大小 = 草稿包围盒（+8px 留给线宽和箭头）。
+// 这是拖动期间唯一的重绘，通常几十万像素，上传不到 1ms —— UI 线程留得住，
+// 同线程的低级鼠标钩子才不会被饿死（否则就是「按住左键鼠标动不了」）。
+void redraw_draft() {
+  if (g.draft_wnd == nullptr || !::IsWindow(g.draft_wnd)) return;
+  if (!g.annot_active) {
+    hide_draft();
+    return;
+  }
+  const am::RectI& r = g.annot_draft.rect;
+  const int top = g.st.pos;
+  // 画布坐标 → 选区局部坐标（y - top），再夹进选区。
+  const int x0 = std::max(r.x - 8, 0);
+  const int y0 = std::max(r.y - top - 8, 0);
+  const int x1 = std::min(r.right() + 8, g.w);
+  const int y1 = std::min(r.bottom() - top + 8, g.h);
+  const int w = x1 - x0;
+  const int h = y1 - y0;
+  if (w < 2 || h < 2) {
+    hide_draft();
+    return;
+  }
+  if (!ensure_draft_dib(w, h)) return;
+  std::memset(g.draft_bits, 0,
+              static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u);
+  {
+    Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppPARGB,
+                        static_cast<BYTE*>(g.draft_bits));
+    if (bmp.GetLastStatus() != Gdiplus::Ok) return;
+    Gdiplus::Graphics gfx(&bmp);
+    gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    gfx.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+    // 草稿存的是画布坐标：平移到窗口局部（-x0, -(y0 + top)）。
+    gfx.TranslateTransform(-static_cast<float>(x0), -static_cast<float>(y0 + top));
+    screenshot::RenderContext rc;
+    rc.desktop = reinterpret_cast<const uint8_t*>(g.frame_buf.data());
+    rc.desktop_pitch = g.w * 4;
+    rc.vx = 0;
+    rc.vy = -top;  // 取样点 = 画布坐标 + (0,-top) = 选区局部
+    rc.vw = g.w;
+    rc.vh = g.h;
+    rc.dpi = 96;
+    screenshot::draw_shape(&gfx, rc, g.annot_draft, false);
+  }
+  POINT dst{g.sel.left + x0, g.sel.top + y0};
+  POINT src{0, 0};
+  SIZE size{w, h};
+  BLENDFUNCTION bf{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+  HDC screen = ::GetDC(nullptr);
+  ::UpdateLayeredWindow(g.draft_wnd, screen, &dst, &size, g.draft_dc, &src, 0, &bf, ULW_ALPHA);
+  ::ReleaseDC(nullptr, screen);
+  if (!g.draft_shown) {
+    ::ShowWindow(g.draft_wnd, SW_SHOWNOACTIVATE);
+    g.draft_shown = true;
   }
 }
 
@@ -559,13 +678,15 @@ void annot_down(int sx, int sy) {
     g.doc.add(s);
     g.annot_active = false;
     g.annot_draft = am::Shape{};
+    redraw_annot();
+    return;
   } else if (am::is_text_tool(g.annot_draft.tool)) {
     g.annot_active = false;
     g.annot_draft = am::Shape{};
     begin_annot_text(POINT{pt.x, pt.y});
     return;
   }
-  redraw_annot();
+  redraw_draft();
 }
 
 void annot_move(int sx, int sy) {
@@ -584,7 +705,7 @@ void annot_move(int sx, int sy) {
                       sm::PointI{pt.x, pt.y}),
         sm::RectI{0, 0, g.w, g.st.rows});
   }
-  redraw_annot();
+  redraw_draft();
 }
 
 void annot_up(int sx, int sy) {
@@ -605,6 +726,7 @@ void annot_up(int sx, int sy) {
   }
   g.annot_active = false;
   commit_annot();
+  hide_draft();
   redraw_annot();
 }
 
@@ -1452,14 +1574,18 @@ LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
       return 1;
     case WM_MOUSEMOVE: {
       if (!g.annot_active) break;
-      // 16ms 节流（约 60fps）：绘制一次是「整块 DIB 清零 + 重画 + UpdateLayeredWindow」，
-      // 4K 选区下每帧几毫秒，8ms 一次会把 UI 线程占满，手感变成「拉不动」。
+      // **绝不吞 mousemove**（3.35.5）。真实鼠标的光标由系统先移动、再发这条消息，
+      // 吞掉不影响；但**注入**的鼠标（远程桌面 / ToDesk / 向日葵 / UU 远程 / CrossDesk
+      // 这类）本质就是「发消息」—— 被吞掉后光标完全不动，用户看到的是
+      // 「按住左键鼠标移动不了」。只吞 DOWN / UP 就够：页面收不到 down，不会拖拽或选中。
+      // 16ms 节流只是我们自己更新草稿的频率，与是否放行无关。
       const ULONGLONG now = ::GetTickCount64();
-      if (now - g.annot_last_post < 16) return 1;
-      g.annot_last_post = now;
-      ::PostMessageW(frame, kMsgAnnotMove, static_cast<WPARAM>(pt.x),
-                     static_cast<LPARAM>(pt.y));
-      return 1;
+      if (now - g.annot_last_post >= 16) {
+        g.annot_last_post = now;
+        ::PostMessageW(frame, kMsgAnnotMove, static_cast<WPARAM>(pt.x),
+                       static_cast<LPARAM>(pt.y));
+      }
+      break;
     }
     case WM_LBUTTONUP:
       if (!g.annot_active) break;
@@ -1668,7 +1794,11 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (bar != nullptr && ::IsWindow(bar)) ::DestroyWindow(bar);
         if (view != nullptr && ::IsWindow(view)) ::DestroyWindow(view);
         if (anno != nullptr && ::IsWindow(anno)) ::DestroyWindow(anno);
+        const HWND draft = g.draft_wnd;
+        g.draft_wnd = nullptr;
+        if (draft != nullptr && ::IsWindow(draft)) ::DestroyWindow(draft);
         destroy_anno_dib();
+        destroy_draft_dib();
         destroy_bar_mem();
         if (g.annot_edit != nullptr) {
           const HWND edit = g.annot_edit;
@@ -1903,6 +2033,16 @@ bool create_windows(const RECT& sel, std::string& error) {
     // 否则鼠标停在工具栏上时看到的是一块透明标注层（点不到按钮）。
     ::SetWindowPos(g.anno, g.bar, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
   }
+
+  // 草稿层：同款分层窗口，但尺寸只有草稿包围盒那么大（初始 1×1，拖动时才更新）。
+  // 拖动期间 tick 已经冻结抓帧，所以不需要排除出抓屏。
+  g.draft_wnd = ::CreateWindowExW(
+      WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+      kScrollClass, L"", WS_POPUP, sel.left, sel.top, 1, 1, nullptr, nullptr, nullptr, nullptr);
+  if (g.draft_wnd != nullptr) {
+    ::SetWindowPos(g.draft_wnd, g.anno != nullptr ? g.anno : g.bar, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+  }
   return true;
 }
 
@@ -1940,6 +2080,9 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   g.annot_active = false;
   g.annot_draft = am::Shape{};
   g.anno = nullptr;
+  g.anno_shown = false;
+  g.draft_wnd = nullptr;
+  g.draft_shown = false;
   g.anno_capture_safe = true;
 
   // 抓一次全屏拿显示器清单（DPI scale 用）+ 首帧（此刻页面与刚才的截图一致）。
