@@ -1006,15 +1006,16 @@ void draw_canvas_view(Gdiplus::Graphics& gfx) {
     }
   }
 
-  // 标注的变换用显式矩阵写死：screen = (canvas - pan) * zoom。
-  // 不用 Scale/Translate 链式调用 —— GDI+ 的变换是 prepend（新变换乘在左边），
+  // 标注的变换用显式矩阵写死：客户区 = (canvas - pan) * zoom。
+  // SetTransform 会**替换**掉 render 开头那次 TranslateTransform(-vx,-vy)，所以这里
+  // 必须直接输出客户区坐标（不含虚屏原点）—— 加上 v.left 在单屏（原点 0）看不出来，
+  // 副屏摆在左边时整幅标注会偏出去一个屏宽。
+  // 也不要用 Scale/Translate 链式调用：GDI+ 的变换是 prepend（新变换乘在左边），
   // 顺序写反就是「标注与底图差一个缩放倍数」，而 1:1 时这个错完全看不出来。
   const Gdiplus::Matrix m(
       static_cast<Gdiplus::REAL>(g.view.zoom), 0.0f, 0.0f, static_cast<Gdiplus::REAL>(g.view.zoom),
-      static_cast<Gdiplus::REAL>(v.left) - static_cast<Gdiplus::REAL>(g.view.pan_x) *
-                                             static_cast<Gdiplus::REAL>(g.view.zoom),
-      static_cast<Gdiplus::REAL>(v.top) - static_cast<Gdiplus::REAL>(g.view.pan_y) *
-                                            static_cast<Gdiplus::REAL>(g.view.zoom));
+      -static_cast<Gdiplus::REAL>(g.view.pan_x) * static_cast<Gdiplus::REAL>(g.view.zoom),
+      -static_cast<Gdiplus::REAL>(g.view.pan_y) * static_cast<Gdiplus::REAL>(g.view.zoom));
   const Gdiplus::GraphicsState st = gfx.Save();
   gfx.SetTransform(&m);
   const screenshot::RenderContext rc = canvas_context(0, 0);
