@@ -76,6 +76,13 @@ constexpr UINT_PTR kHotPause = 0x5006;     // P
 // 标注撤销/重做（3.35.0）：工具条上写了这两个键位就必须真注册，否则文案是假的。
 constexpr UINT_PTR kHotUndo = 0x5007;      // Ctrl+Z
 constexpr UINT_PTR kHotRedo = 0x5008;      // Ctrl+Y
+// 标注工具 / 颜色 / 线宽的键盘（3.35.1）：**逐条照抄覆盖层**那张表 —— Ctrl+1..9 选工具、
+// Shift+1..9 选颜色、Ctrl+[ / Ctrl+] 调线宽。只注册前 9 个工具（聚光灯 / 放大没有数字键，
+// 与覆盖层一致）。线宽用 Ctrl+组合而不是裸 [ ]：会话期间用户还在页面上打字，裸括号会被我们吃掉。
+constexpr UINT_PTR kHotToolFirst = 0x5010;   // +0..8：Ctrl+1..9
+constexpr UINT_PTR kHotColorFirst = 0x5020;  // +0..8：Shift+1..9
+constexpr UINT_PTR kHotThickMinus = 0x5030;  // Ctrl+[
+constexpr UINT_PTR kHotThickPlus = 0x5031;   // Ctrl+]
 
 // 操作条：按钮做成**两行**（名称 + 快捷键），否则用户看不到「按哪个键能干这件事」——
 // 覆盖层工具栏靠 hover 浮层提示键位，这里没有浮层空间，就把键位常驻印在按钮上。
@@ -166,6 +173,9 @@ struct Session {
   void* anno_bits = nullptr;
   int anno_w = 0;
   int anno_h = 0;
+  // 标注层能否排除出抓屏（WDA_EXCLUDEFROMCAPTURE）。失败时不启用直接标注，
+  // 否则标注会被下一帧 BitBlt 烧进画布（不可撤销的污染）。
+  bool anno_capture_safe = true;
   // 文字标注的输入框（唯一需要输入法焦点的工具：临时抢一次焦点，输完立刻放开）。
   HWND annot_edit = nullptr;
   WNDPROC annot_edit_old = nullptr;
@@ -198,6 +208,12 @@ struct Session {
   // 那时不排除就会把点按钮当成画标注）。
   RECT bar_rect{};
   RECT view_rect{};
+  // 工具条后备缓冲（3.35.1）：33 个 GDI+ 图标逐条画到窗口 DC 上，鼠标一动就看得见
+  // 逐条重绘的闪烁。双缓冲后一次 BitBlt 上屏。
+  HDC bar_mem = nullptr;
+  HBITMAP bar_mem_bmp = nullptr;
+  int bar_mem_w = 0;
+  int bar_mem_h = 0;
   std::vector<screenshot::MonitorTile> tiles;  // begin 时抓一次拿 DPI
 };
 
@@ -506,6 +522,10 @@ void annot_down(int sx, int sy) {
     return;
   }
   const POINT pt = canvas_point(sx, sy);
+  debug_log::append(L"screenshot.log",
+                    "scroll annot down tool=" + std::to_string(g.annot_tool) +
+                        " pt=" + std::to_string(pt.x) + "," + std::to_string(pt.y) +
+                        " anno=" + std::string(g.anno != nullptr ? "1" : "0"));
   g.annot_active = true;
   g.annot_origin = pt;
   g.annot_draft = am::Shape{};
@@ -583,8 +603,15 @@ void reset_annot_tool() {
 }
 
 void set_annot_tool(int tool) {
+  if (tool >= 0 && (!g.anno_capture_safe || g.anno == nullptr)) {
+    // 明确告诉用户「为什么点了没反应」，而不是静默失败（这正是上一版最难排查的形态）。
+    gui::toast_queue().push("当前系统无法把标注层排除出抓屏，就地标注不可用", Tone::Caution);
+    g.annot_tool = -1;
+    return;
+  }
   g.annot_tool = tool;
   g.annot_active = false;
+  debug_log::append(L"screenshot.log", "scroll annot tool=" + std::to_string(tool));
   redraw_annot();
 }
 
@@ -758,6 +785,12 @@ void unregister_hotkeys() {
   ::UnregisterHotKey(g.frame, kHotPause);
   ::UnregisterHotKey(g.frame, kHotUndo);
   ::UnregisterHotKey(g.frame, kHotRedo);
+  for (int i = 0; i < 9; ++i) {
+    ::UnregisterHotKey(g.frame, static_cast<int>(kHotToolFirst) + i);
+    ::UnregisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i);
+  }
+  ::UnregisterHotKey(g.frame, static_cast<int>(kHotThickMinus));
+  ::UnregisterHotKey(g.frame, static_cast<int>(kHotThickPlus));
 }
 
 // 恢复失败无所谓：按钮仍然可用，且会话很快就结束。
@@ -772,6 +805,14 @@ void register_hotkeys_soft() {
   ::RegisterHotKey(g.frame, kHotPause, MOD_NOREPEAT, 'P');
   ::RegisterHotKey(g.frame, kHotUndo, MOD_CONTROL, 'Z');
   ::RegisterHotKey(g.frame, kHotRedo, MOD_CONTROL, 'Y');
+  for (int i = 0; i < 9; ++i) {
+    ::RegisterHotKey(g.frame, static_cast<int>(kHotToolFirst) + i, MOD_CONTROL,
+                     static_cast<UINT>('1' + i));
+    ::RegisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i, MOD_SHIFT,
+                     static_cast<UINT>('1' + i));
+  }
+  ::RegisterHotKey(g.frame, static_cast<int>(kHotThickMinus), MOD_CONTROL, VK_OEM_4);
+  ::RegisterHotKey(g.frame, static_cast<int>(kHotThickPlus), MOD_CONTROL, VK_OEM_6);
 }
 
 // 弹模态对话框（另存为 / 放弃确认）之前必须做的两件事，作用域结束自动恢复：
@@ -1041,8 +1082,44 @@ void layout_bar() {
   g.bar_text_right = x - scaled(6);  // 状态文字可用的右边界
 }
 
+void destroy_bar_mem() {
+  if (g.bar_mem != nullptr) {
+    if (g.bar_mem_bmp != nullptr) ::SelectObject(g.bar_mem, nullptr);
+    ::DeleteDC(g.bar_mem);
+    g.bar_mem = nullptr;
+  }
+  if (g.bar_mem_bmp != nullptr) {
+    ::DeleteObject(g.bar_mem_bmp);
+    g.bar_mem_bmp = nullptr;
+  }
+  g.bar_mem_w = 0;
+  g.bar_mem_h = 0;
+}
+
+bool ensure_bar_mem(int w, int h) {
+  if (g.bar_mem != nullptr && g.bar_mem_w == w && g.bar_mem_h == h) return true;
+  destroy_bar_mem();
+  HDC screen = ::GetDC(nullptr);
+  g.bar_mem = ::CreateCompatibleDC(screen);
+  g.bar_mem_bmp = ::CreateCompatibleBitmap(screen, w, h);
+  ::ReleaseDC(nullptr, screen);
+  if (g.bar_mem == nullptr || g.bar_mem_bmp == nullptr) {
+    destroy_bar_mem();
+    return false;
+  }
+  ::SelectObject(g.bar_mem, g.bar_mem_bmp);
+  g.bar_mem_w = w;
+  g.bar_mem_h = h;
+  return true;
+}
+
 void draw_bar(HDC dc) {
-  Gdiplus::Graphics gfx(dc);
+  const int bw = g.bar_w;
+  const int bh = g.bar_h;
+  if (bw <= 0 || bh <= 0) return;
+  // 双缓冲：失败就直接画到窗口（宁可闪也不能不显示）。
+  HDC target = ensure_bar_mem(bw, bh) ? g.bar_mem : dc;
+  Gdiplus::Graphics gfx(target);
   const gui::Palette& p = gui::current_palette();
   const float w = static_cast<float>(g.bar_w);
   const float h = static_cast<float>(g.bar_h);
@@ -1143,6 +1220,8 @@ void draw_bar(HDC dc) {
     }
     gui::shot_toolbar::draw_glyph(&gfx, item.slot, item.rect, active ? p.accent : p.text_primary);
   }
+  gfx.Flush();
+  if (target != dc) ::BitBlt(dc, 0, 0, bw, bh, target, 0, 0, SRCCOPY);
 }
 
 // 放大查看的内容（3.33.6）：竖向 1:1、横向按列平均压到缩略图宽度。
@@ -1495,6 +1574,32 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
           redraw_annot();
           invalidate_bar();
         }
+        // Ctrl+1..9 选工具 / Shift+1..9 选颜色 / Ctrl+[ ] 调线宽（与覆盖层同一张表）。
+        if (wp >= kHotToolFirst && wp < kHotToolFirst + 9) {
+          set_annot_tool(static_cast<int>(wp - kHotToolFirst));
+          invalidate_bar();
+          return 0;
+        }
+        if (wp >= kHotColorFirst && wp < kHotColorFirst + 9) {
+          g.annot_color = gui::shot_toolbar::kColors[wp - kHotColorFirst];
+          invalidate_bar();
+          return 0;
+        }
+        if (wp == kHotThickMinus || wp == kHotThickPlus) {
+          int index = 0;
+          for (int i = 0; i < kOverlaySlotThicknessCount; ++i) {
+            if (gui::shot_toolbar::kSizes[i] == g.annot_thickness) {
+              index = i;
+              break;
+            }
+          }
+          const int next = index + (wp == kHotThickPlus ? 1 : -1);
+          if (next >= 0 && next < kOverlaySlotThicknessCount) {
+            g.annot_thickness = gui::shot_toolbar::kSizes[next];
+          }
+          invalidate_bar();
+          return 0;
+        }
         if (wp == kHotCancel) do_cancel();
         return 0;
       case WM_TIMER:
@@ -1529,6 +1634,7 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         if (view != nullptr && ::IsWindow(view)) ::DestroyWindow(view);
         if (anno != nullptr && ::IsWindow(anno)) ::DestroyWindow(anno);
         destroy_anno_dib();
+        destroy_bar_mem();
         if (g.annot_edit != nullptr) {
           const HWND edit = g.annot_edit;
           g.annot_edit = nullptr;  // 先清：WM_KILLFOCUS 会再进来一次
@@ -1656,6 +1762,21 @@ bool create_windows(const RECT& sel, std::string& error) {
   if (!::RegisterHotKey(g.frame, kHotPause, MOD_NOREPEAT, 'P')) {
     debug_log::append(L"screenshot.log", "scroll: P 注册失败（暂停按钮仍可用）");
   }
+  // 标注键盘（3.35.1）：全部 best-effort —— 被别的软件占了也只记日志，点图标照样能用。
+  for (int i = 0; i < 9; ++i) {
+    if (!::RegisterHotKey(g.frame, static_cast<int>(kHotToolFirst) + i, MOD_CONTROL,
+                          static_cast<UINT>('1' + i))) {
+      debug_log::append(L"screenshot.log",
+                        "scroll: Ctrl+" + std::to_string(i + 1) + " 注册失败（图标仍可用）");
+    }
+    if (!::RegisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i, MOD_SHIFT,
+                          static_cast<UINT>('1' + i))) {
+      debug_log::append(L"screenshot.log",
+                        "scroll: Shift+" + std::to_string(i + 1) + " 注册失败（色块仍可用）");
+    }
+  }
+  ::RegisterHotKey(g.frame, static_cast<int>(kHotThickMinus), MOD_CONTROL, VK_OEM_4);
+  ::RegisterHotKey(g.frame, static_cast<int>(kHotThickPlus), MOD_CONTROL, VK_OEM_6);
 
   // 右键取消的兜底（3.33.8）：帧窗口的 region 把选区挖空了，选区内的右键本来直接落到页面上，
   // 所以这里挂一个**只在会话期间存在**的低级鼠标钩子，把右键吞掉并投递取消。
@@ -1736,10 +1857,11 @@ bool create_windows(const RECT& sel, std::string& error) {
     return false;
   }
   if (!::SetWindowDisplayAffinity(g.anno, WDA_EXCLUDEFROMCAPTURE)) {
-    // 排除不了就不做直接标注：宁可不给这个功能，也不能让标注被烧进画布。
+    // 排除不了就**不启用**直接标注（工具点了会提示），但窗口留着 —— 销毁它会让
+    // 「点了工具却什么都没发生」，用户只会以为坏了。宁可不给这个功能，也不能让标注
+    // 被 BitBlt 烧进画布（那是不可撤销的污染）。
     debug_log::append(L"screenshot.log", "scroll: 标注层无法排除出抓屏，直接标注已关闭");
-    ::DestroyWindow(g.anno);
-    g.anno = nullptr;
+    g.anno_capture_safe = false;
   }
   if (g.anno != nullptr) {
     // 标注层覆盖整个选区，而工具栏可能回退到选区内部 —— 必须把它压到工具栏下面，
@@ -1783,6 +1905,7 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   g.annot_active = false;
   g.annot_draft = am::Shape{};
   g.anno = nullptr;
+  g.anno_capture_safe = true;
 
   // 抓一次全屏拿显示器清单（DPI scale 用）+ 首帧（此刻页面与刚才的截图一致）。
   {
