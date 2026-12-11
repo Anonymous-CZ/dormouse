@@ -426,7 +426,10 @@ struct SettingsState {
 // 这样「配置文件里看到 screenshotBackend」与「这里是 backend」一眼能对上。
 struct ScreenshotPageState {
   std::string backend = "dxgi";  // dxgi（极速）| gdi（省内存）| auto（先试极速再回退）
-  int detect_level = 1;          // 0 整窗 / 1 控件 / 2 UIA
+  // 3.35.6：默认档从「控件」提到「元素(UIA)」。控件档走 Win32 子窗口链，对
+  // VSCode / Chrome 这类 Electron/Chromium（单 HWND）应用等于整窗 —— 用户反馈
+  // 「只能选整个 VSCode」的根因之一。UIA 档已改为向下递归找最深元素（snap.cpp）。
+  int detect_level = 2;          // 0 整窗 / 1 控件 / 2 UIA
   int theme = 0;                 // 0 跟随系统 / 1 亮 / 2 暗
   bool exit_ask = true;
   bool long_on_scroll = false;   // 框选后在选区内滚动滚轮拼接成长图（3.31.0 起）

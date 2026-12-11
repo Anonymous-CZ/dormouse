@@ -83,6 +83,8 @@ constexpr UINT_PTR kHotToolFirst = 0x5010;   // +0..8：Ctrl+1..9
 constexpr UINT_PTR kHotColorFirst = 0x5020;  // +0..8：Shift+1..9
 constexpr UINT_PTR kHotThickMinus = 0x5030;  // Ctrl+[
 constexpr UINT_PTR kHotThickPlus = 0x5031;   // Ctrl+]
+// 缩略图滚动条跳转（3.35.6）：驱动页面滚动到目标画布行的状态机节拍。
+constexpr UINT_PTR kJumpTimer = 0x5009;
 
 // 操作条：按钮做成**两行**（名称 + 快捷键），否则用户看不到「按哪个键能干这件事」——
 // 覆盖层工具栏靠 hover 浮层提示键位，这里没有浮层空间，就把键位常驻印在按钮上。
@@ -136,17 +138,18 @@ struct Session {
   int quiet = 0;  // 连续无变化 tick 数
   int fast = 0;   // 快档剩余拍数（丢帧 / 滚太快时拉高采样率，见 tick）
   int tick_ms = kTickMs;  // 当前定时器间隔（避免每拍都 SetTimer）
-  // 缩略图条的放大查看（3.33.6）：单击进入/退出，按住上下拖动浏览画布细节。
-  bool loupe = false;
-  int loupe_row = 0;         // 放大视图首行的画布行号
-  int loupe_cache_row = -1;  // loupe_buf 对应的首行（-1 = 需要重建）
-  int loupe_cache_rows = -1; // loupe_buf 对应的画布行数
-  std::vector<uint32_t> loupe_buf;  // tw × view_h，与 thumb 同格式（0x00RRGGBB）
-  int view_drag_y = 0;              // 拖动起点（客户区 y）
-  int view_drag_row = 0;            // 拖动起点对应的画布行
-  bool view_dragging = false;
-  ULONGLONG view_click_ms = 0;      // 上一次单击的时刻（0 = 还没有，双击判定用）
-  int view_click_y = 0;
+  // 缩略图滚动条（3.35.6）：点击 / 按住拖动条身 / 条身上滚轮 → 驱动页面滚动，把左边
+  // 画面带到长图对应行。旧的「双击放大」（loupe）已移除：放大态拖动闪烁、且只是竖向
+  // 1:1 的伪放大，看不清（用户反馈）—— 跳转需求由滚动条承担。
+  bool view_dragging = false;   // 按住条身拖动中（跟手连续跳转）
+  int view_drag_y = 0;          // 拖动起点（客户区 y）
+  int view_drag_row = 0;        // 拖动起点对应的画布行
+  // 跳转状态机：jump_start 只登记目标并启动 kJumpTimer，jump_tick 每拍合成滚轮事件
+  // 驱动页面、靠 st.pos 闭环校正。**不在消息回调里同步等页面滚完** —— 那会卡住 UI
+  // 线程，抓帧 tick 一停，页面再怎么滚也拼不上（用户看到「点了没反应然后冻住」）。
+  bool jumping = false;
+  int jump_target = 0;          // 目标画布行
+  POINT jump_origin{};          // 跳转前的光标位置（结束还原）
   Options opt{};
   bool busy = false;  // 输出动作进行中（防连按 / 防定时器与对话框并发抓帧）
   // 暂停抓帧（3.34.0）：冻结画面，让用户去页面调试 / 等加载；恢复后靠 stitch 的
@@ -226,6 +229,12 @@ struct Session {
   HBITMAP bar_mem_bmp = nullptr;
   int bar_mem_w = 0;
   int bar_mem_h = 0;
+  // 预览条后备缓冲（3.35.6）：缩略图 + 视口指示框逐件画到窗口 DC 会整屏闪
+  // （用户报「双击放大后拖动预览闪烁」的根因之一）。同款双缓冲。
+  HDC view_mem = nullptr;
+  HBITMAP view_mem_bmp = nullptr;
+  int view_mem_w = 0;
+  int view_mem_h = 0;
   std::vector<screenshot::MonitorTile> tiles;  // begin 时抓一次拿 DPI
 };
 
@@ -1366,45 +1375,9 @@ void draw_bar(HDC dc) {
   if (target != dc) ::BitBlt(dc, 0, 0, bw, bh, target, 0, 0, SRCCOPY);
 }
 
-// 放大查看的内容（3.33.6）：竖向 1:1、横向按列平均压到缩略图宽度。
-// 为什么要它：总览把整张长图压成几百 px，细节全糊了 —— 用户没法核对「这一段有没有
-// 重复/错位」，而这正是长截图最容易出问题的地方。放大后一行就是一像素，能直接看出来。
-void build_loupe() {
-  const int tw = g.tw;
-  const int w = g.w;
-  if (tw <= 0 || w <= 0 || g.view_h <= 0) return;
-  const int rows = g.st.rows;
-  const int from = std::min(std::max(g.loupe_row, 0), std::max(rows - 1, 0));
-  if (from == g.loupe_cache_row && rows == g.loupe_cache_rows &&
-      static_cast<int>(g.loupe_buf.size()) == g.tw * g.view_h) {
-    return;  // 没变就不重建（拖动时每帧都重建会白烧 CPU）
-  }
-  g.loupe_buf.assign(static_cast<std::size_t>(tw) * g.view_h, 0x00202020u);
-  const int span = std::max(w / tw, 1);
-  for (int y = 0; y < g.view_h; ++y) {
-    const int src_y = from + y;
-    if (src_y >= rows) break;
-    const uint32_t* src = g.st.canvas.data() + static_cast<std::size_t>(src_y) * w;
-    uint32_t* dst = g.loupe_buf.data() + static_cast<std::size_t>(y) * tw;
-    for (int x = 0; x < tw; ++x) {
-      const int xa = std::min(x * w / tw, w - 1);
-      const int xb = std::min(xa + span, w);
-      unsigned long long r = 0, gg = 0, b = 0;
-      for (int i = xa; i < xb; ++i) {
-        const uint32_t v = src[i];
-        r += v >> 16 & 255;
-        gg += v >> 8 & 255;
-        b += v & 255;
-      }
-      const unsigned long long n = static_cast<unsigned long long>(std::max(xb - xa, 1));
-      dst[x] = static_cast<uint32_t>((r / n) << 16 | (gg / n) << 8 | (b / n));
-    }
-  }
-  g.loupe_cache_row = from;
-  g.loupe_cache_rows = rows;
-}
-
-// 总览里 y 位置对应哪一行画布（0..rows-1）。
+// 条身 y 位置对应哪一行画布（0..rows-1）。跳转与指示框共用同一份换算 ——
+// 「点在条上哪」与「框画在条上哪」必须是同一个映射，否则点下去跳到的地方与
+// 指示框对不上（用户会以为条坏了）。
 int row_at_view_y(int y) {
   const int h = std::max(g.view_h, 1);
   const int rows = std::max(g.st.rows, 1);
@@ -1412,70 +1385,169 @@ int row_at_view_y(int y) {
   return std::min(static_cast<int>(static_cast<long long>(yy) * rows / h), rows - 1);
 }
 
+// 预览条后备缓冲（与工具条同款双缓冲，见 Session::view_mem 注释）。
+void destroy_view_mem() {
+  if (g.view_mem != nullptr) {
+    ::DeleteDC(g.view_mem);
+    g.view_mem = nullptr;
+  }
+  if (g.view_mem_bmp != nullptr) {
+    ::DeleteObject(g.view_mem_bmp);
+    g.view_mem_bmp = nullptr;
+  }
+  g.view_mem_w = 0;
+  g.view_mem_h = 0;
+}
+
+bool ensure_view_mem(int w, int h) {
+  if (g.view_mem != nullptr && g.view_mem_w == w && g.view_mem_h == h) return true;
+  destroy_view_mem();
+  HDC screen = ::GetDC(nullptr);
+  g.view_mem = ::CreateCompatibleDC(screen);
+  g.view_mem_bmp = ::CreateCompatibleBitmap(screen, w, h);
+  ::ReleaseDC(nullptr, screen);
+  if (g.view_mem == nullptr || g.view_mem_bmp == nullptr) {
+    destroy_view_mem();
+    return false;
+  }
+  ::SelectObject(g.view_mem, g.view_mem_bmp);
+  g.view_mem_w = w;
+  g.view_mem_h = h;
+  return true;
+}
+
+// 预览条（3.35.6 起是**缩略图滚动条**）：缩略图 + 视口指示框。指示框 = 左边选区
+// 当前显示画布 [st.pos, st.pos + h) 这一段在条上的位置 —— 点击 / 拖动 / 滚轮
+// 条身即跳转到那里（见 jump_start 与 scroll_proc 的条身手势）。
 void draw_view(HDC dc) {
   const int w = g.view_w;
   const int h = g.view_h;
+  if (w <= 0 || h <= 0) return;
+  // 双缓冲：失败就直接画到窗口（宁可闪也不能不显示）。
+  HDC target = ensure_view_mem(w, h) ? g.view_mem : dc;
   const gui::Palette& p = gui::current_palette();
-  Gdiplus::Graphics gfx(dc);
+  Gdiplus::Graphics gfx(target);
+  gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   fill_rect(&gfx, gui::RectF(0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h)), p.layer);
 
   BITMAPINFO bi{};
   bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
   bi.bmiHeader.biWidth = g.tw;
-  bi.bmiHeader.biHeight = -h;
   bi.bmiHeader.biPlanes = 1;
   bi.bmiHeader.biBitCount = 32;
   bi.bmiHeader.biCompression = BI_RGB;
 
-  if (g.loupe) {
-    build_loupe();
-    if (!g.loupe_buf.empty()) {
-      ::SetDIBitsToDevice(dc, 0, 0, g.tw, h, 0, 0, 0, static_cast<UINT>(h), g.loupe_buf.data(), &bi,
-                          DIB_RGB_COLORS);
-    }
-    // 放大态：上下两条主题色边 + 行号，告诉用户「这不是总览」
-    fill_rect(&gfx, gui::RectF(0.0f, 0.0f, static_cast<float>(w), 2.0f), p.accent);
-    fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(h - 2), static_cast<float>(w), 2.0f),
-              p.accent);
-    // 底部行号 + 顶部「怎么退出去」—— 放大态只有这两行说明，不给提示用户只能猜。
-    fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(h - scaled(20)), static_cast<float>(w),
-                               static_cast<float>(scaled(18))),
-              p.layer);
-    fill_rect(&gfx, gui::RectF(0.0f, 2.0f, static_cast<float>(w), static_cast<float>(scaled(16))),
-              p.layer);
-    const std::string label =
-        "第 " + std::to_string(std::min(std::max(g.loupe_row, 0), std::max(g.st.rows - 1, 0)) + 1) +
-        " 行 / " + std::to_string(g.st.rows);
-    const float lw = measure_text(label, 5);
-    draw_text(&gfx, label, (static_cast<float>(w) - lw) / 2.0f, static_cast<float>(h - scaled(20)),
-              5, p.text_primary, false, 0.0f);
-    const std::string hint = "双击返回总览";
-    const float hw = measure_text(hint, 5);
-    draw_text(&gfx, hint, (static_cast<float>(w) - hw) / 2.0f, 2.0f, 5, p.text_tertiary, false, 0.0f);
-    return;
-  }
-
   const int shown = std::min(g.trows, h);
   if (shown > 0 && !g.thumb.empty()) {
     bi.bmiHeader.biHeight = -shown;
-    ::SetDIBitsToDevice(dc, 0, 0, g.tw, shown, 0, 0, 0, shown, g.thumb.data(), &bi, DIB_RGB_COLORS);
+    ::SetDIBitsToDevice(target, 0, 0, g.tw, shown, 0, 0, 0, shown, g.thumb.data(), &bi,
+                        DIB_RGB_COLORS);
   }
-  // 当前视口位置标记（画布 pos 行处一条主题色线）
-  if (!g.st.lost && g.st.rows > 0 && g.trows > 0) {
-    const int y = static_cast<int>(static_cast<double>(g.st.pos) * g.trows / g.st.rows);
-    if (y >= 0 && y < h) {
-      fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(y), static_cast<float>(w), 2.0f),
-                p.accent);
+
+  // 视口指示框（3.35.6）：替代旧版「pos 处一条 2px 细线」—— 细线看不出「左边画面
+  // 正在显示哪一段」，框能。半透明高亮 + 主题色描边看得见又不挡缩略图内容。
+  if (shown > 0 && g.st.rows > 0) {
+    const double rows = static_cast<double>(g.st.rows);
+    const double top = static_cast<double>(g.st.pos) * shown / rows;
+    double vis_h = static_cast<double>(h) * shown / rows;  // 可见段在条上的像素高
+    if (vis_h < 2.0) vis_h = 2.0;
+    if (top + vis_h > shown) vis_h = shown - top;
+    if (vis_h > 0.0) {
+      const Gdiplus::RectF box(0.0f, static_cast<float>(top), static_cast<float>(w),
+                               static_cast<float>(vis_h));
+      Gdiplus::SolidBrush brush(Gdiplus::Color(64, 79, 195, 247));  // 与 draw_frame 同主题色
+      gfx.FillRectangle(&brush, box);
+      Gdiplus::Pen pen(Gdiplus::Color(255, 79, 195, 247), 2.0f);
+      gfx.DrawRectangle(&pen, box);
     }
   }
-  // 高度读数（贴底居中，同样压底）
+
+  // 顶部：当前行号读数；底部：操作提示（常驻印在条上 —— 这条能干什么不该靠猜）。
+  const int row_no = std::min(std::max(g.st.pos, 0), std::max(g.st.rows - 1, 0)) + 1;
+  const std::string top_label = "第 " + std::to_string(row_no) + " / " + std::to_string(g.st.rows);
+  const float tlw = measure_text(top_label, 5);
+  fill_rect(&gfx, gui::RectF(0.0f, 2.0f, static_cast<float>(w), static_cast<float>(scaled(16))),
+            p.layer);
+  draw_text(&gfx, top_label, (static_cast<float>(w) - tlw) / 2.0f, 2.0f, 5, p.text_secondary,
+            false, 0.0f);
+  const std::string hint = "点击 / 拖动定位 · 滚轮翻页";
+  const float hww = measure_text(hint, 5);
   fill_rect(&gfx, gui::RectF(0.0f, static_cast<float>(h - scaled(20)), static_cast<float>(w),
                              static_cast<float>(scaled(18))),
             p.layer);
-  const std::string label = std::to_string(g.st.rows) + " px";
-  const float lw = measure_text(label, 5);
-  draw_text(&gfx, label, (static_cast<float>(w) - lw) / 2.0f, static_cast<float>(h - scaled(20)), 5,
-            p.text_secondary, false, 0.0f);
+  draw_text(&gfx, hint, (static_cast<float>(w) - hww) / 2.0f, static_cast<float>(h - scaled(20)), 5,
+            p.text_tertiary, false, 0.0f);
+  gfx.Flush();
+  if (target != dc) ::BitBlt(dc, 0, 0, w, h, target, 0, 0, SRCCOPY);
+}
+
+// ── 缩略图滚动条跳转（3.35.6）──
+//
+// 目标画布行 R → 驱动页面滚动：合成滚轮事件发给页面（选区中心；页面是前台窗口，
+// WM_MOUSEWHEEL 本来就归它 —— 这正是长截图能让页面滚起来的那条链路），stitch 的
+// tick 每拍更新 st.pos，闭环校正到 |pos − R| ≤ 2 行。
+//
+// 为什么不在消息回调里同步等页面滚完：滚动 + 拼接要几百毫秒，同步等会卡死 UI 线程，
+// 抓帧 tick 一停，页面再怎么滚也拼不上。状态机：jump_start 登记目标并启动定时器，
+// jump_tick 每拍补事件，jump_stop 收摊并还原光标（跳转期间光标被挪到选区中心）。
+void jump_stop() {
+  if (!g.jumping) return;
+  g.jumping = false;
+  if (g.frame != nullptr && ::IsWindow(g.frame)) ::KillTimer(g.frame, kJumpTimer);
+  if (g.jump_origin.x != 0 || g.jump_origin.y != 0) {
+    ::SetCursorPos(g.jump_origin.x, g.jump_origin.y);
+  }
+  invalidate_view();
+}
+
+void jump_start(int target_row) {
+  if (!g.on || g.busy || g.paused || g.frame == nullptr || !::IsWindow(g.frame)) return;
+  if (g.st.rows <= 0) return;
+  g.jump_target = std::min(std::max(target_row, 0), g.st.rows - 1);
+  if (!g.jumping) {
+    if (!::GetCursorPos(&g.jump_origin)) g.jump_origin = {};
+    g.jumping = true;
+    ::SetTimer(g.frame, kJumpTimer, 15, nullptr);
+  }
+}
+
+void jump_tick() {
+  if (!g.jumping || g.frame == nullptr || !::IsWindow(g.frame)) {
+    jump_stop();
+    return;
+  }
+  const int rows = g.st.rows;
+  if (rows <= 0) {
+    jump_stop();
+    return;
+  }
+  const int target = std::min(std::max(g.jump_target, 0), rows - 1);
+  if (std::abs(g.st.pos - target) <= 2) {
+    jump_stop();
+    return;
+  }
+  // 每拍合成的事件数：剩余行数 / 每事件行数，封顶 4 —— 封顶是怕一次灌太多把页面
+  // 冲过头（页面动画 / 惯性让实际位移大于请求量），闭环下一拍再纠。
+  int lines_per_notch = 3;
+  UINT wheel_lines = 0;
+  if (::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &wheel_lines, 0) && wheel_lines > 0) {
+    lines_per_notch =
+        std::min(static_cast<int>(wheel_lines), std::max(g.h, 1));  // 「一屏」按选区高算
+  }
+  const int remaining = target - g.st.pos;  // >0 = 要看更下面的内容
+  const int notches =
+      std::min(std::max(std::abs(remaining) / std::max(lines_per_notch, 1), 1), 4);
+  INPUT in{};
+  in.type = INPUT_MOUSE;
+  in.mi.dwFlags = MOUSEEVENTF_WHEEL;
+  in.mi.mouseData =
+      remaining > 0 ? static_cast<LONG>(-WHEEL_DELTA) : static_cast<LONG>(WHEEL_DELTA);  // 负 = 向下滚
+  const POINT center{g.sel.left + g.w / 2, g.sel.top + g.h / 2};
+  ::SetCursorPos(center.x, center.y);
+  for (int i = 0; i < notches; ++i) {
+    ::SendInput(1, &in, sizeof(in));
+    ::Sleep(10);  // 事件之间留一拍：页面按事件顺序处理，灌太密会丢
+  }
 }
 
 // ── 窗口过程 ──
@@ -1550,6 +1622,20 @@ LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
   if (wp == WM_RBUTTONDOWN || wp == WM_RBUTTONUP) {
     if (wp == WM_RBUTTONUP) ::PostMessageW(frame, kMsgScrollCancel, 0, 0);
     return 1;  // 吞掉：不让页面弹右键菜单，也不让别的窗口收到
+  }
+
+  // 缩略图滚动条（3.35.6）：条身上的滚轮 = 翻页跳转。会话窗口是 NOACTIVATE 的，
+  // **收不到 WM_MOUSEWHEEL**（滚轮只发给前台/焦点窗口 —— 这正是长截图能让页面滚起来
+  // 的前提），所以只能在钩子里拦。吞掉事件：页面不该跟着滚。
+  if (wp == WM_MOUSEWHEEL && g.view != nullptr) {
+    const MSLLHOOKSTRUCT* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
+    if (::PtInRect(&g.view_rect, ms->pt)) {
+      const int delta = static_cast<short>(HIWORD(wp));
+      const int row = row_at_view_y(ms->pt.y - g.view_rect.top);
+      jump_start(row + (delta > 0 ? -g.h : g.h));  // 向上滚轮 = 看更前面的内容
+      return 1;
+    }
+    return ::CallNextHookEx(nullptr, code, wp, lp);
   }
 
   // 直接标注（3.35.0）：只有**选中了工具**才截获左键；指针模式下左键照常给页面
@@ -1632,52 +1718,34 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     ::EndPaint(h, &ps);
     return 0;
   }
-  // 缩略图条：**双击**在「总览 ↔ 放大」之间切换，放大态下按住上下拖动浏览细节。
-  // 单击一律不做事（3.33.8）：之前是单击就切，用户点一下去看内容会突然放大、再点又跳回，
-  // 观感是「莫名放大 + 闪烁」。双击是图片查看器的通用手势，不会误触。
-  // 为什么是「双击 + 拖动」而不是滚轮：会话窗口是 NOACTIVATE 的，**收不到 WM_MOUSEWHEEL**
-  // （滚轮只发给前台/焦点窗口 —— 这正是长截图能让页面滚起来的前提），所以滚轮在这儿不可用。
+  // 缩略图滚动条（3.35.6）：**单击条身**跳到该行；**按住拖动**跟手连续跳转
+  // （滚动条手感：往下拖 = 看更下面的内容）。旧的「双击放大」已移除 ——
+  // 放大态拖动闪烁、且看不清（用户反馈），跳转需求由滚动条承担。
   if (h == g.view && m == WM_LBUTTONDOWN) {
     ::SetCapture(h);
+    g.view_dragging = true;
     g.view_drag_y = static_cast<short>(HIWORD(lp));
-    g.view_drag_row = g.loupe_row;
-    g.view_dragging = false;
+    g.view_drag_row = row_at_view_y(g.view_drag_y);
+    jump_start(g.view_drag_row);
     return 0;
   }
   if (h == g.view && m == WM_MOUSEMOVE && ::GetCapture() == h) {
+    if (!g.view_dragging) return 0;
     const int y = static_cast<short>(HIWORD(lp));
-    const int dy = y - g.view_drag_y;
-    if (!g.view_dragging && std::abs(dy) >= 3) g.view_dragging = true;  // 手抖不算拖动
-    if (g.view_dragging && g.loupe) {
-      // 内容跟手：往下拖看到画布更前面的内容。
-      const int rows = std::max(g.st.rows, 1);
-      g.loupe_row = std::min(std::max(g.view_drag_row - dy, 0), rows - 1);
-      invalidate_view();
-    }
+    if (std::abs(y - g.view_drag_y) < 3 && g.jumping) return 0;  // 手抖不重复发
+    // 跟手换算：条身像素位移 → 画布行位移（长图把像素按 rows/view_h 放大）。
+    // dy_rows 用 64 位中间量：rows × 像素位移在 4K 长图 + 快速甩动下会溢出 int。
+    const int rows = std::max(g.st.rows, 1);
+    const long long dy_rows =
+        static_cast<long long>(y - g.view_drag_y) * rows / std::max(g.view_h, 1);
+    g.view_drag_row = std::min(std::max(g.view_drag_row + static_cast<int>(dy_rows), 0),
+                               rows - 1);
+    jump_start(g.view_drag_row);
     return 0;
   }
   if (h == g.view && m == WM_LBUTTONUP) {
-    const int y = static_cast<short>(HIWORD(lp));
-    ::ReleaseCapture();
-    const bool dragged = g.view_dragging;
+    if (::GetCapture() == h) ::ReleaseCapture();
     g.view_dragging = false;
-    if (dragged) return 0;
-    const ULONGLONG now = ::GetTickCount64();
-    const bool dbl = g.view_click_ms != 0 &&
-                     now - g.view_click_ms <= static_cast<ULONGLONG>(::GetDoubleClickTime()) &&
-                     std::abs(y - g.view_click_y) < 8;
-    if (dbl) {
-      g.view_click_ms = 0;
-      g.loupe = !g.loupe;
-      if (g.loupe) g.loupe_row = row_at_view_y(y);
-      invalidate_view();
-      debug_log::append(L"screenshot.log",
-                        std::string("scroll loupe=") + (g.loupe ? "1" : "0") +
-                            " row=" + std::to_string(g.loupe_row));
-    } else {
-      g.view_click_ms = now;
-      g.view_click_y = y;
-    }
     return 0;
   }
 
@@ -1765,6 +1833,7 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
       case WM_TIMER:
         if (wp == kTimerTick) tick();
+        if (wp == kJumpTimer) jump_tick();
         return 0;
       // 直接标注：钩子投递过来的左键三件套（屏幕坐标）。
       case kMsgAnnotDown:
@@ -1777,6 +1846,10 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         annot_up(static_cast<int>(wp), static_cast<int>(lp));
         return 0;
       case WM_DESTROY: {
+        // 跳转状态机先收摊：还原光标 + 杀定时器（会话销毁后 jump_tick 的
+        // IsWindow 守卫也会兜住，但那时光标已经没机会还原了）。
+        jump_stop();
+        destroy_view_mem();
         unregister_hotkeys();
         // 右键钩子必须在这里摘掉：它会挡住全系统的右键，残留就会让用户「右键失灵」。
         if (g.mouse_hook != nullptr) {
@@ -1827,14 +1900,7 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         g.annot_draft = am::Shape{};
         g.bar_items.clear();
         g.bar_hover = -1;
-        g.loupe = false;
-        g.loupe_row = 0;
-        g.loupe_cache_row = -1;
-        g.loupe_cache_rows = -1;
-        g.loupe_buf.clear();
         g.view_dragging = false;
-        g.view_click_ms = 0;
-        g.view_click_y = 0;
         gui::runtime::invalidate();
         return 0;
       }

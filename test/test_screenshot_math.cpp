@@ -3,12 +3,14 @@
 // 三处共用同一份换算，任何一处漂移都会表现为「手柄画在这里、拖的却是那里」。
 //
 // 覆盖点：选区规范化与夹紧、8 手柄几何与命中、手柄拖动缩放的最小尺寸、方向键微移、
-// 工具栏锚定（上/下/内侧回退）、放大镜取样矩形、文案格式化、虚屏联合矩形与脏矩形合并。
+// 工具栏锚定（上/下/内侧回退）、放大镜取样矩形、文案格式化、虚屏联合矩形与脏矩形合并、
+// 候选链悬停跟随（3.35.6 的「指向即选」与滚轮守卫语义）。
 //
 // 写法约定与 test_hotkey_math.cpp 一致：带聚合初始化的断言要再加一层括号
 // （预处理器不把花括号当分组符，逗号会被当成宏参数分隔符）。
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "gui/screenshot_math.h"
 
@@ -225,6 +227,41 @@ void test_dirty_merge() {
   CHECK((inflated.x == 16 && inflated.w == 18), "inflate 四周外扩（描边不被裁掉）");
 }
 
+// ───────────────────────── 候选链悬停跟随 ─────────────────────────
+
+void test_pick_candidate() {
+  // 整窗 → 面板 → 按钮，从大到小（chain 的真实排列顺序，索引 0 = 整窗）。
+  const std::vector<RectI> chain = {RectI{0, 0, 1000, 800}, RectI{100, 100, 600, 500},
+                                    RectI{150, 150, 100, 60}};
+
+  // 防的症状：鼠标指向 VSCode 侧栏/按钮时选区停在整窗上，只能滚轮一格一格切。
+  CHECK(sm::pick_candidate_index(chain, PointI{200, 180}, 4) == 2,
+        "指向最深候选时跟随它（指向即选）");
+  CHECK(sm::pick_candidate_index(chain, PointI{120, 120}, 4) == 1, "指向中间层时跟随中间层");
+  CHECK(sm::pick_candidate_index(chain, PointI{50, 50}, 4) == 0, "光标回到外层时回退到整窗");
+  CHECK(sm::pick_candidate_index(chain, PointI{800, 700}, 4) == 0, "光标只在整窗内时跟随整窗");
+
+  // 防的症状：光标划到屏幕边缘空白处时选区闪回整窗（-1 = 调用方保留现状）。
+  CHECK(sm::pick_candidate_index(chain, PointI{2000, 2000}, 4) == -1, "光标不在任何候选里");
+
+  // DWM 扩展边框与 UIA 包围盒常有 1~2px 出入：容差内的边缘点仍算命中。
+  CHECK(sm::pick_candidate_index(chain, PointI{149, 180}, 2) == 2, "容差内的边缘点仍命中最深候选");
+
+  const std::vector<RectI> single = {RectI{0, 0, 800, 600}};
+  CHECK(sm::pick_candidate_index(single, PointI{400, 300}, 4) == 0, "单候选链返回 0");
+
+  const std::vector<RectI> none;
+  CHECK(sm::pick_candidate_index(none, PointI{10, 10}, 4) == -1, "空链返回 -1");
+}
+
+void test_cursor_in_candidate() {
+  const RectI win{0, 0, 1000, 800};
+  CHECK(sm::cursor_in_candidate(win, PointI{500, 400}, 4), "光标在候选内");
+  CHECK(sm::cursor_in_candidate(win, PointI{1004, 400}, 4), "容差内边缘算在内（滚轮守卫）");
+  CHECK(!sm::cursor_in_candidate(win, PointI{1005, 400}, 4), "容差外不算（滚轮忽略）");
+  CHECK(!sm::cursor_in_candidate(win, PointI{2000, 2000}, 4), "远处光标不在候选内");
+}
+
 }  // namespace
 
 int main() {
@@ -240,6 +277,8 @@ int main() {
   test_labels();
   test_virtual_bounds();
   test_dirty_merge();
+  test_pick_candidate();
+  test_cursor_in_candidate();
 
   if (g_fail != 0) {
     std::printf("\n%d check(s) FAILED\n", g_fail);

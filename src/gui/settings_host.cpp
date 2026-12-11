@@ -261,8 +261,9 @@ void load(UiState& st) {
     // 老配置里的 "auto" 仍然接受（含义=先试 DXGI、失败回退）。
     const std::string backend = s.value("screenshotBackend", "dxgi");
     sc.backend = (backend == "gdi" || backend == "dxgi") ? backend : "auto";
-    const int detect = s.value("screenshotDetect", 1);
-    sc.detect_level = (detect >= 0 && detect <= 2) ? detect : 1;
+    // 3.35.6：默认「元素(UIA)」（与 ui_state.h 的镜像默认一致；老配置里已保存的值照读）。
+    const int detect = s.value("screenshotDetect", 2);
+    sc.detect_level = (detect >= 0 && detect <= 2) ? detect : 2;
     const int shot_theme = s.value("screenshotTheme", 0);
     sc.theme = (shot_theme >= 0 && shot_theme <= 2) ? shot_theme : 0;
     sc.exit_ask = s.value("screenshotExitAsk", true);

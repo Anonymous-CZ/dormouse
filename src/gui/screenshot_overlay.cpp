@@ -279,6 +279,35 @@ RECT current_selection() {
 
 bool sel_valid(const RECT& r) { return r.right > r.left && r.bottom > r.top; }
 
+// 拖拽期快路径是否生效（3.35.6）：只有「普通截图 + 拖框 / 拖手柄 / 平移选区」才走。
+// 画布模式（长图标注）与标注绘制不涉及整屏快照重采样，不需要也不能走这条路径。
+bool drag_fast_active() {
+  return !g.canvas_mode && !g.snap.empty() &&
+         (g.dragging_sel || g.drag_handle != sm::Handle::None || g.moving_sel);
+}
+
+// 拖拽期的脏区（3.35.6）：旧选区 ∪ 新选区，外扩一档盖住手柄与尺寸标签。
+// 整窗 InvalidateRect 在 4K 下每帧都要系统重算整窗裁剪；脏区只重画「选区新旧两处」，
+// BitBlt + 少量几何的局部重绘 —— 这是「跟手」的另一半（另一半是下面 paint 的快路径）。
+void invalidate_drag_region(const RECT& old_sel, const RECT& new_sel) {
+  if (g.hwnd == nullptr) return;
+  const RECT v = screen_rect();
+  const int cw = v.right - v.left;
+  const int ch = v.bottom - v.top;
+  const sm::RectI a{old_sel.left - v.left, old_sel.top - v.top, old_sel.right - old_sel.left,
+                    old_sel.bottom - old_sel.top};
+  const sm::RectI b{new_sel.left - v.left, new_sel.top - v.top, new_sel.right - new_sel.left,
+                    new_sel.bottom - new_sel.top};
+  sm::RectI dirty = sm::inflate(sm::rect_union(a, b), scaled(40));
+  dirty.x = std::max(dirty.x, 0);
+  dirty.y = std::max(dirty.y, 0);
+  dirty.w = std::min(dirty.right(), cw) - dirty.x;
+  dirty.h = std::min(dirty.bottom(), ch) - dirty.y;
+  if (dirty.w <= 0 || dirty.h <= 0) return;
+  RECT r{dirty.x, dirty.y, dirty.right(), dirty.bottom()};
+  ::InvalidateRect(g.hwnd, &r, FALSE);
+}
+
 screenshot::RenderContext render_context() {
   screenshot::RenderContext rc;
   rc.desktop = g.snap.bits;
@@ -929,6 +958,26 @@ void ensure_backbuffer(HDC hdc, int w, int h) {
   g.mem_h = h;
 }
 
+// 拖拽期的快路径（3.35.6）：普通路径每帧用 GDI+ DrawImage 把整张虚屏快照重画一遍，
+// 4K 双屏下单帧 30~60ms —— 用户看到的是「框选慢半拍、不跟手」。拖拽期底图改走 GDI
+// BitBlt 直拷（快一个数量级），GDI+ 只画暗幕、选区框、手柄、标签这些几何量小的件。
+// 与 Tools3000 的「缓存位图 + 分层窗口直绘」同一思路：底图不动，只动选区。
+// 快照的 mem_dc 本身就是 DIB section（capture.h），BitBlt 即是最快的拷贝路径。
+void paint_drag_fast(HDC hdc, int w, int h) {
+  if (g.snap.mem_dc != nullptr) {
+    ::BitBlt(hdc, 0, 0, w, h, g.snap.mem_dc, 0, 0, SRCCOPY);
+  }
+  Gdiplus::Graphics gfx(hdc);
+  gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  const RECT sel = current_selection();
+  draw_dim(gfx, sel_valid(sel) ? sel : RECT{0, 0, 0, 0});
+  if (sel_valid(sel)) {
+    draw_selection_frame(gfx, sel);
+    draw_selection_label(gfx, sel);
+  }
+  draw_magnifier(gfx);
+}
+
 void paint(HWND hwnd) {
   PAINTSTRUCT ps{};
   HDC hdc = ::BeginPaint(hwnd, &ps);
@@ -940,16 +989,20 @@ void paint(HWND hwnd) {
     ::EndPaint(hwnd, &ps);
     return;
   }
-  ensure_backbuffer(hdc, w, h);
-  if (g.mem_dc == nullptr) {
-    ::EndPaint(hwnd, &ps);
-    return;
+  if (drag_fast_active()) {
+    paint_drag_fast(hdc, w, h);
+  } else {
+    ensure_backbuffer(hdc, w, h);
+    if (g.mem_dc == nullptr) {
+      ::EndPaint(hwnd, &ps);
+      return;
+    }
+    {
+      Gdiplus::Graphics gfx(g.mem_dc);
+      render(gfx);
+    }
+    ::BitBlt(hdc, 0, 0, w, h, g.mem_dc, 0, 0, SRCCOPY);
   }
-  {
-    Gdiplus::Graphics gfx(g.mem_dc);
-    render(gfx);
-  }
-  ::BitBlt(hdc, 0, 0, w, h, g.mem_dc, 0, 0, SRCCOPY);
   ::EndPaint(hwnd, &ps);
   g.last_paint_ms = now_ms();
 }
@@ -1422,6 +1475,25 @@ void apply_toolbar_command(Cmd cmd) {
   invalidate();
 }
 
+// 悬停自动跟随（3.35.6）：按 pick_candidate_index 更新 chain_index 并同步预高亮选区。
+// 三个入口共用（同步链 / UIA 回报 / begin 的首次识别），各写一份必然漂移。
+// 只在「未进入编辑阶段」生效 —— 编辑阶段选区已定，鼠标动不能再改它。
+void apply_hover_selection() {
+  if (g.editing) return;
+  if (g.chain.empty()) {
+    g.sel = RECT{0, 0, 0, 0};
+    return;
+  }
+  std::vector<sm::RectI> rects;
+  rects.reserve(g.chain.size());
+  for (const screenshot::snap::Candidate& c : g.chain) {
+    rects.push_back(sm::RectI{c.rc.left, c.rc.top, c.rc.right - c.rc.left, c.rc.bottom - c.rc.top});
+  }
+  const int next = sm::pick_candidate_index(rects, sm::PointI{g.cursor.x, g.cursor.y}, scaled(4));
+  if (next >= 0 && next != g.chain_index) g.chain_index = next;
+  g.sel = g.chain[static_cast<std::size_t>(g.chain_index)].rc;
+}
+
 void update_element_chain(bool force) {
   const int64_t now = now_ms();
   if (!force && now - g.last_chain_ms < 40) return;
@@ -1440,14 +1512,8 @@ void update_element_chain(bool force) {
   } else if (g.chain_index >= static_cast<int>(g.chain.size())) {
     g.chain_index = 0;
   }
-  // 未进入编辑阶段时，选区预显示为当前候选（用户点一下就能确认这个窗口）。
-  if (!g.editing) {
-    if (!g.chain.empty()) {
-      g.sel = g.chain[static_cast<std::size_t>(g.chain_index)].rc;
-    } else {
-      g.sel = RECT{0, 0, 0, 0};
-    }
-  }
+  // 未进入编辑阶段时，选区预显示为光标下**最深**的候选（指向即选，3.35.6）。
+  apply_hover_selection();
 }
 
 // 手柄几何（定义在下面，on_mouse_move 与按下/抬起都要用）
@@ -1476,13 +1542,16 @@ void on_mouse_move(POINT client) {
   }
 
   if (g.dragging_sel) {
+    // 脏区只盖「旧选区 ∪ 新选区」：整屏重绘在 4K 下是拖框卡顿的主因之一。
+    const RECT old_sel = g.sel;
     g.sel = current_selection();
-    invalidate();
+    invalidate_drag_region(old_sel, g.sel);
     return;
   }
   if (g.drag_handle != sm::Handle::None) {
+    const RECT old_sel = g.sel;
     apply_handle_drag(pt);
-    invalidate();
+    invalidate_drag_region(old_sel, g.sel);
     return;
   }
   if (g.moving_sel) {
@@ -1497,8 +1566,9 @@ void on_mouse_move(POINT client) {
                               static_cast<int>(v.right) - (base_l + base_w));
     const int dy = std::clamp(pt.y - g.move_origin.y, static_cast<int>(v.top) - base_t,
                               static_cast<int>(v.bottom) - (base_t + base_h));
+    const RECT old_sel = g.sel;
     g.sel = RECT{base_l + dx, base_t + dy, base_l + dx + base_w, base_t + dy + base_h};
-    invalidate();
+    invalidate_drag_region(old_sel, g.sel);
     return;
   }
   if (g.drawing) {
@@ -1792,6 +1862,12 @@ void on_mousewheel(int delta, POINT screen_pt) {
   if (try_long_capture(delta, screen_pt)) return;
   if (g.editing) return;
   if (g.chain.empty()) return;
+  // 滚轮切换只在光标仍位于当前候选内时生效（3.35.6）：鼠标指向别处时自动跟随已经接管，
+  // 此时滚轮再切会与「指向即选」打架 —— 用户滚一下、选区却跳到另一个窗口上。
+  if (g.chain_index >= 0 && g.chain_index < static_cast<int>(g.chain.size())) {
+    const sm::RectI cur{g.sel.left, g.sel.top, g.sel.right - g.sel.left, g.sel.bottom - g.sel.top};
+    if (!sm::cursor_in_candidate(cur, sm::PointI{g.cursor.x, g.cursor.y}, scaled(4))) return;
+  }
   select_candidate(g.chain_index + (delta > 0 ? 1 : -1));
 }
 
@@ -2022,6 +2098,20 @@ LRESULT CALLBACK overlay_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
       paint(hwnd);
       return 0;
     case WM_MOUSEMOVE: {
+      // 高回报率鼠标（1000Hz+）会在队列里积压多条 WM_MOUSEMOVE：逐条处理时拖框用的是
+      // **旧坐标**，选区永远慢鼠标半步（Tools3000 CaptureInputMouse 同款处理）。抽干队列、
+      // 只采用最后一条 —— 拖框 / 手柄 / 平移都是绝对坐标，中间坐标毫无价值。
+      // 画笔涂鸦期间每个中间点都进笔画，绝不能合并。
+      if (!g.drawing) {
+        MSG coalesced{};
+        int drained = 0;
+        while (drained < 32 &&
+               ::PeekMessageW(&coalesced, hwnd, WM_MOUSEMOVE, WM_MOUSEMOVE, PM_REMOVE)) {
+          wParam = coalesced.wParam;
+          lParam = coalesced.lParam;
+          ++drained;
+        }
+      }
       const POINT client{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
       // 节流：4K 全屏每 2ms 重绘一次会拖垮手感，而 30fps 足够跟手。
       if (now_ms() - g.last_paint_ms < 16 && !g.dragging_sel && g.drag_handle == sm::Handle::None &&
@@ -2086,9 +2176,8 @@ LRESULT CALLBACK overlay_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
       if (g.daemon.take(chain)) {
         g.chain = std::move(chain);
         if (g.chain_index >= static_cast<int>(g.chain.size())) g.chain_index = 0;
-        if (!g.editing && !g.chain.empty()) {
-          g.sel = g.chain[static_cast<std::size_t>(g.chain_index)].rc;
-        }
+        // UIA 结果同样走「指向即选」（与同步链同一份 pick_candidate_index，3.35.6）。
+        apply_hover_selection();
         invalidate();
       }
       return 0;
@@ -2282,7 +2371,8 @@ bool begin(const Options& opt, std::string& error) {
     g.daemon.request(g.cursor, level, g.hwnd);
   } else {
     g.chain = screenshot::snap::chain_at(g.cursor, level, 0, g.hwnd);
-    if (!g.chain.empty()) g.sel = g.chain[0].rc;
+    // 首次识别也走「指向即选」：高亮光标下最深的候选，而不是最大的整窗（3.35.6）。
+    apply_hover_selection();
   }
 
   ::ShowWindow(g.hwnd, SW_SHOW);

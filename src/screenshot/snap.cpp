@@ -153,14 +153,81 @@ std::vector<Candidate> child_chain(HWND root, POINT pt, HWND exclude, int max_de
   return out;
 }
 
-// UIA 链：从光标下的元素一路向上取包围盒（最多 8 层）。
+// 递归深度 / 每层子节点上限（3.35.6）：UIA 是跨进程调用，目标应用卡住时单次查询可能
+// 阻塞几十到几百毫秒，向下递归必须三重有界 —— 深度、子节点数、时间预算（后者由调用方
+// 传入 deadline）。Tools3000 的 WindowElementDetector 用同款上限（kMaxUiaChildrenPerNode）。
+constexpr int kUiaMaxDepth = 6;
+constexpr int kUiaMaxChildren = 24;
+
+// 矩形是否包含该点（2px 容差）：DWM 扩展边框与 UIA 包围盒常有 1~2px 出入，
+// 严格 contains 会让「光标点在窗口最边上」整棵子树被剪掉、退回整窗。
+bool rect_contains_tol(const RECT& r, POINT pt) {
+  return pt.x >= r.left - 2 && pt.x < r.right + 2 && pt.y >= r.top - 2 && pt.y < r.bottom + 2;
+}
+
+// 从 node 向下找包含 pt 的**最深**元素（3.35.6）。
+//
+// 为什么必须向下：VSCode / Chrome 这类 Electron/Chromium 应用是**单 HWND**，从根元素
+// 只向上走祖先永远只能拿到整窗 —— 用户反馈「元素档只能选整个 VSCode」就是这么来的。
+// Tools3000 的 WindowElementDetector 同款做法：从根向下 FindAll 找包含光标的最深元素，
+// 再从它向上收整条链。
+//
+// 引用约定：命中时返回的元素带一次 AddRef（调用方负责 Release）；返回 nullptr 时
+// **不持有** node 的引用（node 由调用方拥有）。
+IUIAutomationElement* find_deepest_uia(IUIAutomation* uia, IUIAutomationElement* node,
+                                       IUIAutomationCondition* cond, POINT pt, int depth,
+                                       int64_t deadline_ms) {
+  if (node == nullptr || depth > kUiaMaxDepth || now_ms() > deadline_ms) return nullptr;
+  RECT rc{};
+  if (FAILED(node->get_CurrentBoundingRectangle(&rc)) || rc.right <= rc.left || rc.bottom <= rc.top) {
+    return nullptr;
+  }
+  if (!rect_contains_tol(rc, pt)) return nullptr;  // 不含光标的子树整棵剪掉
+
+  IUIAutomationElementArray* children = nullptr;
+  if (SUCCEEDED(node->FindAllBuildCache(TreeScope_Children, cond, nullptr, &children)) &&
+      children != nullptr) {
+    int count = 0;
+    if (SUCCEEDED(children->get_Length(&count)) && count > 0) {
+      const int n = std::min(std::max(count, 0), kUiaMaxChildren);
+      for (int i = 0; i < n; ++i) {
+        IUIAutomationElement* child = nullptr;
+        if (SUCCEEDED(children->GetElement(i, &child)) && child != nullptr) {
+          IUIAutomationElement* deeper = find_deepest_uia(uia, child, cond, pt, depth + 1, deadline_ms);
+          if (deeper != nullptr) {
+            children->Release();
+            node->Release();
+            return deeper;
+          }
+          child->Release();
+        }
+      }
+    }
+    children->Release();
+  }
+  node->AddRef();  // node 命中且没有更深的包含者：交给调用方
+  return node;
+}
+
+// UIA 链：从光标下的最深元素一路向上取包围盒（最多 8 层）。
 // 只在 Elements 档调用；调用方（Daemon）在自己的线程里，且该线程已 CoInitializeEx(MTA)。
 std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t started) {
   std::vector<Candidate> out;
   IUIAutomation* uia = nullptr;
   HRESULT hr = ::CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
-                                  __uuidof(IUIAutomation), reinterpret_cast<void**>(&uia));
+                                 __uuidof(IUIAutomation), reinterpret_cast<void**>(&uia));
   if (FAILED(hr) || uia == nullptr) return out;
+
+  // UIA2 硬超时（3.35.6）：无响应目标 40ms 连接 / 60ms 事务即放弃，防止识别线程被
+  // 跨进程调用永久挂住（Tools3000 同款）。Daemon 另有 150ms 总预算，这是纵深防御。
+  IUIAutomation2* uia2 = nullptr;
+  if (SUCCEEDED(uia->QueryInterface(__uuidof(IUIAutomation2),
+                                    reinterpret_cast<void**>(&uia2))) &&
+      uia2 != nullptr) {
+    uia2->put_ConnectionTimeout(40);
+    uia2->put_TransactionTimeout(60);
+    uia2->Release();
+  }
 
   // 向上取祖先必须经 TreeWalker：IUIAutomationElement 自身没有 GetParentElement
   // （它只有 GetCurrentPropertyValue / FindAll 那一套，父链导航被刻意放进了 walker）。
@@ -170,19 +237,33 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
     return out;
   }
 
-  IUIAutomationElement* cur = nullptr;
+  // 只枚举「控件类」元素：网页/Electron 的文档、文本节点有几千个，不加过滤的话
+  // FindAll 本身就足以把识别拖到半秒（过滤失败就按无过滤处理，功能不丢）。
+  IUIAutomationCondition* cond = nullptr;
+  VARIANT ctrl{};
+  ctrl.vt = VT_BOOL;
+  ctrl.boolVal = VARIANT_TRUE;
+  uia->CreatePropertyCondition(UIA_IsControlElementPropertyId, ctrl, &cond);
+
+  IUIAutomationElement* deepest = nullptr;
   // **优先从 HWND 进树**（ElementFromHandle），而不是 ElementFromPoint：
   // 后者在覆盖层显示期间命中的是覆盖层自己那个元素（它同样是 UIA 树里的一个 HWND 元素），
   // 于是「元素」档给出的永远是整块虚屏 —— 与「整窗 / 控件」看起来毫无区别。
   // 我们已经用 EnumWindows 找到了真正的目标窗口，从这里进树拿到的才是用户想选的东西。
-  bool entered = false;
   if (root != nullptr) {
-    entered = SUCCEEDED(uia->ElementFromHandle(root, &cur)) && cur != nullptr;
+    IUIAutomationElement* root_el = nullptr;
+    if (SUCCEEDED(uia->ElementFromHandle(root, &root_el)) && root_el != nullptr) {
+      deepest = find_deepest_uia(uia, root_el, cond, pt, 0, started + std::max(budget_ms, 150));
+      root_el->Release();
+    }
   }
-  if (!entered) {
-    entered = SUCCEEDED(uia->ElementFromPoint(pt, &cur)) && cur != nullptr;
+  if (deepest == nullptr) {
+    // 兜底：根路径没找到命中（矩形异常 / 预算耗尽）时退回 ElementFromPoint。
+    IUIAutomationElement* el = nullptr;
+    if (SUCCEEDED(uia->ElementFromPoint(pt, &el)) && el != nullptr) deepest = el;
   }
-  if (entered) {
+  if (deepest != nullptr) {
+    IUIAutomationElement* cur = deepest;
     for (int depth = 0; depth < 8 && cur != nullptr; ++depth) {
       RECT rc{};
       if (SUCCEEDED(cur->get_CurrentBoundingRectangle(&rc))) {
@@ -213,6 +294,7 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
     }
     if (cur != nullptr) cur->Release();
   }
+  if (cond != nullptr) cond->Release();
   walker->Release();
   uia->Release();
   return out;

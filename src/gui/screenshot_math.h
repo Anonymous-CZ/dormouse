@@ -353,6 +353,46 @@ inline std::string rgb_label(uint32_t rgb) {
   return std::to_string(r) + ", " + std::to_string(g) + ", " + std::to_string(b);
 }
 
+// ───────────────────────── 候选链悬停跟随 ─────────────────────────
+
+// 光标应跟随哪个候选（3.35.6）。chain 按面积从大到小排列（索引 0 = 整个窗口），
+// 返回「光标所在最深候选」的下标；光标不在任何候选里返回 -1（调用方保留当前
+// 选区，不闪回整窗）。
+//
+// 防的症状：候选链算出来了但 chain_index 永远停在 0（最大窗口），用户只能滚轮
+// 一格一格手动切（Tools3000 的 autoDetectWindow 是「指向即选」）。
+//
+// 为什么不做「锁定」：最大候选（整窗）永远包含光标，任何「光标仍在 current 内就
+// 保留 current」的规则在 current=0 时都会把自动跟随永久掐死 —— 指向更深的候选
+// 必须无条件跟随。手动微调交给滚轮（on_mousewheel 的守卫：光标离开当前候选时
+// 忽略滚轮，两种语义互不打架）。
+inline int pick_candidate_index(const std::vector<RectI>& chain, const PointI& cursor,
+                                int tolerance) {
+  if (chain.empty()) return -1;
+  int best = -1;
+  int best_area = 0;
+  for (std::size_t i = 0; i < chain.size(); ++i) {
+    const RectI& r = chain[static_cast<std::size_t>(i)];
+    if (cursor.x < r.x - tolerance || cursor.x >= r.right() + tolerance ||
+        cursor.y < r.y - tolerance || cursor.y >= r.bottom() + tolerance) {
+      continue;  // 不含光标
+    }
+    const int area = r.area();
+    if (best < 0 || area < best_area) {
+      best = static_cast<int>(i);
+      best_area = area;
+    }
+  }
+  return best;
+}
+
+// 光标是否仍在候选矩形内（含容差）。滚轮切换守卫用：光标指向别处时自动跟随已经
+// 接管，此时滚轮再切会与「指向即选」打架（用户滚一下、选区却跳到另一个窗口上）。
+inline bool cursor_in_candidate(const RectI& r, const PointI& cursor, int tolerance) {
+  return cursor.x >= r.x - tolerance && cursor.x <= r.right() + tolerance &&
+         cursor.y >= r.y - tolerance && cursor.y <= r.bottom() + tolerance;
+}
+
 // ───────────────────────── 虚屏 ─────────────────────────
 
 // 全部显示器矩形的联合包围盒（虚屏）。**必须用显示器的物理像素矩形**：
