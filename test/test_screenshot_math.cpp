@@ -4,11 +4,13 @@
 //
 // 覆盖点：选区规范化与夹紧、8 手柄几何与命中、手柄拖动缩放的最小尺寸、方向键微移、
 // 工具栏锚定（上/下/内侧回退）、放大镜取样矩形、文案格式化、虚屏联合矩形与脏矩形合并、
-// 候选链悬停跟随（3.35.6 的「指向即选」与滚轮守卫语义）。
+// 候选链悬停跟随（3.35.6 的「指向即选」与滚轮守卫语义）、长截图缩略图滚动条的行↔像素
+// 映射与跳转状态机（3.35.8：stall 复位、lost 不误判停手、每拍刻度数）。
 //
 // 写法约定与 test_hotkey_math.cpp 一致：带聚合初始化的断言要再加一层括号
 // （预处理器不把花括号当分组符，逗号会被当成宏参数分隔符）。
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -262,6 +264,61 @@ void test_cursor_in_candidate() {
   CHECK(!sm::cursor_in_candidate(win, PointI{2000, 2000}, 4), "远处光标不在候选内");
 }
 
+void test_view_map() {
+  // 防的症状：长图超过「条高 × 每像素行数」后，点条身跳到完全不同的内容、指示框也框错段
+  //（3.35.6 的三处换算各用各的分母 rows / h / trows）。
+  CHECK(sm::view_covered_rows(40, 10, 2) == 20, "覆盖行数 = 缩略图行数 × 每像素行数");
+  // 尾部不足一个 band 的行没有缩略像素：映射必须与内容一致（旧版按 rows 封顶会多出一截，
+  // 指示框就框在「还没拼进来」的行上）。
+  CHECK(sm::view_used_rows(15, 10, 2) == 7, "可用缩略行 = rows / band 向下取整");
+  CHECK(sm::view_covered_rows(15, 10, 2) == 14, "覆盖行数按取整后的缩略行算");
+  CHECK(sm::view_used_rows(15, 3, 2) == 3, "缩略图还没长够时按 thumb_rows 封顶");
+  CHECK(sm::view_covered_rows(15, 3, 2) == 6, "此时只覆盖到已采样的部分");
+  CHECK(sm::view_covered_rows(0, 10, 2) == 0, "空画布返回 0");
+  CHECK(sm::view_covered_rows(40, 0, 2) == 0, "缩略图还没内容时返回 0");
+
+  CHECK(sm::view_row_at_y(0, 10, 20) == 0, "条顶 = 第 0 行");
+  CHECK(sm::view_row_at_y(9, 10, 20) == 18, "条底落在覆盖范围最后一段");
+  CHECK(sm::view_row_at_y(10, 10, 20) == 18, "y 越界钳到最后一行");
+  CHECK(sm::view_row_at_y(-5, 10, 20) == 0, "y 负值钳到第 0 行");
+
+  // 点击位置 ⇄ 指示框必须是同一映射（互逆），否则「点下去跳到的地方与框对不上」。
+  for (int y = 0; y < 10; ++y) {
+    const int row = sm::view_row_at_y(y, 10, 20);
+    const int back = sm::view_y_at_row(row, 10, 20);
+    CHECK(std::abs(back - y) <= 1, "y → 行 → y 往返误差 ≤ 1px");
+  }
+
+  // 防的症状：指示框在长图里显示成整条高度（旧版按 shown/rows，长图后段框是错的）。
+  CHECK(sm::view_box_height(4, 10, 20) == 2, "一屏 4 行 / 覆盖 20 行 → 条上 2px");
+  CHECK(sm::view_box_height(0, 10, 20) == 2, "最小 2px（再小看不见）");
+  CHECK(sm::view_box_height(500, 10, 20) == 10, "一屏比整张长图还高时钳到条高");
+}
+
+void test_jump_state() {
+  // 防的症状：点击预览条「第一次能滚、之后怎么点都没反应」—— 3.35.7 的 jump_stall
+  // 从不复位（jump_start / jump_stop 只清 jump_ticks），攒满一次就永久停手。
+  CHECK(sm::jump_stall_next(6, false, false) == 7, "pos 未变且非 lost 时 stall 累加");
+  CHECK(sm::jump_stall_next(19, true, false) == 0, "pos 变了就归零（下一次点击还能启动）");
+  CHECK(sm::jump_stall_next(19, false, true) == 0, "lost 时 pos 是坏信息，不累计 stall");
+
+  // 停手判据：到达 / 连续无变化 / 反转过多 / 拍数上限。
+  CHECK(sm::jump_should_stop(100, 100, 0, 0, false, 20, 120, 0, 2), "到达目标即停");
+  CHECK(sm::jump_should_stop(100, 102, 0, 0, false, 20, 120, 0, 2), "2 行内视为到达");
+  CHECK(!sm::jump_should_stop(100, 103, 0, 10, false, 20, 120, 0, 2), "差 3 行还不算到达");
+  CHECK(!sm::jump_should_stop(100, 500, 19, 10, false, 20, 120, 0, 2), "没到阈值继续发");
+  CHECK(sm::jump_should_stop(100, 500, 20, 10, false, 20, 120, 0, 2), "非 lost 连续无变化停手");
+  // 防的症状：跳转一次跨半屏必然 lost，页面明明在滚却被判「没动」而停手（3.35.7 的核心）。
+  CHECK(!sm::jump_should_stop(100, 500, 999, 30, true, 20, 120, 0, 2), "lost 不按 stall 停手");
+  CHECK(sm::jump_should_stop(100, 500, 0, 121, true, 20, 120, 0, 2), "lost 也有总拍数上限");
+  CHECK(sm::jump_should_stop(100, 500, 0, 10, false, 20, 120, 3, 2), "过冲反转超限停手");
+
+  // 每拍刻度数：远处多发、近处固定 1 个。近处还发多个就会过冲，闭环来回纠 = 震荡。
+  CHECK(sm::jump_notches(0, 1000, 120) == 3, "远距离每拍封顶 3 个刻度");
+  CHECK(sm::jump_notches(0, 100, 120) == 1, "一屏以内 1 个刻度");
+  CHECK(sm::jump_notches(0, 10, 120) == 1, "差一点也要发 1 个（不能发 0）");
+}
+
 }  // namespace
 
 int main() {
@@ -279,6 +336,8 @@ int main() {
   test_dirty_merge();
   test_pick_candidate();
   test_cursor_in_candidate();
+  test_view_map();
+  test_jump_state();
 
   if (g_fail != 0) {
     std::printf("\n%d check(s) FAILED\n", g_fail);

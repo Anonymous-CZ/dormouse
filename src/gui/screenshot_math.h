@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <string>
 
@@ -391,6 +392,91 @@ inline int pick_candidate_index(const std::vector<RectI>& chain, const PointI& c
 inline bool cursor_in_candidate(const RectI& r, const PointI& cursor, int tolerance) {
   return cursor.x >= r.x - tolerance && cursor.x <= r.right() + tolerance &&
          cursor.y >= r.y - tolerance && cursor.y <= r.bottom() + tolerance;
+}
+
+// ───────────────────────── 缩略图滚动条映射 ─────────────────────────
+
+// 长截图右侧缩略图滚动条的「画布行 ⇄ 条身像素」换算（3.35.8）。
+//
+// 防的症状：条上点一下、页面跳到完全不同的内容，缩略图指示框框住的也不是左边真正
+// 显示的那一段。3.35.6 的三处换算各用了各的分母（缩略图按 w/tw 行/像素、指示框按
+// rows、点击按 h），只在 rows ≈ trows*band 且 trows ≤ 条高时巧合一致；一旦画布行数
+// 超过「条高 × 每像素行数」，三者的偏差会随 pos 线性放大。
+//
+// 约定：缩略图每像素覆盖 band 个画布行，能表示的总行数 = thumb_rows * band（封面
+// covered）。UI 把 thumb_rows 行**拉伸**到条高，所以条身像素与 covered 行必须线性
+// 对应 —— 这是唯一的一份换算，绘制 / 指示框 / 点击 / 拖动共用。
+//
+// 为什么按 rows/band 向下取整而不是给 rows 封顶：缩略图只在攒满一整 band 行时才追加
+// 一行（thumb_update），尾部不足 band 的行根本没有对应像素。若映射按 rows 算，条身
+// 比内容「多」出一截，指示框与缩略图内容就对不上了 —— 这正是用户看到的偏差。
+inline int view_used_rows(int rows, int thumb_rows, int band) {
+  if (rows <= 0 || thumb_rows <= 0) return 0;
+  return std::min(thumb_rows, rows / std::max(band, 1));
+}
+
+inline int view_covered_rows(int rows, int thumb_rows, int band) {
+  const int used = view_used_rows(rows, thumb_rows, band);
+  if (used <= 0) return 0;
+  return std::min(used * std::max(band, 1), rows);
+}
+
+// 条身 y（客户区，0..view_h-1）→ 画布行。
+inline int view_row_at_y(int y, int view_h, int covered) {
+  if (covered <= 0) return 0;
+  const int h = std::max(view_h, 1);
+  const int yy = std::min(std::max(y, 0), h - 1);
+  return std::min(static_cast<int>(static_cast<long long>(yy) * covered / h), covered - 1);
+}
+
+// 画布行 → 条身 y（指示框顶边）。
+inline int view_y_at_row(int row, int view_h, int covered) {
+  if (covered <= 0) return 0;
+  const int h = std::max(view_h, 1);
+  const int r = std::min(std::max(row, 0), covered - 1);
+  return static_cast<int>(static_cast<long long>(r) * h / covered);
+}
+
+// 可见段在条上的像素高。visible_rows 是「一屏」对应的画布行数（= 选区高）。
+// 下限 2px（再小看不见）、上限条高（一屏比整张长图还高时不该超出条身）。
+inline int view_box_height(int visible_rows, int view_h, int covered) {
+  if (covered <= 0) return 0;
+  const int h = std::max(view_h, 1);
+  const int px = static_cast<int>(std::llround(static_cast<double>(std::max(visible_rows, 0)) *
+                                               h / static_cast<double>(covered)));
+  return std::min(std::max(px, 2), h);
+}
+
+// ───────────────────────── 缩略图跳转状态机 ─────────────────────────
+
+// 跳转是否应该停手（3.35.8）。
+//
+// 防的症状：点击预览条后页面一步都不滚。3.35.7 用 |pos−target|≤2 与「pos 连续 6 拍
+// 不变」作为停手条件，但 pos 只在 stitch 定位成功时才更新 —— 跳转一次跨半屏很容易
+// lost，页面明明滚了 pos 却冻结，8 拍（120ms）就判停手。
+//
+// lost 期间不把「pos 没变」当作停手的证据：那时 pos 是坏信息，交给 ticks 硬上限兜底
+// （页面真不吃滚轮时，最终仍会被 ticks 截断，不会无限滚）。
+inline bool jump_should_stop(int pos, int target, int stall, int ticks, bool lost, int max_stall,
+                             int max_ticks, int reversals, int max_reversals) {
+  if (std::abs(target - pos) <= 2) return true;
+  if (reversals > max_reversals) return true;
+  if (!lost && stall >= max_stall) return true;
+  return ticks > max_ticks;
+}
+
+// stall 计数推进：pos 有变化、或本帧 lost（pos 不可信）时归零。
+inline int jump_stall_next(int stall, bool changed, bool lost) {
+  if (changed || lost) return 0;
+  return stall + 1;
+}
+
+// 本拍发几个滚轮刻度。距离远时多发几个（否则 60 拍也走不完一屏以外的目标），
+// 近了固定 1 个 —— 闭环最后一两拍必须小步，否则必然来回震荡。
+inline int jump_notches(int pos, int target, int rows_per_notch) {
+  const int step = std::max(rows_per_notch, 1);
+  const int remaining = std::abs(target - pos);
+  return std::min(std::max((remaining + step - 1) / step, 1), 3);
 }
 
 // ───────────────────────── 虚屏 ─────────────────────────

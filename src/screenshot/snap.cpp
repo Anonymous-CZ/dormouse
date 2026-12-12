@@ -169,12 +169,17 @@ bool rect_contains_tol(const RECT& r, POINT pt) {
 }
 
 // 包围盒：优先读缓存（CacheRequest 里 AddProperty 过），失败回退实时查询。
+// 3.35.8：**缓存返回空矩形也要回退**。Chromium 的 provider 对 「cache 里没有这个
+// 属性」的元素会返回成功 + 全 0 矩形，只看 HRESULT 会把整棵子树当成「不含光标」剪掉。
 RECT uia_bounds(IUIAutomationElement* el) {
   RECT rc{};
   if (el == nullptr) return rc;
-  if (FAILED(el->get_CachedBoundingRectangle(&rc))) {
-    el->get_CurrentBoundingRectangle(&rc);
+  if (SUCCEEDED(el->get_CachedBoundingRectangle(&rc)) && rc.right > rc.left &&
+      rc.bottom > rc.top) {
+    return rc;
   }
+  RECT live{};
+  if (SUCCEEDED(el->get_CurrentBoundingRectangle(&live))) return live;
   return rc;
 }
 
@@ -283,16 +288,17 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
   if (root != nullptr) {
     IUIAutomationElement* root_el = nullptr;
     if (SUCCEEDED(uia->ElementFromHandle(root, &root_el)) && root_el != nullptr) {
+      const RECT root_rc = uia_bounds(root_el);
+      const int root_area = (root_rc.right - root_rc.left) * (root_rc.bottom - root_rc.top);
       deepest = find_deepest_uia(uia, root_el, cond, cache, pt, 0, started + std::max(budget_ms, 150));
       root_el->Release();
       // 深度粗记：命中元素的包围盒面积远小于整窗即视为「深入成功」。
-      if (deepest != nullptr) {
+      // 3.35.8 修正：原来拿 out.front() 做分母 —— 那时 out 还是空的（向上收链在后面），
+      // 面积恒 0、比较恒 false，日志永远 deep=0，把「其实深入成功」误报成「没进来」。
+      if (deepest != nullptr && root_area > 0) {
         const RECT drc = uia_bounds(deepest);
-        const RECT wrc = out.empty() ? RECT{} : out.front().rc;
-        deepest_depth = (drc.right - drc.left) * (drc.bottom - drc.top) <
-                                (wrc.right - wrc.left) * (wrc.bottom - wrc.top) / 4
-                            ? 2
-                            : 0;
+        const int area = (drc.right - drc.left) * (drc.bottom - drc.top);
+        deepest_depth = (area > 0 && area < root_area / 4) ? 1 : 0;
       }
     }
   }
@@ -301,15 +307,18 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
     IUIAutomationElement* el = nullptr;
     if (SUCCEEDED(uia->ElementFromPoint(pt, &el)) && el != nullptr) deepest = el;
   }
-  if (cache != nullptr) cache->Release();
   if (deepest != nullptr) {
     IUIAutomationElement* cur = deepest;
     for (int depth = 0; depth < 8 && cur != nullptr; ++depth) {
-      RECT rc{};
-      if (SUCCEEDED(cur->get_CurrentBoundingRectangle(&rc))) {
+      // 缓存优先、实时兜底（3.35.8）：祖先链上只有 deepest 是从 cache 里取出来的，
+      // 它的父级没有缓存属性 —— uia_bounds 会自己回退 Current，不必在这里分支。
+      const RECT rc = uia_bounds(cur);
+      if (rc.right > rc.left && rc.bottom > rc.top) {
         BOOL offscreen = FALSE;
-        cur->get_CurrentIsOffscreen(&offscreen);
-        if (offscreen == FALSE && rc.right > rc.left && rc.bottom > rc.top) {
+        if (FAILED(cur->get_CachedIsOffscreen(&offscreen))) {
+          cur->get_CurrentIsOffscreen(&offscreen);
+        }
+        if (offscreen == FALSE) {
           Candidate c;
           c.rc = rc;
           c.from_uia = true;
@@ -334,6 +343,7 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
     }
     if (cur != nullptr) cur->Release();
   }
+  if (cache != nullptr) cache->Release();  // 向上收链也要用它读缓存属性，放在最后
   if (cond != nullptr) cond->Release();
   walker->Release();
   uia->Release();

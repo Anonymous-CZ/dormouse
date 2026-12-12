@@ -135,6 +135,9 @@ struct Session {
   int tw = 0;
   int trows = 0;
   int tcap = 0;
+  // 每缩略行覆盖的画布行数（3.35.8）：绘制 / 指示框 / 点击 / 拖动四处的**唯一**基准。
+  // 画布长出 tcap 行以后翻倍重采样（thumb_reband），保证条身始终能覆盖整张长图。
+  int band = 1;
   int quiet = 0;  // 连续无变化 tick 数
   int fast = 0;   // 快档剩余拍数（丢帧 / 滚太快时拉高采样率，见 tick）
   int tick_ms = kTickMs;  // 当前定时器间隔（避免每拍都 SetTimer）
@@ -152,6 +155,12 @@ struct Session {
   int jump_ticks = 0;           // 已发事件拍数（硬上限防失控）
   int jump_stall = 0;           // 连续无变化拍数（页面不吃滚轮即停）
   int jump_last_pos = 0;        // 上一拍的 st.pos
+  int jump_dir = 0;             // 当前方向（+1 向下 / -1 向上 / 0 未定）
+  int jump_reversals = 0;       // 方向反转次数（过冲震荡守卫）
+  // 正在注入合成滚轮（3.35.8）：低级钩子在**同一次 SendInput 里**被同步回调，它会把
+  // 「光标恰好在预览条上」的自己发的事件当成用户在条上滚轮而吞掉 —— 那是 3.35.7
+  // 「点击预览条完全没反应」的直接成因。标志位之外，dwExtraInfo 也打上标记做冗余。
+  bool jump_inject = false;
   Options opt{};
   bool busy = false;  // 输出动作进行中（防连按 / 防定时器与对话框并发抓帧）
   // 暂停抓帧（3.34.0）：冻结画面，让用户去页面调试 / 等加载；恢复后靠 stitch 的
@@ -331,13 +340,15 @@ bool grab_frame() {
 }
 
 // ── 缩略图 ──
-// 每缩略行取所覆盖画布行的 RGB 平均（sniplite thumb_update 同款）。
+// 每缩略行取所覆盖画布行的 RGB 平均（sniplite thumb_update 同款）。每行覆盖多少画布
+// 行由 g.band 决定，与 draw_view / row_at_view_y 共用同一份基准（3.35.8）。
 void thumb_update() {
   const int w = g.w;
   const int tw = g.tw;
   if (tw <= 0 || w <= 0) return;
-  const int row_span = std::max(w / tw, 1);
-  for (; g.trows < g.tcap && (g.trows + 1) * row_span <= g.st.rows; ++g.trows) {
+  const int row_span = std::max(g.band, 1);
+  for (; g.trows < g.tcap && static_cast<long long>(g.trows + 1) * row_span <= g.st.rows;
+       ++g.trows) {
     const int y0 = g.trows * row_span;
     const int y1 = std::min((g.trows + 1) * row_span, g.st.rows);
     uint32_t* d = g.thumb.data() + static_cast<std::size_t>(g.trows) * tw;
@@ -358,6 +369,41 @@ void thumb_update() {
       d[x] = static_cast<uint32_t>((n > 0 ? r / n : 0) << 16 | (n > 0 ? gg / n : 0) << 8 |
                                    (n > 0 ? b / n : 0));
     }
+  }
+}
+
+// 缩略图重采样（3.35.8）：画布长过「tcap × band」行之后，把每行覆盖的画布行数翻倍、
+// 行数减半。不翻倍的话 trows 被 tcap 卡死不再增长，而指示框 / 点击仍按全量 rows 换算
+// —— 长图越往后偏差越大（用户报的「预览图里的区域偏了」）。
+// 两行取平均就够：缩略图只管看清内容走向，不需要精确的像素平均。
+void thumb_reband(int new_band) {
+  if (new_band <= g.band || g.tw <= 0 || g.trows < 2) return;
+  const int tw = g.tw;
+  const int half = g.trows / 2;  // 向下取整：尾部半行丢掉，由 thumb_update 按新 band 补齐
+  for (int j = 0; j < half; ++j) {
+    const uint32_t* a = g.thumb.data() + static_cast<std::size_t>(j * 2) * tw;
+    const uint32_t* b = g.thumb.data() + static_cast<std::size_t>(j * 2 + 1) * tw;
+    uint32_t* d = g.thumb.data() + static_cast<std::size_t>(j) * tw;
+    for (int x = 0; x < tw; ++x) {
+      const uint32_t v1 = a[x];
+      const uint32_t v2 = b[x];
+      const uint32_t r = ((v1 >> 16 & 255) + (v2 >> 16 & 255)) / 2;
+      const uint32_t gg = ((v1 >> 8 & 255) + (v2 >> 8 & 255)) / 2;
+      const uint32_t bb = ((v1 & 255) + (v2 & 255)) / 2;
+      d[x] = r << 16 | gg << 8 | bb;
+    }
+  }
+  g.trows = half;
+  g.band = new_band;
+}
+
+// 画布超出缩略图能表示的范围就翻倍重采样。band 上限 64：tcap × 64 远超 kMaxRows。
+void thumb_fit() {
+  while (g.band < 64 && g.trows >= g.tcap &&
+         static_cast<long long>(g.trows) * g.band < g.st.rows) {
+    const int next = g.band * 2;
+    thumb_reband(next);
+    if (g.band == next) break;
   }
 }
 
@@ -424,7 +470,9 @@ bool ensure_anno_dib() {
 void redraw_annot() {
   if (g.anno == nullptr || !::IsWindow(g.anno)) return;
   // 拖动中的草稿不在这里画 —— 见 draft_wnd（整窗上传会把 UI 线程占满，钩子被饿死）。
-  if (g.doc.empty() || g.st.lost || g.st.rows <= 0) {
+  // 3.35.8：**lost 不再整体隐藏标注**。lost 时 pos 冻结在上一次定位值，标注按它画
+  // 至少「留在原处」；整体消失会让用户以为标注丢了（他刚画完、滚一下就不见了）。
+  if (g.doc.empty() || g.st.rows <= 0) {
     if (g.anno_shown) {
       ::ShowWindow(g.anno, SW_HIDE);
       g.anno_shown = false;
@@ -791,14 +839,21 @@ void tick() {
 
   if (changed) {
     g.quiet = 0;
+    // 画布回滚（页脚扣留）时缩略图也要跟着收缩：否则缩略图尾部留着已经被回滚掉的内容，
+    // 之后重新拼进来的那段不再重画，长图末尾就多出一截旧内容（3.35.8）。
+    if (g.st.rows < rows_before) {
+      g.trows = std::min(g.trows, g.st.rows / std::max(g.band, 1));
+    }
+    thumb_fit();  // 画布超出缩略图覆盖范围时先翻倍重采样，否则长图后段在条上无处安放
     thumb_update();
     invalidate_bar();
     invalidate_view();
   } else if (g.quiet < kQuietLimit) {
     ++g.quiet;
   }
-  // 标注贴在画布内容上：页面一滚（pos 变）就要跟着重画，否则标注会「浮」在原处。
-  if (!g.doc.empty() && g.st.pos != pos_before) redraw_annot();
+  // 标注贴在画布内容上：pos 变（页面滚了）或 rows 变（页脚扣留回滚 / 继续追加）都要
+  // 跟着重画，否则标注会「浮」在原处、或指向已被回滚掉的那段内容（3.35.8）。
+  if (!g.doc.empty() && (g.st.pos != pos_before || g.st.rows != rows_before)) redraw_annot();
   // lost 翻转要刷新操作条（提示文字是「滚得太快了」），与画布有没有变化无关。
   // 同时记一行：排查「用户说滚了但没拼上」时，这一行能区分「丢帧」和「根本没滚」。
   if (g.st.lost != lost_before) {
@@ -1377,14 +1432,18 @@ void draw_bar(HDC dc) {
   if (target != dc) ::BitBlt(dc, 0, 0, bw, bh, target, 0, 0, SRCCOPY);
 }
 
-// 条身 y 位置对应哪一行画布（0..rows-1）。跳转与指示框共用同一份换算 ——
-// 「点在条上哪」与「框画在条上哪」必须是同一个映射，否则点下去跳到的地方与
-// 指示框对不上（用户会以为条坏了）。
+// 缩略图当前能表示多少画布行（3.35.8）：= min(画布行数, 缩略图行数 × 每像素行数)。
+// 绘制、指示框、点击、拖动**共用这一个分母** —— 3.35.6 三处各用各的（rows / h /
+// trows），长图超过「条高 × 每像素行数」后三者偏差随 pos 线性放大，用户看到的就是
+// 「点一下跳到别处、框也框错段」。
+int view_covered() {
+  return sm::view_covered_rows(g.st.rows, g.trows, g.band);
+}
+
+// 条身 y 位置对应哪一行画布。跳转与指示框共用同一份换算 ——「点在条上哪」与「框画在
+// 条上哪」必须是同一个映射，否则点下去跳到的地方与指示框对不上（用户会以为条坏了）。
 int row_at_view_y(int y) {
-  const int h = std::max(g.view_h, 1);
-  const int rows = std::max(g.st.rows, 1);
-  const int yy = std::min(std::max(y, 0), h - 1);
-  return std::min(static_cast<int>(static_cast<long long>(yy) * rows / h), rows - 1);
+  return sm::view_row_at_y(y, g.view_h, view_covered());
 }
 
 // 预览条后备缓冲（与工具条同款双缓冲，见 Session::view_mem 注释）。
@@ -1439,22 +1498,28 @@ void draw_view(HDC dc) {
   bi.bmiHeader.biBitCount = 32;
   bi.bmiHeader.biCompression = BI_RGB;
 
-  const int shown = std::min(g.trows, h);
-  if (shown > 0 && !g.thumb.empty()) {
-    bi.bmiHeader.biHeight = -shown;
-    ::SetDIBitsToDevice(target, 0, 0, g.tw, shown, 0, 0, 0, shown, g.thumb.data(), &bi,
-                        DIB_RGB_COLORS);
+  // 缩略图**纵向拉伸到整条**（3.35.8）：每像素代表 band 个画布行，条高 = 可见范围，
+  // 这样「条上 y」「指示框」「点击落点」才是一个线性映射。旧版 1:1 直贴，trows 超过
+  // 条高就只显示前段，而指示框仍按全量 rows 换算 —— 长图后段必然错位。
+  // 只画「仍然属于当前画布」的行数：rows 回滚（页脚扣留）后尾部几行已不属于画布，
+  // 继续画会让内容比指示框多出一截。
+  const int covered = view_covered();
+  const int draw_rows = g.band > 0 ? covered / g.band : 0;
+  if (draw_rows > 0 && !g.thumb.empty()) {
+    bi.bmiHeader.biHeight = -draw_rows;
+    ::SetStretchBltMode(target, HALFTONE);
+    ::SetBrushOrgEx(target, 0, 0, nullptr);
+    ::StretchDIBits(target, 0, 0, g.tw, h, 0, 0, g.tw, draw_rows, g.thumb.data(), &bi,
+                    DIB_RGB_COLORS, SRCCOPY);
   }
 
   // 视口指示框（3.35.6）：替代旧版「pos 处一条 2px 细线」—— 细线看不出「左边画面
   // 正在显示哪一段」，框能。半透明高亮 + 主题色描边看得见又不挡缩略图内容。
-  if (shown > 0 && g.st.rows > 0) {
-    const double rows = static_cast<double>(g.st.rows);
-    const double top = static_cast<double>(g.st.pos) * shown / rows;
-    double vis_h = static_cast<double>(h) * shown / rows;  // 可见段在条上的像素高
-    if (vis_h < 2.0) vis_h = 2.0;
-    if (top + vis_h > shown) vis_h = shown - top;
-    if (vis_h > 0.0) {
+  if (covered > 0) {
+    const int top = sm::view_y_at_row(g.st.pos, h, covered);
+    int vis_h = sm::view_box_height(g.h, h, covered);  // 一屏 = 选区高那么多画布行
+    if (top + vis_h > h) vis_h = h - top;
+    if (vis_h > 0) {
       const Gdiplus::RectF box(0.0f, static_cast<float>(top), static_cast<float>(w),
                                static_cast<float>(vis_h));
       Gdiplus::SolidBrush brush(Gdiplus::Color(64, 79, 195, 247));  // 与 draw_frame 同主题色
@@ -1483,7 +1548,7 @@ void draw_view(HDC dc) {
   if (target != dc) ::BitBlt(dc, 0, 0, w, h, target, 0, 0, SRCCOPY);
 }
 
-// ── 缩略图滚动条跳转（3.35.6，3.35.7 重写）──
+// ── 缩略图滚动条跳转（3.35.6，3.35.8 重写）──
 //
 // 目标画布行 R → 驱动页面滚动：合成 MOUSEEVENTF_WHEEL 事件发给页面（页面是前台窗口，
 // WM_MOUSEWHEEL 本来就归它 —— 这正是长截图能让页面滚起来的那条链路），stitch 的 tick
@@ -1492,31 +1557,56 @@ void draw_view(HDC dc) {
 // 3.35.6 的三个教训（用户实测「点一下就抢鼠标一直上下滚」）：
 //   1. **绝不挪光标**：WM_MOUSEWHEEL 发给前台窗口，与光标位置无关。第一版每拍
 //      SetCursorPos(选区中心)，用户光标被反复抢走 —— 这就是「抢鼠标」；
-//   2. **每拍只发一个事件**：一次灌 4 个会让页面冲过头，闭环来回纠 = 震荡滚动；
-//   3. **必须有多重停止条件**：页面不吃滚轮（自定义滚动控件）或 stitch 跟不上时
-//      pos 永远到不了 target，只靠 |pos−R|≤2 会无限滚 —— 加「连续 6 拍 pos 无变化」
-//      与「总拍数 60 硬上限」（约 900ms）。
+//   2. 每拍事件数按剩余距离算（1~3 个），近处固定一个 —— 一次灌太多会冲过头；
+//   3. 多重停止条件：到达 / 非 lost 时连续无变化 / 总拍数 / 方向反转次数。
+//
+// 3.35.8 的两个回归（用户实测「点击预览条完全没滚动」）：
+//   · **jump_stall 从不复位**：3.35.7 的 jump_start/jump_stop 只清 jump_ticks。任何
+//     一次「90ms 内 pos 没变」的跳转都把 stall 留在 6，之后每次点击第一拍就
+//     `++stall >= 6` 立刻停手 —— 页面一步都不滚；
+//   · **合成事件被自己的低级钩子吞掉**：MOUSEEVENTF_WHEEL 不带坐标，系统按当前光标
+//     位置填 MSLLHOOKSTRUCT.pt，而此刻光标必然停在预览条上（用户刚点的），于是
+//     session_mouse 把它当成「用户在条上滚轮」吞掉、还顺手改了 target。
+//     函数末尾的 jump_inject 标志与 dwExtraInfo 标记就是给钩子放行用的。
 //
 // 为什么不在消息回调里同步等页面滚完：滚动 + 拼接要几百毫秒，同步等会卡死 UI 线程，
 // 抓帧 tick 一停，页面再怎么滚也拼不上。状态机：jump_start 登记目标并启动定时器，
-// jump_tick 每拍补一个事件，jump_stop 收摊。
+// jump_tick 每拍补事件，jump_stop 收摊。
+constexpr int kJumpTickMs = 15;
+// 非 lost 时连续多少拍 pos 没变就停手（≈300ms）。90ms 太短：页面平滑滚动 + 30ms
+// 抓帧采样根本来不及反映一次位移。
+constexpr int kJumpStallTicks = 20;
+constexpr int kJumpMaxTicks = 120;      // ≈1.8s 硬上限
+constexpr int kJumpMaxReversals = 2;    // 过冲来回超过 2 次就停（防震荡）
+constexpr int kJumpRowsPerNotch = 120;  // 一档滚轮的画布行估计（Chromium 约 100~120px）
+constexpr ULONG_PTR kJumpMagic = 0x444D4A50;  // 'DMJP'：注入事件的 dwExtraInfo 标记
+
 void jump_stop() {
-  if (!g.jumping) return;
+  const bool was = g.jumping;
   g.jumping = false;
+  // 复位必须无条件做：3.35.7 只在 !jumping 时早退，stall 一旦攒满就永久卡死。
   g.jump_ticks = 0;
+  g.jump_stall = 0;
+  g.jump_dir = 0;
+  g.jump_reversals = 0;
+  g.jump_inject = false;
   if (g.frame != nullptr && ::IsWindow(g.frame)) ::KillTimer(g.frame, kJumpTimer);
-  invalidate_view();
+  if (was) invalidate_view();
 }
 
 void jump_start(int target_row) {
   if (!g.on || g.busy || g.paused || g.frame == nullptr || !::IsWindow(g.frame)) return;
   if (g.st.rows <= 0) return;
   g.jump_target = std::min(std::max(target_row, 0), g.st.rows - 1);
+  // 目标被用户改动（拖动 / 再点一次）= 主动换方向，不该计入「过冲反转」。
+  g.jump_dir = 0;
+  g.jump_reversals = 0;
   if (!g.jumping) {
     g.jumping = true;
     g.jump_ticks = 0;
+    g.jump_stall = 0;
     g.jump_last_pos = g.st.pos;
-    ::SetTimer(g.frame, kJumpTimer, 15, nullptr);
+    ::SetTimer(g.frame, kJumpTimer, kJumpTickMs, nullptr);
   }
 }
 
@@ -1531,30 +1621,30 @@ void jump_tick() {
     return;
   }
   const int target = std::min(std::max(g.jump_target, 0), rows - 1);
-  if (std::abs(g.st.pos - target) <= 2) {
+  const bool changed = g.st.pos != g.jump_last_pos;
+  if (changed) g.jump_last_pos = g.st.pos;
+  // lost 时 pos 冻结，不代表页面没动 —— 不累计 stall，交给总拍数兜底（3.35.8）。
+  g.jump_stall = sm::jump_stall_next(g.jump_stall, changed, g.st.lost);
+  ++g.jump_ticks;
+  if (sm::jump_should_stop(g.st.pos, target, g.jump_stall, g.jump_ticks, g.st.lost, kJumpStallTicks,
+                           kJumpMaxTicks, g.jump_reversals, kJumpMaxReversals)) {
     jump_stop();
     return;
   }
-  // 页面没滚（pos 没变）或已超时：再发也是白发，停手。3.35.6 无限滚动的根因。
-  if (g.st.pos == g.jump_last_pos) {
-    if (++g.jump_stall >= 6) {
-      jump_stop();
-      return;
-    }
-  } else {
-    g.jump_stall = 0;
-    g.jump_last_pos = g.st.pos;
+  const int dir = target > g.st.pos ? 1 : -1;
+  if (dir != g.jump_dir) {
+    if (g.jump_dir != 0) ++g.jump_reversals;
+    g.jump_dir = dir;
   }
-  if (++g.jump_ticks > 60) {
-    jump_stop();
-    return;
-  }
+  const int notches = sm::jump_notches(g.st.pos, target, kJumpRowsPerNotch);
   INPUT in{};
   in.type = INPUT_MOUSE;
   in.mi.dwFlags = MOUSEEVENTF_WHEEL;
-  in.mi.mouseData =
-      target > g.st.pos ? static_cast<LONG>(-WHEEL_DELTA) : static_cast<LONG>(WHEEL_DELTA);
-  ::SendInput(1, &in, sizeof(in));
+  in.mi.mouseData = dir > 0 ? static_cast<LONG>(-WHEEL_DELTA) : static_cast<LONG>(WHEEL_DELTA);
+  in.mi.dwExtraInfo = kJumpMagic;
+  g.jump_inject = true;
+  for (int i = 0; i < notches; ++i) ::SendInput(1, &in, sizeof(in));
+  g.jump_inject = false;
 }
 
 // ── 窗口过程 ──
@@ -1634,12 +1724,19 @@ LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
   // 缩略图滚动条（3.35.6）：条身上的滚轮 = 翻页跳转。会话窗口是 NOACTIVATE 的，
   // **收不到 WM_MOUSEWHEEL**（滚轮只发给前台/焦点窗口 —— 这正是长截图能让页面滚起来
   // 的前提），所以只能在钩子里拦。吞掉事件：页面不该跟着滚。
-  if (wp == WM_MOUSEWHEEL && g.view != nullptr) {
+  if (wp == WM_MOUSEWHEEL) {
     const MSLLHOOKSTRUCT* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
-    if (::PtInRect(&g.view_rect, ms->pt)) {
+    // 自己注入的跳转事件必须放行（3.35.8）：此时光标就停在条上，不放行就会被下面
+    // 这段吞掉、还顺手改掉 target —— 页面永远收不到滚轮，表现为「点击完全没反应」。
+    // 标志位之外再认一次 dwExtraInfo：钩子回调与 SendInput 的同步性不该被依赖。
+    if (g.jump_inject || ms->dwExtraInfo == kJumpMagic) {
+      return ::CallNextHookEx(nullptr, code, wp, lp);
+    }
+    if (g.view != nullptr && ::PtInRect(&g.view_rect, ms->pt)) {
+      // 以**当前视口**为基准翻页，而不是光标所在行：光标停在条上某处不动时，
+      // 用光标行会让每次滚轮都先跳回那一点（3.35.7 的手感问题）。
       const int delta = static_cast<short>(HIWORD(wp));
-      const int row = row_at_view_y(ms->pt.y - g.view_rect.top);
-      jump_start(row + (delta > 0 ? -g.h : g.h));  // 向上滚轮 = 看更前面的内容
+      jump_start(g.st.pos + (delta > 0 ? -g.h : g.h));  // 向上滚轮 = 看更前面的内容
       return 1;
     }
     return ::CallNextHookEx(nullptr, code, wp, lp);
@@ -1740,18 +1837,24 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     if (!g.view_dragging) return 0;
     const int y = static_cast<short>(HIWORD(lp));
     if (std::abs(y - g.view_drag_y) < 3 && g.jumping) return 0;  // 手抖不重复发
-    // 跟手换算：条身像素位移 → 画布行位移（长图把像素按 rows/view_h 放大）。
-    // dy_rows 用 64 位中间量：rows × 像素位移在 4K 长图 + 快速甩动下会溢出 int。
-    const int rows = std::max(g.st.rows, 1);
+    // 跟手换算：条身像素位移 → 画布行位移，分母必须是**缩略图覆盖的行数**（与绘制
+    // 同一基准），不是全量 rows —— 长图用 rows 会让拖动比例越拖越飘。
+    // 用 64 位中间量：covered × 像素位移在大画布 + 快速甩动下会溢出 int。
+    // 以按下点为锚做绝对换算：累加会在 covered 变化（band 翻倍）时累积误差。
+    const int covered = std::max(view_covered(), 1);
     const long long dy_rows =
-        static_cast<long long>(y - g.view_drag_y) * rows / std::max(g.view_h, 1);
-    g.view_drag_row = std::min(std::max(g.view_drag_row + static_cast<int>(dy_rows), 0),
-                               rows - 1);
-    jump_start(g.view_drag_row);
+        static_cast<long long>(y - g.view_drag_y) * covered / std::max(g.view_h, 1);
+    jump_start(g.view_drag_row + static_cast<int>(dy_rows));
     return 0;
   }
   if (h == g.view && m == WM_LBUTTONUP) {
     if (::GetCapture() == h) ::ReleaseCapture();
+    g.view_dragging = false;
+    return 0;
+  }
+  // capture 被抢（Alt+Tab / 别的窗口 SetCapture）时收掉拖动状态，否则下次在条上
+  // 移动鼠标仍按「拖动中」处理（3.35.8）。
+  if (h == g.view && m == WM_CAPTURECHANGED) {
     g.view_dragging = false;
     return 0;
   }
@@ -2141,6 +2244,9 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   g.st.side_fixed = g.opt.stitch_side_fixed;
   g.tw = std::max(scaled(kViewW) - scaled(12), 8);
   g.tcap = kThumbMaxRows;
+  // 每缩略行覆盖的画布行数（3.35.8）：缩略图横向压缩 w→tw，纵向按同一比例定 band，
+  // 才能让「条身像素 ↔ 画布行」保持近似等比（拖动手感）。之后长图超范围会翻倍。
+  g.band = std::max(g.w / std::max(g.tw, 1), 1);
   g.thumb.assign(static_cast<std::size_t>(g.tw) * g.tcap, 0);
   g.trows = 0;
   g.quiet = 0;

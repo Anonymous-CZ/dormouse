@@ -212,9 +212,17 @@
 //        「连续 6 拍无变化 / 60 拍硬上限」停止条件；UIA 向下递归补上 CacheRequest
 //        （Chromium provider 对空 cache 的 FindAllBuildCache 返回空，元素档此前
 //        实际拿不到子元素），并加识别深度日志。
+//        3.35.8 修 3.35.7 的滚动条回归：jump_stall 从不复位 →「第一次点能滚、之后
+//        怎么点都没反应」；合成的滚轮事件被会话自己的低级鼠标钩子当成「在条上滚轮」
+//        吞掉（光标此刻必在条上），改为注入期间放行并打 dwExtraInfo 标记；跳转中途
+//        lost 时 pos 冻结被误判为「页面没动」，不再累计 stall、只受总拍数兜底。
+//        缩略图滚动条的「行 ↔ 像素」换算统一成一份（绘制 / 指示框 / 点击 / 拖动），
+//        长图超过「条高 × 每像素行数」后不再错位；画布长过缩略图容量时自动翻倍重采样。
+//        标注跟随在 pos 或 rows 任一变化时重绘，lost 时不再整体隐藏标注；元素档补
+//        缓存包围盒的空值回退，并修正识别深度日志（此前恒为 deep=0）。
 #pragma once
 
-#define DORMOUSE_VERSION "3.35.7"
+#define DORMOUSE_VERSION "3.35.8"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

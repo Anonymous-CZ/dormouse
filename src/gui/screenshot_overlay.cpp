@@ -997,7 +997,9 @@ void paint(HWND hwnd) {
   }
   if (drag_fast_active()) {
     paint_drag_fast(hdc, w, h);
-    ::BitBlt(hdc, 0, 0, w, h, g.mem_dc, 0, 0, SRCCOPY);
+    // 后备缓冲可能创建失败（paint_drag_fast 里已判空返回），这里再判一次：
+    // 直接 BitBlt(nullptr) 只会让这一帧空着，不该顺手把 DC 用坏。
+    if (g.mem_dc != nullptr) ::BitBlt(hdc, 0, 0, w, h, g.mem_dc, 0, 0, SRCCOPY);
   } else {
     ensure_backbuffer(hdc, w, h);
     if (g.mem_dc == nullptr) {
