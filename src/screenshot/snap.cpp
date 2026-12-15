@@ -217,8 +217,11 @@ IUIAutomationElement* find_deepest_uia(IUIAutomation* uia, IUIAutomationElement*
           IUIAutomationElement* deeper =
               find_deepest_uia(uia, child, cond, cache, pt, depth + 1, deadline_ms);
           if (deeper != nullptr) {
+            // child 的引用由本层 GetElement() 获得，本层负责释放。递归函数返回的
+            // deeper 引用交给最外层调用方，不能在这里释放当前 node，否则根调用方
+            // 随后的 root_el->Release() 会形成重复释放。
+            child->Release();
             children->Release();
-            node->Release();
             return deeper;
           }
           child->Release();

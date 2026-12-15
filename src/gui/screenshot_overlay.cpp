@@ -60,6 +60,7 @@ struct State {
   Options opt;
   bool active = false;
   bool editing = false;  // 已选定选区，进入标注阶段
+  bool edit_touched = false;  // 编辑阶段已在截图区域发生过操作
 
   // 选区
   RECT sel{};
@@ -1675,6 +1676,10 @@ void on_lbutton_down(POINT client) {
   const sm::PointI pt = to_pt(client);
   g.cursor.x = pt.x;
   g.cursor.y = pt.y;
+  if (g.editing && !g.canvas_mode && pt.x >= g.sel.left && pt.x < g.sel.right &&
+      pt.y >= g.sel.top && pt.y < g.sel.bottom) {
+    g.edit_touched = true;
+  }
 
   // 画布模式：空格+左键在任何工具下都是平移（与看图软件一致），优先于标注。
   if (g.canvas_mode && (::GetKeyState(VK_SPACE) & 0x8000) != 0) {
@@ -1824,7 +1829,10 @@ void on_lbutton_up(POINT client) {
   } else {
     g.sel = RECT{dragged.x, dragged.y, dragged.right(), dragged.bottom()};
   }
-  if (sel_valid(g.sel)) g.editing = true;
+  if (sel_valid(g.sel)) {
+    g.editing = true;
+    g.edit_touched = false;
+  }
   invalidate();
 }
 
@@ -1839,6 +1847,12 @@ void on_lbutton_up(POINT client) {
 // 同属虚屏坐标系，可以直接比。
 bool try_long_capture(int delta, POINT screen_pt) {
   if (!g.editing || g.canvas_mode || !g.opt.long_on_scroll) return false;
+  // 进入编辑后，只要用户已经对截图区域做过操作，就保持普通截图编辑语义。
+  // 否则绘制/移动/标注过程中滚轮会再次启动长截图会话，导致两个会话争用输入和窗口。
+  if (g.edit_touched || g.tool >= 0 || g.drawing || g.dragging_shape >= 0 || g.moving_sel || g.panning ||
+      !g.doc.empty()) {
+    return false;
+  }
   if (delta == 0) return false;
   const RECT sel = g.sel;
   if (!sel_valid(sel)) return false;
@@ -1921,6 +1935,7 @@ void on_key_down(int vk, bool ctrl, bool shift) {
         return;
       }
       if (!sel_valid(g.sel) || g.dragging_sel) return;
+      g.edit_touched = true;
       const int step = sm::nudge_step(shift);
       int dx = 0;
       int dy = 0;
@@ -2121,7 +2136,17 @@ LRESULT CALLBACK overlay_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
           ++drained;
         }
       }
-      const POINT client{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+      POINT client{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+      // 捕获期间 lParam 可能是消息队列中较早的坐标。读取当前光标位置可以跳过
+      // 队列积压，避免拖框永远落后于高回报率鼠标，且只在本窗口捕获鼠标时采用。
+      if ((g.dragging_sel || g.drag_handle != sm::Handle::None || g.moving_sel || g.drawing ||
+           g.dragging_shape >= 0 || g.panning) && ::GetCapture() == hwnd) {
+        POINT current{};
+        if (::GetCursorPos(&current)) {
+          ::ScreenToClient(hwnd, &current);
+          client = current;
+        }
+      }
       // 节流：4K 全屏每 2ms 重绘一次会拖垮手感，而 30fps 足够跟手。
       if (now_ms() - g.last_paint_ms < 16 && !g.dragging_sel && g.drag_handle == sm::Handle::None &&
           !g.drawing && g.dragging_shape < 0 && !g.panning) {
@@ -2364,6 +2389,7 @@ bool begin(const Options& opt, std::string& error) {
 
   g.active = true;
   g.editing = false;
+  g.edit_touched = false;
   g.diag.captured = false;      // 每次截图重置：取消/失败不能沿用上一次的完成状态
   g.diag.long_request = false;  // 长截图请求同理：上一次的请求不能漏到这一次
   g.diag.last_sel = RECT{0, 0, 0, 0};

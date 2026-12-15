@@ -707,7 +707,9 @@ void begin_annot_text(POINT canvas_pt) {
 }
 
 void annot_down(int sx, int sy) {
-  if (!g.on || g.st.lost || g.st.rows <= 0 || g.annot_tool < 0) {
+  // lost 只表示当前页面帧暂时无法更新，画布中已经拼好的内容和标注仍然可编辑。
+  // 这里拒绝输入会让文字工具和所有图形工具在一次丢帧后永久失效。
+  if (!g.on || g.st.rows <= 0 || g.annot_tool < 0) {
     g.annot_active = false;
     return;
   }
@@ -1642,9 +1644,19 @@ void jump_tick() {
   in.mi.dwFlags = MOUSEEVENTF_WHEEL;
   in.mi.mouseData = dir > 0 ? static_cast<LONG>(-WHEEL_DELTA) : static_cast<LONG>(WHEEL_DELTA);
   in.mi.dwExtraInfo = kJumpMagic;
+  // 缩略图窗口是置顶窗口，光标停在这里时 SendInput 的滚轮会回到缩略图自身，
+  // 页面不会滚动。把注入期间的光标临时放到截图区域中央，让系统把事件路由给页面，
+  // 随后立即恢复用户光标位置，拖动缩略图时也不会改变用户看到的指针位置。
+  POINT saved_cursor{};
+  const bool have_cursor = ::GetCursorPos(&saved_cursor) != FALSE;
+  if (have_cursor) {
+    const POINT page_pt{g.sel.left + g.w / 2, g.sel.top + g.h / 2};
+    ::SetCursorPos(page_pt.x, page_pt.y);
+  }
   g.jump_inject = true;
   for (int i = 0; i < notches; ++i) ::SendInput(1, &in, sizeof(in));
   g.jump_inject = false;
+  if (have_cursor) ::SetCursorPos(saved_cursor.x, saved_cursor.y);
 }
 
 // ── 窗口过程 ──

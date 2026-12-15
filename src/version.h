@@ -222,7 +222,7 @@
 //        缓存包围盒的空值回退，并修正识别深度日志（此前恒为 deep=0）。
 #pragma once
 
-#define DORMOUSE_VERSION "3.35.8"
+#define DORMOUSE_VERSION "3.35.9"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"
