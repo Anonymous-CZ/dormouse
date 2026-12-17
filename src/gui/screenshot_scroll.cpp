@@ -29,6 +29,7 @@
 #include "gui/screenshot_naming.h"
 #include "gui/screenshot_overlay.h"
 #include "gui/shot_toolbar.h"
+#include "gui/shot_toolbar_order.h"
 #include "gui/theme.h"
 #include "gui/ui_ids.h"
 #include "gui/widgets.h"
@@ -1285,10 +1286,14 @@ void layout_bar() {
     add(kCmdNone, kOverlaySlotColorFirst + i, g.bar_color_w);
   }
   x -= g.bar_sep - g.bar_gap;
-  for (int i = am::kToolCount - 1; i >= 0; --i) {
-    add(kCmdNone, kOverlaySlotToolFirst + i, g.bar_btn);
+  // 工具按钮次序与 Ctrl+1..9 共用 shot_toolbar_order.h；这里从右往左填，
+  // 所以按视觉次序倒着 add，最左侧才是指针（Ctrl+1）。
+  for (int i = shot_toolbar::kBarOrderCount - 1; i >= 0; --i) {
+    const int target = shot_toolbar::bar_order_at(i);
+    const int slot = target == shot_toolbar::kPointer ? kOverlaySlotPointer
+                                                      : kOverlaySlotToolFirst + target;
+    add(kCmdNone, slot, g.bar_btn);
   }
-  add(kCmdNone, kOverlaySlotPointer, g.bar_btn);
   g.bar_text_right = x - scaled(6);  // 状态文字可用的右边界
 }
 
@@ -1925,9 +1930,10 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
           redraw_annot();
           invalidate_bar();
         }
-        // Ctrl+1..9 选工具 / Shift+1..9 选颜色 / Ctrl+[ ] 调线宽（与覆盖层同一张表）。
+        // Ctrl+1..9 按工具条视觉位置选前 9 格（Ctrl+1 = 指针）/ Shift+1..9 选颜色 /
+        // Ctrl+[ ] 调线宽（与覆盖层同一张表）。
         if (wp >= kHotToolFirst && wp < kHotToolFirst + 9) {
-          set_annot_tool(static_cast<int>(wp - kHotToolFirst));
+          set_annot_tool(shot_toolbar::hotkey_target(static_cast<int>(wp - kHotToolFirst)));
           invalidate_bar();
           return 0;
         }

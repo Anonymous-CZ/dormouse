@@ -2182,16 +2182,20 @@ int run(GuiContext ctx) {
     // --debug-glyphs=PATH：18 个工具栏图标一行对照图（20px 与 30px 各一行，模拟窄/常规两种格子）。
     if (!ctx.debug_glyphs_path.empty()) {
       int rc = 0;
-      const float cell = 30.0f;
-      const int w = static_cast<int>(cell * 18.0f) + 24;
-      const int h = static_cast<int>(cell * 2.0f) + 36;
-      Gdiplus::Bitmap bmp(w, h, PixelFormat32bppARGB);
-      Gdiplus::Graphics g(&bmp);
-      Gdiplus::SolidBrush bg(Gdiplus::Color(255, 32, 32, 32));
-      g.FillRectangle(&bg, 0, 0, w, h);
-      screenshot_overlay::debug_render_glyphs(&g, 12.0f, 12.0f, cell);
-      screenshot_overlay::debug_render_glyphs(&g, 12.0f, 12.0f + cell + 6.0f, cell * 0.8f);
-      if (!save_png(&bmp, to_wide(ctx.debug_glyphs_path).c_str())) rc = 1;
+      // GDI+ 的 Bitmap / Graphics 必须在 GdiplusShutdown 之前析构，否则退出时访问已关闭的
+      // GDI+ 会直接 0xC0000005（调试命令也要能干净返回退出码）。
+      {
+        const float cell = 30.0f;
+        const int w = static_cast<int>(cell * 18.0f) + 24;
+        const int h = static_cast<int>(cell * 2.0f) + 36;
+        Gdiplus::Bitmap bmp(w, h, PixelFormat32bppARGB);
+        Gdiplus::Graphics g(&bmp);
+        Gdiplus::SolidBrush bg(Gdiplus::Color(255, 32, 32, 32));
+        g.FillRectangle(&bg, 0, 0, w, h);
+        screenshot_overlay::debug_render_glyphs(&g, 12.0f, 12.0f, cell);
+        screenshot_overlay::debug_render_glyphs(&g, 12.0f, 12.0f + cell + 6.0f, cell * 0.8f);
+        if (!save_png(&bmp, to_wide(ctx.debug_glyphs_path).c_str())) rc = 1;
+      }
       reset_font_cache();
       Gdiplus::GdiplusShutdown(gdi_token);
       if (com_initialized) CoUninitialize();

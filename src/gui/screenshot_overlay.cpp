@@ -26,6 +26,7 @@
 #include "gui/pin_window.h"
 #include "gui/screenshot_math.h"
 #include "gui/shot_toolbar.h"
+#include "gui/shot_toolbar_order.h"
 #include "gui/theme.h"
 #include "gui/ui_ids.h"
 #include "gui/widgets.h"
@@ -419,8 +420,13 @@ ToolbarLayout layout_toolbar() {
     x += w + gap;
   };
 
-  add(overlay_cmd(kOverlaySlotPointer), btn);
-  for (int i = 0; i < am::kToolCount; ++i) add(overlay_cmd(kOverlaySlotToolFirst + i), btn);
+  // 按钮次序与 Ctrl+1..9 的映射共用 shot_toolbar_order.h 的同一张表。
+  for (int i = 0; i < shot_toolbar::kBarOrderCount; ++i) {
+    const int target = shot_toolbar::bar_order_at(i);
+    const int slot = target == shot_toolbar::kPointer ? kOverlaySlotPointer
+                                                      : kOverlaySlotToolFirst + target;
+    add(overlay_cmd(slot), btn);
+  }
   x += sep - gap;
   for (int i = 0; i < kOverlaySlotColorCount; ++i) add(overlay_cmd(kOverlaySlotColorFirst + i), color_w);
   x += sep - gap;
@@ -472,16 +478,8 @@ void fill(Gdiplus::Graphics& gfx, const RECT& r, const Gdiplus::Color& c) {
   gfx.FillRectangle(&brush, Gdiplus::Rect(r.left, r.top, r.right - r.left, r.bottom - r.top));
 }
 
-// 手绘工具图标：在 20×20 的格子里画几何。
-//
-// 为什么不用 icons 库：那套 path 常量受限于本工程的迷你 path 解析器（只支持
-// M/L/H/V/A/Z），而截图工具栏有 17 个图标（指针 + 11 工具 + 撤销/重做/复制/保存/贴图/
-// 关闭）。逐个手写路径既啰嗦又摆不准，这里直接用 GDI+ 画几何 —— 但**必须画准**：
-// 第一版把画笔/荧光笔画成了两条折线（看上去就是两个「N」）、撤销/重做画成了两个小钩，
-// 24px 下完全认不出是什么工具（用户第一次试用就报「图标是乱的」）。
-//
-// 视觉语言与左栏图标一致：描边 1.5、圆头圆角、实心只用在「尖端/色块」这类必须强调的地方。
-// 所有几何都按格子的内切正方形定位（s = 半边长），窄屏按钮从 30 缩到 24 时整体等比缩小。
+// 工具图标：3.36.0 起统一走 gui/shot_toolbar.cpp（Lucide 开源矢量路径），覆盖层与
+// 长截图会话共用同一份实现；这里保留一层转发，调用点无需感知图标来源。
 void draw_glyph(Gdiplus::Graphics& gfx, int slot, const RectF& r, const Color& color) {
   // single implementation lives in gui/shot_toolbar.cpp
   shot_toolbar::draw_glyph(&gfx, slot, r, color);
@@ -608,12 +606,17 @@ void draw_toolbar(Gdiplus::Graphics& gfx) {
 
 // 工具栏项的快捷键文案（与 on_key_down 里的那张表**必须逐字对应**）。
 std::string shortcut_of_slot(int slot) {
-  if (slot == kOverlaySlotPointer) return "V";
-  if (slot >= kOverlaySlotToolFirst && slot < kOverlaySlotToolFirst + am::kToolCount) {
-    // Ctrl+1..9（与 sniplite 一致）；第 10 / 11 个工具没有数字键，返回空串让提示只显示名称。
-    const int index = slot - kOverlaySlotToolFirst;
-    if (index >= 9) return std::string();
-    return "Ctrl+" + std::to_string(index + 1);
+  // Ctrl+1..9 按工具条的**视觉位置**映射（第 1 格 = Ctrl+1）。指针占 Ctrl+1，
+  // 其余工具依次往后；超出前 9 格的工具没有数字键，返回空串让提示只显示名称。
+  if (slot == kOverlaySlotPointer ||
+      (slot >= kOverlaySlotToolFirst && slot < kOverlaySlotToolFirst + am::kToolCount)) {
+    const int target = (slot == kOverlaySlotPointer) ? shot_toolbar::kPointer
+                                                     : slot - kOverlaySlotToolFirst;
+    const int order = shot_toolbar::order_index_of(target);
+    if (order >= 0 && order < shot_toolbar::kBarHotkeyCount) {
+      return "Ctrl+" + std::to_string(order + 1);
+    }
+    return std::string();
   }
   if (slot >= kOverlaySlotColorFirst && slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
     return "Shift+" + std::to_string(slot - kOverlaySlotColorFirst + 1);
@@ -1959,13 +1962,16 @@ void on_key_down(int vk, bool ctrl, bool shift) {
   // 全部转投 apply_toolbar_command：命令的副作用（比如改颜色要同步到当前选中的标注）
   // 只写一份，键盘与鼠标不会走出两种行为。
   if (ctrl) {
-    // Ctrl+1..9：选第 1..9 个标注工具 —— 与 sniplite 的默认键位一致
-    // （它的 .Lky_tool 分支就是 `lea eax, [rbx - K_1]; cmp eax, 8`）。
-    // 工具只有前 9 个有数字键（第 10 个聚光灯 / 第 11 个放大没有），与参考实现相同。
+    // Ctrl+1..9：按工具条视觉次序选前 9 个格子（第 1 格 = 指针/十字箭头）。
     if (vk >= '1' && vk <= '9') {
       const int index = vk - '1';
-      if (index < am::kToolCount) {
-        apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + index));
+      if (index < shot_toolbar::kBarHotkeyCount) {
+        const int target = shot_toolbar::hotkey_target(index);
+        if (target == shot_toolbar::kPointer) {
+          apply_toolbar_command(overlay_cmd(kOverlaySlotPointer));
+        } else {
+          apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + target));
+        }
       }
       return;
     }
@@ -2521,12 +2527,25 @@ void debug_render_glyphs(void* gfx, float x, float y, float cell) {
   auto* graphics = static_cast<Gdiplus::Graphics*>(gfx);  // 别叫 g：会遮蔽文件级的 g（C4459）
   if (graphics == nullptr) return;
   graphics->SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  // 0..17 覆盖全部「字形类」槽位（指针 + 11 工具 + 撤销/重做/复制/保存/贴图/关闭）；
+  // 按工具条真实视觉次序画：指针 + 11 工具（shot_toolbar_order.h），再接右侧动作按钮。
   // 颜色（20..28）与线宽（30..34）不是字形，跳过。
-  for (int slot = 0; slot < 18; ++slot) {
-    const RectF rect(x + static_cast<float>(slot) * cell, y, cell, cell);
+  int col = 0;
+  auto draw_slot = [&](int slot) {
+    const RectF rect(x + static_cast<float>(col) * cell, y, cell, cell);
     draw_glyph(*graphics, slot, rect, Color{255, 255, 255, 255});
+    ++col;
+  };
+  draw_slot(kOverlaySlotPointer);
+  for (int i = 0; i < shot_toolbar::kBarOrderCount; ++i) {
+    const int target = shot_toolbar::bar_order_at(i);
+    if (target != shot_toolbar::kPointer) draw_slot(kOverlaySlotToolFirst + target);
   }
+  draw_slot(kOverlaySlotUndo);
+  draw_slot(kOverlaySlotRedo);
+  draw_slot(kOverlaySlotClose);
+  draw_slot(kOverlaySlotSave);
+  draw_slot(kOverlaySlotPin);
+  draw_slot(kOverlaySlotCopy);
 }
 
 }  // namespace gui::screenshot_overlay
