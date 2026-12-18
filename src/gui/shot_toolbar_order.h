@@ -8,7 +8,8 @@
 //   · 数组从左到右就是工具栏上的视觉次序；
 //   · Ctrl+1..9 按**视觉位置**映射（第 1 个按钮 = Ctrl+1），所以截图工具条里
 //     最左侧的四向移动按钮正是 Ctrl+1，不再像旧版那样是第二格的矩形。
-//   · 「自由绘制箭头」所在的画笔按钮紧跟在框选（矩形）按钮之后。
+//   · 当前次序：指针 → 矩形 → 箭头 → 椭圆 → 直线 → 画笔 → 荧光笔 → 马赛克 →
+//     文字 → 序号 → 聚光灯 → 放大（画笔与箭头两枚按钮的 Ctrl 键位随之对调）。
 #pragma once
 
 #include "gui/annot_math.h"
@@ -22,10 +23,10 @@ inline constexpr int kBarHotkeyCount = 9;  // Ctrl+1..9
 inline constexpr int kBarOrder[kBarOrderCount] = {
     kPointer,
     static_cast<int>(annot_math::Tool::Rect),
-    static_cast<int>(annot_math::Tool::Pen),
+    static_cast<int>(annot_math::Tool::Arrow),
     static_cast<int>(annot_math::Tool::Ellipse),
     static_cast<int>(annot_math::Tool::Line),
-    static_cast<int>(annot_math::Tool::Arrow),
+    static_cast<int>(annot_math::Tool::Pen),
     static_cast<int>(annot_math::Tool::Marker),
     static_cast<int>(annot_math::Tool::Mosaic),
     static_cast<int>(annot_math::Tool::Text),

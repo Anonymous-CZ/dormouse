@@ -35,10 +35,12 @@ void test_order_and_hotkeys() {
   CHECK(st::kBarHotkeyCount == 9, "Ctrl+1..9 共 9 个数字键");
   CHECK(st::bar_order_at(0) == st::kPointer, "最左格是指针/移动按钮");
   CHECK(st::bar_order_at(1) == static_cast<int>(am::Tool::Rect), "框选（矩形）在指针后");
-  CHECK(st::bar_order_at(2) == static_cast<int>(am::Tool::Pen), "自由绘制（画笔）紧跟框选");
+  CHECK(st::bar_order_at(2) == static_cast<int>(am::Tool::Arrow), "箭头紧跟框选");
+  CHECK(st::bar_order_at(5) == static_cast<int>(am::Tool::Pen), "画笔与箭头对调后落在原箭头位");
   CHECK(st::hotkey_target(0) == st::kPointer, "Ctrl+1 选中箭头（十字移动）按钮");
   CHECK(st::hotkey_target(1) == static_cast<int>(am::Tool::Rect), "Ctrl+2 选中矩形");
-  CHECK(st::hotkey_target(2) == static_cast<int>(am::Tool::Pen), "Ctrl+3 选中画笔");
+  CHECK(st::hotkey_target(2) == static_cast<int>(am::Tool::Arrow), "Ctrl+3 选中箭头");
+  CHECK(st::hotkey_target(5) == static_cast<int>(am::Tool::Pen), "Ctrl+6 选中画笔");
   CHECK(st::hotkey_target(8) == static_cast<int>(am::Tool::Text), "Ctrl+9 选中文字");
   CHECK(st::order_index_of(st::kPointer) == 0, "指针的视觉序号为 0");
   CHECK(st::order_index_of(static_cast<int>(am::Tool::Lens)) == 11, "放大工具在第 12 格");
