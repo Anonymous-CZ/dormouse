@@ -46,7 +46,8 @@ constexpr int kMinW = 760;
 // 再往上加内容必须同步抬高 kMinH。
 // 另：默认窗口高 kWindowH = 680 仍容得下新的内容底部（654 + 20 内边距 = 674），不需要动。
 constexpr int kMinH = 700;
-constexpr int kNavW = 240;
+// 3.37.0：240 → 180，侧边栏原先比内容区的一半还宽，视觉上主次失衡（用户反馈）。
+constexpr int kNavW = 180;
 constexpr int kNavCollapsedW = 48;
 
 // 内容区相对侧栏 / 窗口边缘的内边距（current_layout 用）
@@ -378,6 +379,29 @@ constexpr int kWakeWeekdayCount = 7;
 
 inline Cmd wake_weekday_cmd(int index) {
   return static_cast<Cmd>(kWakeWeekdayCmdBase + index);
+}
+
+// 主页快捷预设（3.37.0）：快捷唤醒 / 快捷休眠 / 唤醒后保持清醒三段，各 6 个格子。
+// `命令 − 基址 = 下标`，下标对应的标签与分钟数在 gui/home_presets.h。
+// 30000 是下一个空段（29000 的截图覆盖层段用到 29048）。
+constexpr int kHomeWakePresetCmdBase = 30000;
+constexpr int kHomeHibPresetCmdBase = 30010;
+constexpr int kHomeKeepPresetCmdBase = 30020;
+constexpr int kHomePresetCount = 6;
+
+inline Cmd home_wake_preset_cmd(int index) {
+  return static_cast<Cmd>(kHomeWakePresetCmdBase + index);
+}
+inline Cmd home_hib_preset_cmd(int index) {
+  return static_cast<Cmd>(kHomeHibPresetCmdBase + index);
+}
+inline Cmd home_keep_preset_cmd(int index) {
+  return static_cast<Cmd>(kHomeKeepPresetCmdBase + index);
+}
+inline bool is_home_preset_command(int id) {
+  return (id >= kHomeWakePresetCmdBase && id < kHomeWakePresetCmdBase + kHomePresetCount) ||
+         (id >= kHomeHibPresetCmdBase && id < kHomeHibPresetCmdBase + kHomePresetCount) ||
+         (id >= kHomeKeepPresetCmdBase && id < kHomeKeepPresetCmdBase + kHomePresetCount);
 }
 
 // 导航 / 页面归属判定。

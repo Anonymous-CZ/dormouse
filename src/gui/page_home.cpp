@@ -1,12 +1,14 @@
-// 主页：告警 InfoBar → Hero 状态舞台 → 快捷休眠 → 唤醒定时器 → 系统信息。
+// 主页：告警 InfoBar → 快捷唤醒 → 快捷休眠 → 唤醒后保持电脑不休眠 → 系统信息。
 #include "gui/pages.h"
 
 #include <string>
 
 #include "gui/cloud_link.h"
+#include "gui/home_presets.h"
 #include "power.h"
 #include "timeutil.h"
 #include "version.h"
+#include "wake_keepawake.h"
 
 namespace gui {
 
@@ -31,6 +33,26 @@ void draw_remote_controls(FrameContext& fc, float x, float y) {
   draw_command_button(fc, disable, CMD_SET_DISABLE_REMOTE);
 }
 
+namespace {
+
+// 一列六个等宽预设按钮（快捷唤醒 / 快捷休眠 / 保持清醒共用同一套列宽）。
+// 列宽随内容区宽度自适应：侧栏改窄后内容区更宽，按钮不必继续缩在左半段。
+float preset_width(float content_w) {
+  return (content_w - 40.0f - 8.0f * (home_presets::kPresetCount - 1)) /
+         static_cast<float>(home_presets::kPresetCount);
+}
+
+void draw_preset_button(FrameContext& fc, const RectF& rect, const char* text, Cmd cmd,
+                        bool active = false) {
+  Button b;
+  b.text = text;
+  b.style = active ? BtnStyle::Accent : BtnStyle::Standard;
+  b.rect = rect;
+  draw_command_button(fc, b, cmd);
+}
+
+}  // namespace
+
 void draw_page_home(FrameContext& fc) {
   const Palette& p = fc.palette();
   const Layout& l = fc.layout();
@@ -38,6 +60,8 @@ void draw_page_home(FrameContext& fc) {
   float y = l.y;
   const float w = l.w;
   const int64_t now = now_ms();
+  const float preset_w = preset_width(w);
+  constexpr float kPresetGap = 8.0f;
 
   // ── 告警 InfoBar（会话内可关闭） ──
   if (!fc.hibernate_allowed() && !fc.state().dismiss_hibernate_warn) {
@@ -54,108 +78,98 @@ void draw_page_home(FrameContext& fc) {
     y += 56;
   }
 
-  // ── Hero 状态舞台 ──
-  const auto next = next_active_from(fc.schedules());
-  draw_card(gfx, RectF(l.x, y, w, 150));
-  const float cx = l.x + 28;
-  const float cy = y + 26;
-  if (next) {
-    draw_text(gfx, "下一个事件", cx, cy, 1, p.text_secondary);
-    const std::string label =
-        std::string(action_label(next->action)) + " " +
-        (next->label.empty() ? std::string() : "· " + next->label);
-    draw_text(gfx, label, cx, cy + 20, 2, action_color(action_index(next->action)));
-    int64_t remain = next->due_at_ms - now;
-    if (remain < 0) remain = 0;
-    draw_text(gfx, fmt_countdown(remain / 1000), cx, cy + 46, 4, p.text_primary);
-    draw_text(gfx, next->due_at_local + " 触发", cx, cy + 104, 5, p.text_tertiary);
-  } else {
-    draw_text(gfx, "电脑将保持唤醒", cx, cy + 8, 2, p.text_primary);
-    draw_text(gfx, "没有待执行的计划。创建一个定时休眠，或设置明早自动唤醒。",
-              cx, cy + 38, 0, p.text_secondary);
-    // 空态快捷入口。注意用 CMD_HOME_HERO_HIB30 而非 CMD_HOME_HIB30：
-    // 它与下方快捷卡的「30 分钟」会同时出现，共用一个 ID 会让 hover 时两处一起高亮。
-    Button b1;
-    b1.text = "30 分钟后休眠";
-    b1.icon = icons::MOON;
-    b1.style = BtnStyle::Accent;
-    b1.rect = RectF(cx, cy + 66, 150, 34);
-    draw_command_button(fc, b1, CMD_HOME_HERO_HIB30);
-    Button b2;
-    b2.text = "设置唤醒";
-    b2.icon = icons::CLOCK;
-    b2.style = BtnStyle::Standard;
-    b2.rect = RectF(cx + 162, cy + 66, 120, 34);
-    draw_command_button(fc, b2, CMD_HOME_SET_WAKE);
+  // ── 快捷唤醒 ──
+  // 第一栏给最常用的六个唤醒快捷 preset（8h / 12h / 16h / 明早 8·9·10 点），
+  // 「设置唤醒」另起一行（进入唤醒页做自定义）。
+  {
+    draw_card(gfx, RectF(l.x, y, w, 132));
+    draw_text(gfx, "快捷唤醒", l.x + 20, y + 14, 2, p.text_primary);
+
+    const auto wake = fc.wake();
+    const int armed = fc.armed_wake_count();
+    std::string status;
+    Color status_color = p.text_tertiary;
+    if (armed > 0 && wake) {
+      int64_t remain = wake->first - now;
+      if (remain < 0) remain = 0;
+      status = "已布防 " + std::to_string(armed) + " 条 · 剩余 " + fmt_countdown(remain / 1000);
+      status_color = p.accent;
+    } else {
+      status = "未布防";
+    }
+    draw_text(gfx, status, l.x + w - 20 - measure_text(status, 5), y + 18, 5, status_color);
+
+    for (int i = 0; i < home_presets::kPresetCount; ++i) {
+      const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 44, preset_w,
+                    32);
+      draw_preset_button(fc, r, home_presets::kWakeLabels[i], home_wake_preset_cmd(i));
+    }
+
+    Button set_wake;
+    set_wake.text = "设置唤醒";
+    set_wake.icon = icons::CLOCK;
+    set_wake.style = BtnStyle::Standard;
+    set_wake.rect = RectF(l.x + 20, y + 84, 120, 30);
+    set_wake.tooltip = "打开唤醒页，自定义倒计时、定点时刻与重复方式";
+    draw_command_button(fc, set_wake, CMD_HOME_SET_WAKE);
+
+    if (wake) {
+      Button disarm;
+      disarm.text = armed > 1 ? "撤销全部" : "撤销唤醒";
+      disarm.style = BtnStyle::Standard;
+      disarm.rect = RectF(l.x + w - 20 - 100, y + 84, 100, 30);
+      draw_command_button(fc, disarm, CMD_HOME_WAKE_DISARM);
+    }
   }
-  y += 158;
+  y += 140;
 
   // ── 快捷休眠 ──
-  draw_card(gfx, RectF(l.x, y, w, 108));
-  draw_text(gfx, "快捷休眠", l.x + 20, y + 14, 2, p.text_primary);
-
-  static const char* kPresets[] = {"30 分钟", "1 小时", "2 小时"};
-  static const Cmd kPresetCmds[] = {CMD_HOME_HIB30, CMD_HOME_HIB60, CMD_HOME_HIB120};
-  float bx = l.x + 20;
-  for (int i = 0; i < 3; ++i) {
-    Button b;
-    b.text = kPresets[i];
-    b.style = BtnStyle::Standard;
-    b.rect = RectF(bx, y + 46, 90, 32);
-    draw_command_button(fc, b, kPresetCmds[i]);
-    bx += 100;
+  // 六个分钟档位并排；「立即休眠」另起一行（旧的「立即睡眠」按钮已移除）。
+  {
+    draw_card(gfx, RectF(l.x, y, w, 132));
+    draw_text(gfx, "快捷休眠", l.x + 20, y + 14, 2, p.text_primary);
+    for (int i = 0; i < home_presets::kPresetCount; ++i) {
+      const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 44, preset_w,
+                    32);
+      draw_preset_button(fc, r, home_presets::kMinuteLabels[i], home_hib_preset_cmd(i));
+    }
+    draw_text(gfx, "立即执行（10 秒倒计时）", l.x + 20, y + 84, 1, p.text_secondary, true, 30);
+    Button now_hib;
+    now_hib.text = "立即休眠";
+    now_hib.icon = icons::POWER;
+    now_hib.style = BtnStyle::Danger;
+    now_hib.rect = RectF(l.x + w - 20 - 110, y + 84, 110, 30);
+    draw_command_button(fc, now_hib, CMD_HOME_NOW_HIB);
   }
+  y += 140;
 
-  draw_hline(gfx, l.x + w - 260, l.x + w - 20, y + 54, p.stroke_control);
-  draw_text(gfx, "立即执行（10 秒倒计时）", l.x + w - 250, y + 14, 1, p.text_secondary);
-  Button now_hib;
-  now_hib.text = "立即休眠";
-  now_hib.icon = icons::POWER;
-  now_hib.style = BtnStyle::Danger;
-  now_hib.rect = RectF(l.x + w - 250, y + 46, 110, 32);
-  draw_command_button(fc, now_hib, CMD_HOME_NOW_HIB);
-  Button now_sleep;
-  now_sleep.text = "立即睡眠";
-  now_sleep.style = BtnStyle::Danger;
-  now_sleep.rect = RectF(l.x + w - 130, y + 46, 110, 32);
-  draw_command_button(fc, now_sleep, CMD_HOME_NOW_SLEEP);
+  // ── 唤醒后保持电脑不休眠（快捷配置） ──
+  // 与「唤醒页 → 唤醒后保持清醒」是同一条生效值（wake_keepawake::default_minutes）：
+  // 这里的选择同样只影响之后布防的唤醒，在途窗口的结束时刻已经冻结。
+  {
+    const int keep_min = wake_keepawake::default_minutes();
+    const int keep_remain = fc.keep_awake_remaining_sec();
+    draw_card(gfx, RectF(l.x, y, w, 108));
+    draw_text(gfx, "唤醒后保持电脑不休眠", l.x + 20, y + 12, 2, p.text_primary);
+
+    std::string right = "当前 " + std::to_string(keep_min) + " 分钟";
+    if (keep_remain > 0) right += " · 保持中 剩余 " + fmt_countdown(keep_remain);
+    draw_text(gfx, right, l.x + w - 20 - measure_text(right, 5), y + 16, 5,
+              keep_remain > 0 ? p.accent : p.text_secondary);
+
+    draw_text(gfx, "定时唤醒到点后阻止系统自动睡眠 / 休眠；对之后布防的唤醒生效",
+              l.x + 20, y + 36, 5, p.text_tertiary);
+    for (int i = 0; i < home_presets::kPresetCount; ++i) {
+      const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 60, preset_w,
+                    32);
+      const int minutes = home_presets::kMinutes[i];
+      draw_preset_button(fc, r, home_presets::kMinuteLabels[i], home_keep_preset_cmd(i),
+                         minutes == keep_min);
+    }
+  }
   y += 116;
 
-  // ── 唤醒定时器 ──
-  // 多条并存（3.10.0）时这里给的是**最近一条**的倒计时 + 总条数，撤销按钮走同一个
-  // 撤销全部确认对话框（见 overlays.cpp 的 DlgKind::Disarm）。
-  const auto wake = fc.wake();
-  const int armed = fc.armed_wake_count();
-  draw_card(gfx, RectF(l.x, y, w, 88));
-  draw_text(gfx, "唤醒定时器", l.x + 20, y + 14, 2, p.text_primary);
-  if (wake) {
-    int64_t remain = wake->first - now;
-    if (remain < 0) remain = 0;
-    draw_text(gfx,
-              armed > 1 ? ("已布防 " + std::to_string(armed) + " 条 · 下方是最早到点的一条")
-                        : "已布防 · 固件 RTC 已注册，到点自动开机",
-              l.x + 20, y + 40, 0, p.text_secondary);
-    draw_text(gfx, fmt_countdown(remain / 1000), l.x + w - 200, y + 24, 4, p.caution);
-    Button disarm;
-    disarm.text = armed > 1 ? "撤销全部" : "撤销唤醒";
-    disarm.style = BtnStyle::Standard;
-    disarm.rect = RectF(l.x + w - 120, y + 22, 100, 30);
-    draw_command_button(fc, disarm, CMD_HOME_WAKE_DISARM);
-  } else {
-    draw_text(gfx, "未布防 · 尚未设置唤醒定时器", l.x + 20, y + 40, 0, p.text_secondary);
-    Button in_8h;
-    in_8h.text = "8 小时后唤醒";
-    in_8h.style = BtnStyle::Accent;
-    in_8h.rect = RectF(l.x + w - 310, y + 22, 130, 30);
-    draw_command_button(fc, in_8h, CMD_HOME_WAKE_8H);
-    Button at_8;
-    at_8.text = "明早 08:00";
-    at_8.style = BtnStyle::Standard;
-    at_8.rect = RectF(l.x + w - 170, y + 22, 120, 30);
-    draw_command_button(fc, at_8, CMD_HOME_WAKE_TMR8);
-  }
-  y += 96;
-
+  // ── 系统信息 ──
   draw_card(gfx, RectF(l.x, y, w, 110));
   draw_text(gfx, "系统信息", l.x + 20, y + 14, 2, p.text_primary);
   draw_text(gfx, "本机时间  " + timeutil::fmt_local(now, power::local_offset_ms()),

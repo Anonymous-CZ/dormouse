@@ -1207,6 +1207,23 @@ else()
   target_compile_options(test_shot_toolbar PRIVATE -O2 -Wall -static)
 endif()
 
+# 主页快捷预设单测（3.36.x）：gui/home_presets.h 纯常量，不依赖 windows.h。
+add_executable(test_home_presets
+  test/test_home_presets.cpp
+)
+target_include_directories(test_home_presets PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_home_presets PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_home_presets PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+  )
+else()
+  target_compile_options(test_home_presets PRIVATE -O2 -Wall -static)
+  target_compile_definitions(test_home_presets PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+
 # 长图编辑画布视图纯逻辑单测（3.34.0）：src/gui/canvas_view.h 不依赖 windows.h。
 # 缩放锚点漂移 / pan 越界露黑边 / 滚轮步长按屏幕像素算，这三个错误只有用户
 # 真的滚一下、缩一下才会暴露，必须在纯数学层钉死。
@@ -1269,6 +1286,7 @@ if(BUILD_TESTING)
   add_test(NAME test_stitch COMMAND test_stitch)
   add_test(NAME test_annot_math COMMAND test_annot_math)
   add_test(NAME test_shot_toolbar COMMAND test_shot_toolbar)
+  add_test(NAME test_home_presets COMMAND test_home_presets)
   add_test(NAME test_canvas_view COMMAND test_canvas_view)
   add_test(NAME test_settings_command COMMAND test_settings_command)
   add_test(NAME test_cloud_poll_config COMMAND test_cloud_poll_config)

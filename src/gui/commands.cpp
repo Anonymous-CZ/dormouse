@@ -14,6 +14,7 @@
 #include "gui/bright_schedule_host.h"
 #include "gui/cloud_link.h"
 #include "gui/display_host.h"
+#include "gui/home_presets.h"
 #include "gui/hotkey_host.h"
 #include "gui/idle_watch.h"
 #include "gui/input_lock.h"
@@ -157,6 +158,32 @@ void on_nav_command(Cmd id, UiState& st) {
 }
 
 void on_home_command(Cmd id, UiState& st, scheduler::SchedulerApp& app) {
+  const int raw = static_cast<int>(id);
+  if (raw >= kHomeWakePresetCmdBase && raw < kHomeWakePresetCmdBase + kHomePresetCount) {
+    const int i = raw - kHomeWakePresetCmdBase;
+    const int64_t now = now_ms();
+    int64_t due = 0;
+    if (home_presets::kWakeHours[i] > 0) {
+      due = now + static_cast<int64_t>(home_presets::kWakeHours[i]) * 3600000;
+    } else {
+      const int hour = home_presets::kWakeAtHour[i];
+      const std::string hm = (hour < 10 ? "0" : "") + std::to_string(hour) + ":00";
+      due = timeutil::resolve_at(hm, now, power::local_offset_ms());
+    }
+    create_wake(st, app, due, "");
+    return;
+  }
+  if (raw >= kHomeHibPresetCmdBase && raw < kHomeHibPresetCmdBase + kHomePresetCount) {
+    quick_hibernate(app, home_presets::kMinutes[raw - kHomeHibPresetCmdBase]);
+    return;
+  }
+  if (raw >= kHomeKeepPresetCmdBase && raw < kHomeKeepPresetCmdBase + kHomePresetCount) {
+    const int minutes = home_presets::kMinutes[raw - kHomeKeepPresetCmdBase];
+    st.settings.wake_keep_min_text = std::to_string(minutes);
+    edit_fields::set_text("wake_keep_min", st.settings.wake_keep_min_text);
+    settings_host::apply_wake_keep_min(st);
+    return;
+  }
   switch (id) {
     case CMD_HOME_HERO_HIB30:
     case CMD_HOME_HIB30: quick_hibernate(app, 30); break;
@@ -1929,6 +1956,8 @@ void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hw
   } else if (id >= CMD_DISMISS_HIB_WARN && id <= CMD_DISMISS_UNCLAIMED) {
     on_home_command(id, st, app);
   } else if (id >= CMD_HOME_HIB30 && id <= CMD_HOME_HERO_HIB30) {
+    on_home_command(id, st, app);
+  } else if (is_home_preset_command(static_cast<int>(id))) {
     on_home_command(id, st, app);
     // 计划中心：显式列出会随页面增多的固定命令，动态选项（类型 / 触发 / 重复 / 星期 /
     // 软件选择行 / 列表行）统一落到下面的兜底分支 —— 那里同样由 on_plan_center_command
