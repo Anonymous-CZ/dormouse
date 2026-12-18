@@ -2,7 +2,7 @@
 //
 // 早年这里按 GDI+ 几何逐个手画（用户反馈轮廓不准、图标含义不清），现已全部替换为
 // Lucide（lucide-static 1.94.0，ISC / 部分 Feather 派生 MIT）。路径数据在
-// gui/lucide_icons.cpp，解析器在 gui/svg_path.cpp，本文件只负责按工具栏格子缩放、
+// gui/lucide_icons.h，解析器在 gui/svg_path.cpp，本文件只负责按工具栏格子缩放、
 // 描边并绘制；普通截图覆盖层与长截图会话仍共用这一份实现。
 #include "gui/shot_toolbar.h"
 

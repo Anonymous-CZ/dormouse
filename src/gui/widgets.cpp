@@ -687,68 +687,11 @@ void draw_switch(void* gfx_, const Switch& sw, BtnState state) {
 
 // ───────────────────────── 图标 ─────────────────────────
 
-namespace {
-
-// ── 图标光学尺寸归一化 ───────────────────────────────────────────────
-// 这套 path 是从多个图标库逐个搬过来的（Fluent / Bytesize / Circum / Glyphs /
-// EI …），各家画布留白习惯不同。实测「最长边占 20×20 viewBox 的比例」在
-// 62.5% ~ 100% 之间摆动（中位数 78.1%），并排出现时大小差非常刺眼：操作栏里
-// 「关闭」的 X 占 87.5%，而它右边的「删除」垃圾桶只占 66.7%，看上去 X 重一倍；
-// CLOCK 更是顶满 0..20，一点余量都不留。
-// 这里在渲染前统一归一到中位数，绝大多数字形保持不变，只收拢两端的离群值。
-constexpr float kIconOpticalSize = 15.6f;  // 最长边目标：78% × 20
-
-// 两端留余量，避免个别图标的包围盒被过度放大或压缩。
-constexpr float kIconScaleMin = 0.70f;
-constexpr float kIconScaleMax = 1.45f;
-
-// 「小」且「偏」是刻意设计的字形（插入符 / 下拉箭头），不参与归一化。
-bool keep_native_layout(const char* path_d) {
-  return std::strcmp(path_d, icons::CHEVRON) == 0 ||
-         std::strcmp(path_d, icons::DOWN) == 0;
-}
-
-// 整组折线等比缩放 + 平移，使「最长边 = kIconOpticalSize、包围盒中心 = viewBox 中心」。
-// 只动坐标、不动描边：描边宽度本来就是 viewBox 单位，随 size 等比放大，
-// 因此缩放路径不会改变线宽，整套图标的线宽依旧一致。
-void normalize_optical_size(std::vector<std::vector<std::pair<float, float>>>& polys) {
-  bool has = false;
-  float min_x = 0.0f, min_y = 0.0f, max_x = 0.0f, max_y = 0.0f;
-  for (const auto& poly : polys) {
-    for (const auto& pt : poly) {
-      if (!has) {
-        min_x = max_x = pt.first;
-        min_y = max_y = pt.second;
-        has = true;
-      } else {
-        min_x = std::min(min_x, pt.first);
-        max_x = std::max(max_x, pt.first);
-        min_y = std::min(min_y, pt.second);
-        max_y = std::max(max_y, pt.second);
-      }
-    }
-  }
-  if (!has) return;
-  const float longest = std::max(max_x - min_x, max_y - min_y);
-  if (longest <= 0.0f) return;
-  const float k = std::clamp(kIconOpticalSize / longest, kIconScaleMin, kIconScaleMax);
-  const float bx = (min_x + max_x) * 0.5f;
-  const float by = (min_y + max_y) * 0.5f;
-  constexpr float kViewCenter = 10.0f;
-  for (auto& poly : polys) {
-    for (auto& pt : poly) {
-      pt.first = kViewCenter + (pt.first - bx) * k;
-      pt.second = kViewCenter + (pt.second - by) * k;
-    }
-  }
-}
-
-}  // namespace
-
 // 图标几何缓存：path_d 来自 icons.h 的字符串字面量（地址稳定），按地址缓存即可。
 // 原本每帧每个图标都重新解析一遍 SVG path，纯属浪费；缓存后仅在首次遇到某图标时
-// 解析 + 归一化一次。缓存内容是普通 std::vector（非 GDI+ 对象），退出阶段随
-// 静态 map 析构无风险。
+// 解析一次。缓存内容是普通 std::vector（非 GDI+ 对象），退出阶段随静态 map
+// 析构无风险。3.36.x 起全部图标统一为 Lucide 24×24 viewBox（同一套网格），
+// 旧版多来源图标的光学尺寸归一化已去掉。
 const std::vector<std::vector<std::pair<float, float>>>& cached_polys(
     const char* path_d) {
   using PolyList = std::vector<std::vector<std::pair<float, float>>>;
@@ -756,53 +699,17 @@ const std::vector<std::vector<std::pair<float, float>>>& cached_polys(
   auto it = cache.find(path_d);
   if (it != cache.end()) return *it->second;
   auto p = std::make_shared<PolyList>(icons::parse(path_d));
-  if (!keep_native_layout(path_d)) normalize_optical_size(*p);
   auto& slot = cache[path_d];
   slot = p;
   return *p;
-}
-
-// 设置齿轮：内圈实心圆 + 外圈 8 段虚线圆。
-// path 子集（M/L/H/V/A/Z）没有 dash 指令，虚线外圈写不出来，只能单独绘制。
-// 几何参数与 Rust 版 icons.rs::paint_gear、design 原型 i-settings 逐项对齐
-// （20×20 viewBox）：内圆 r=2.5，外圈 r=6.3，8 段各占 45° 的 58%。
-void draw_gear(void* gfx_, float cx, float cy, float size, const Color& color,
-               float stroke) {
-  Graphics* g_ = g(gfx_);
-  const float s = size / 20.0f;
-  Gdiplus::Pen pen(to_gp(color), std::max(0.75f, stroke * s));
-  pen.SetLineJoin(Gdiplus::LineJoinRound);
-  pen.SetStartCap(Gdiplus::LineCapRound);
-  pen.SetEndCap(Gdiplus::LineCapRound);
-
-  const float r_in = 2.5f * s;
-  g_->DrawEllipse(&pen, cx - r_in, cy - r_in, r_in * 2.0f, r_in * 2.0f);
-
-  const float r_out = 6.3f * s;
-  const float step = 3.14159265358979f / 4.0f;  // 45°
-  constexpr int kSeg = 6;                       // 7 个采样点，与 Rust 版一致
-  for (int k = 0; k < 8; ++k) {
-    const float a0 = static_cast<float>(k) * step;
-    const float sweep = step * 0.58f;
-    Gdiplus::PointF pts[kSeg + 1];
-    for (int t = 0; t <= kSeg; ++t) {
-      const float a = a0 + sweep * (static_cast<float>(t) / kSeg);
-      pts[t] = Gdiplus::PointF(cx + r_out * std::cos(a), cy + r_out * std::sin(a));
-    }
-    g_->DrawLines(&pen, pts, kSeg + 1);
-  }
 }
 
 void draw_icon(void* gfx_, const char* path_d, float cx, float cy, float size,
                const Color& color, float stroke) {
   Graphics* g_ = g(gfx_);
   if (!path_d) return;
-  // 设置齿轮是哨兵而非 path，按内容比较（调用方写了字面量也能命中）。
-  if (std::strcmp(path_d, icons::SETTINGS_SPECIAL) == 0) {
-    draw_gear(gfx_, cx, cy, size, color, stroke);
-    return;
-  }
-  const float VIEW = 20.0f;
+  // Lucide 图标统一 24×24 viewBox，stroke 即在 24 网格里的描边宽度（默认 2，Lucide 标准）。
+  const float VIEW = 24.0f;
   float s = size / VIEW;
   float org_x = cx - size / 2.0f;
   float org_y = cy - size / 2.0f;

@@ -30,8 +30,7 @@ const NavItem kNavItems[] = {
     {"性能监控", icons::METRICS, CMD_NAV_METRICS, Page::Metrics},
     // 3.23.0：截图（抓屏 / 标注 / 贴图 + 全部截图配置项）。
     {"截图", icons::SCREENSHOT, CMD_NAV_SCREENSHOT, Page::Screenshot},
-    // 设置用齿轮哨兵（icons::SETTINGS_SPECIAL），不是 path：见 widgets.cpp。
-    {"设置", icons::SETTINGS_SPECIAL, CMD_NAV_SETTINGS, Page::Settings},
+    {"设置", icons::SETTINGS, CMD_NAV_SETTINGS, Page::Settings},
 };
 
 // 待执行计划数（scheduled / armed）

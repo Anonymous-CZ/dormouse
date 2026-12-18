@@ -91,8 +91,7 @@ set(DORMOUSE_SOURCES
   src/gui/screenshot_overlay.cpp
   # 工具条图标（3.36.0）：覆盖层与长截图会话共用同一份 Lucide 矢量图标
   src/gui/shot_toolbar.cpp
-  # 工具条图标库（3.36.0）：Lucide 矢量路径 + SVG path 解析（覆盖层 / 长截图共用）
-  src/gui/lucide_icons.cpp
+  # Lucide 图标库头（3.36.0 起统一 UI 矢量图标）+ SVG path 解析
   src/gui/svg_path.cpp
   # 长截图会话（3.31.0）：截图后滚动页面自动拼接（手动滚动，sniplite 同款算法）
   src/gui/screenshot_scroll.cpp
@@ -1192,11 +1191,12 @@ add_executable(test_annot_math
   test/test_annot_math.cpp
 )
 
-# 截图工具条次序 / 快捷键 / Lucide 路径解析单测（3.36.0）：
-# src/gui/shot_toolbar_order.h、lucide_icons.cpp、svg_path.cpp 不依赖 windows.h / gdiplus。
+# 工具条次序 / 快捷键 / Lucide 路径解析单测（3.36.0）：
+# src/gui/shot_toolbar_order.h、icons.cpp、lucide_icons.h、svg_path.cpp
+# 不依赖 windows.h / gdiplus。
 add_executable(test_shot_toolbar
   test/test_shot_toolbar.cpp
-  src/gui/lucide_icons.cpp
+  src/gui/icons.cpp
   src/gui/svg_path.cpp
 )
 target_include_directories(test_shot_toolbar PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

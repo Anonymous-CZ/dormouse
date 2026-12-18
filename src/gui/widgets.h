@@ -175,9 +175,10 @@ std::string ellipsize(const std::string& text, int font, float max_w);
 std::vector<std::string> wrap_text(const std::string& text, int font, float max_w,
                                    std::size_t max_lines);
 
-// 图标绘制：center + size（正方形），stroke 20×20 viewBox 下的 1.5。
+// 图标绘制：center + size（正方形）。图标为 Lucide 24×24 viewBox 矢量路径，
+// stroke 是 24×24 viewBox 下的描边宽度（默认 2，Lucide 标准）。
 void draw_icon(void* gfx, const char* path_d, float cx, float cy, float size,
-               const Color& color, float stroke = 1.5f);
+               const Color& color, float stroke = 2.0f);
 
 // 圆角矩形描边。
 void draw_rounded_stroke(void* gfx, const RectF& r, const Color& c, float radius,

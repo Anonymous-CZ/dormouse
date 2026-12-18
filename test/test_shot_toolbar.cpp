@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "gui/icons.h"
 #include "gui/lucide_icons.h"
 #include "gui/shot_toolbar_order.h"
 #include "gui/svg_path.h"
@@ -137,12 +138,46 @@ void test_lucide_icons() {
   }
 }
 
+void test_main_icons() {
+  struct IconCase {
+    const char* name;
+    const char* d;
+  };
+  const IconCase cases[] = {
+      {"HOME", gui::icons::HOME},         {"PLANS", gui::icons::PLANS},
+      {"WAKE", gui::icons::WAKE},         {"POWER", gui::icons::POWER},
+      {"MOON", gui::icons::MOON},         {"SUN", gui::icons::SUN},
+      {"PLUS", gui::icons::PLUS},         {"CLOSE", gui::icons::CLOSE},
+      {"CHECK", gui::icons::CHECK},       {"INFO", gui::icons::INFO},
+      {"WARNING", gui::icons::WARNING},   {"ICON_ERROR", gui::icons::ICON_ERROR},
+      {"CLOCK", gui::icons::CLOCK},       {"SNOOZE", gui::icons::SNOOZE},
+      {"MENU", gui::icons::MENU},         {"CHEVRON", gui::icons::CHEVRON},
+      {"DOWN", gui::icons::DOWN},         {"COPY", gui::icons::COPY},
+      {"SHIELD", gui::icons::SHIELD},     {"TRASH", gui::icons::TRASH},
+      {"TIMER", gui::icons::TIMER},       {"VOLUME", gui::icons::VOLUME},
+      {"METRICS", gui::icons::METRICS},   {"SCREENSHOT", gui::icons::SCREENSHOT},
+      {"SETTINGS", gui::icons::SETTINGS},
+  };
+  for (const IconCase& c : cases) {
+    const svg::Polylines polys = gui::icons::parse(c.d);
+    bool ok = finite_points(polys);
+    for (const svg::Polyline& poly : polys) {
+      for (const svg::Point& p : poly) {
+        if (p.first < -0.5f || p.first > 24.5f || p.second < -0.5f || p.second > 24.5f) ok = false;
+      }
+    }
+    const std::string label = std::string("主界面 Lucide ") + c.name + " 解析出 24×24 内几何";
+    CHECK(ok, label.c_str());
+  }
+}
+
 }  // namespace
 
 int main() {
   test_order_and_hotkeys();
   test_svg_parser();
   test_lucide_icons();
+  test_main_icons();
   if (g_fail != 0) {
     std::printf("%d check(s) failed\n", g_fail);
     return 1;
