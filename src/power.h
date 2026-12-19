@@ -53,6 +53,11 @@ bool wake_timer_signaled(int64_t handle);
 // 返回是否调用成功（失败时调用方仍按窗口到期收尾，不会卡在「一直阻止睡眠」）。
 bool set_keep_awake(bool on);
 
+// 当前是否**挂着** ES_SYSTEM_REQUIRED 请求（由本程序置位）。
+// 用于「显式休眠前确认请求真的撤掉了」：窗口状态清了不等于内核请求清了 —— 中间隔着
+// 调度线程那一步，差几微秒也可能让 SetSuspendState 被系统拒绝。
+bool keep_awake_requested();
+
 // 立即锁定工作站（等价于 Win+L）。返回是否成功。
 //
 // 与 hibernate / sleep 同一类「用户明确意图」的动作，不受 set_keep_awake 的空闲抑制影响。

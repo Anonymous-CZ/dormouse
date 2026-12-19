@@ -96,6 +96,31 @@ int main() {
           "窗口内重复 tick 不延长结束时刻");
   }
 
+  // ── C：显式休眠前必须能把窗口撤掉 ──
+  //
+  // 防的症状（2026-12-19 实机）：窗口还剩十几分钟时用户点「立即休眠」，机器根本睡不
+  // 去 —— ES_SYSTEM_REQUIRED 挂在调度线程上，UI 线程清不掉它，休眠被系统直接拒绝。
+  // 「用户明确要求休眠」必须能撤下这个只该拦「空闲自动」睡眠的窗口。
+  if (started) {
+    // 撤除要靠**调度线程**落地：ES_SYSTEM_REQUIRED 挂在调度线程上，别的线程清不掉它
+    // （生产环境里那是常驻的调度线程；这里另起一个线程跑 tick 来还原同一形状）。
+    std::atomic<bool> stop{false};
+    std::thread ticker([&app, &stop] {
+      while (!stop.load()) {
+        app.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      }
+    });
+    const bool cleared = app.end_keep_awake_and_wait(2000);
+    stop.store(true);
+    ticker.join();
+    CHECK(cleared, "显式休眠前能撤下保持清醒窗口");
+    CHECK(!app.keep_awake_active(), "撤下后窗口不再生效");
+    CHECK(!power::keep_awake_requested(), "撤下后内核的保持清醒请求也撤了");
+    // 已经没有窗口时再调一次也必须返回成功（幂等）。
+    CHECK(app.end_keep_awake_and_wait(200), "窗口本来就不在时撤除是幂等的");
+  }
+
   // 收尾：清除请求（本测试在主线程开，必须在主线程关）+ 撤销唤醒定时器
   power::set_keep_awake(false);
   app.cancel_wake();

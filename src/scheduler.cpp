@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 #include "power.h"
@@ -213,6 +214,17 @@ void SchedulerApp::sync_rtc_tasks(int64_t now) {
       std::lock_guard<std::mutex> lock(mutex_);
       rtc_armed_.erase(req.schedule_id);
       rtc_retry_not_before_ms_ = power::now_epoch_ms() + 30000;
+      // 第一次失败要**说给用户听**：否则「配了唤醒但机器在休眠里醒不过来」完全没有
+      // 线索（2026-12-19 实机：程序跑在被限制写入的目录里，写不出任务 XML，RTC 唤醒
+      // 静默没布上，界面还显示「已布防」）。
+      if (!rtc_arm_failure_notified_) {
+        rtc_arm_failure_notified_ = true;
+        Notice n;
+        n.kind = Notice::Kind::WakeArmFailed;
+        n.action = Action::Wake;
+        n.schedule_id = req.schedule_id;
+        push_notice_locked(notices_, n);
+      }
     }
   }
 }
@@ -678,6 +690,21 @@ void SchedulerApp::request_end_keep_awake() {
   end_keep_awake_requested_.store(true, std::memory_order_relaxed);
 }
 
+bool SchedulerApp::end_keep_awake_and_wait(int64_t timeout_ms) {
+  if (!keep_awake_active() && !power::keep_awake_requested()) return true;
+  request_end_keep_awake();
+  // 等调度线程在下一拍（≤500ms）把窗口清掉、ES_SYSTEM_REQUIRED 撤下来。
+  // 不等就休眠的话，SetSuspendState 会被系统拒绝（机器根本睡不下去）—— 这正是
+  // 2026-12-19 实机里「立即休眠点了没反应」的原因。
+  const int64_t deadline = power::now_epoch_ms() + timeout_ms;
+  while (power::now_epoch_ms() < deadline) {
+    // 两件事都要确认：窗口状态清了、内核的 ES_SYSTEM_REQUIRED 也撤了。
+    if (!keep_awake_active() && !power::keep_awake_requested()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return !keep_awake_active() && !power::keep_awake_requested();
+}
+
 std::vector<Notice> SchedulerApp::take_notices() {
   std::lock_guard<std::mutex> lock(mutex_);
   // swap 而不是拷贝 + clear：leave 出去让调用方接管，锁内不做任何分配/深拷贝（Notice 含 string）。
@@ -898,6 +925,14 @@ void SchedulerApp::tick() {
     }
     // 调试干跑（--debug-no-suspend）：只走到播报为止，绝不真的挂起系统。
     if (power_remind::dry_run()) continue;
+    // 休眠 / 睡眠前**必须先撤下「保持清醒」窗口**：ES_SYSTEM_REQUIRED 挂在调度线程上，
+    // 不撤掉的话这一觉根本睡不着（系统会拒绝挂起）。窗口只该拦「空闲自动」睡眠，
+    // 计划到点休眠是明确意图，必须放行（见 power.h 的约定）。
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      keep_awake_ = wake_keepawake::Window{};
+    }
+    power::set_keep_awake(false);
     if (n.action == Action::Hibernate) {
       power::hibernate();
     } else {

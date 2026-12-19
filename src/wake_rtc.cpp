@@ -35,15 +35,32 @@ std::wstring utf8_to_wide(const std::string& text) {
   return out;
 }
 
-// 任务 XML 的暂存文件（放临时目录：注册完立刻删掉，不留垃圾）。
-// 刻意不依赖配置目录 —— 这个模块要能被单测独立链接（不该拖进 config_store / power）。
-std::wstring task_xml_path() {
+// 任务 XML 的暂存文件候选（注册完立刻删掉，不留垃圾）。
+// 第一个：临时目录。第二个：**程序所在目录** —— 写入失败只在一种情况下发生，但那种情况
+// 恰好致命：程序被放在受策略限制的目录里运行时，临时目录与配置目录都可能写不了
+// （2026-12-19 实机：程序跑在工作区内，RTC 唤醒因为写不出 XML 而静默没布上）。
+// 刻意不依赖配置目录：这个模块要能被单测独立链接（不该拖进 config_store / power）。
+std::vector<std::wstring> task_xml_paths() {
+  std::vector<std::wstring> paths;
   wchar_t temp[MAX_PATH + 32] = {0};
   const DWORD n = GetTempPathW(MAX_PATH, temp);
-  if (n == 0 || n >= MAX_PATH) return std::wstring();
-  std::wstring path(temp, n);
-  path += L"dormouse-wake-task.xml";
-  return path;
+  if (n != 0 && n < MAX_PATH) {
+    std::wstring path(temp, n);
+    path += L"dormouse-wake-task.xml";
+    paths.push_back(path);
+  }
+  wchar_t exe[MAX_PATH] = {0};
+  const DWORD m = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  if (m != 0 && m < MAX_PATH) {
+    std::wstring path(exe, m);
+    const size_t slash = path.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) {
+      path.resize(slash + 1);
+      path += L"dormouse-wake-task.xml";
+      paths.push_back(path);
+    }
+  }
+  return paths;
 }
 
 // 当前用户的 SID。任务计划程序的主体用它 —— 用 SID 而不是「域\用户名」：
@@ -165,16 +182,19 @@ bool arm(const std::string& schedule_id, int64_t due_epoch_ms, int64_t local_off
     error = "cannot locate own executable";
     return false;
   }
-  const std::wstring xml_path = task_xml_path();
-  if (xml_path.empty()) {
-    error = "cannot locate temp directory";
-    return false;
-  }
   const std::string boundary = wake_rtc_xml::format_boundary(due_epoch_ms, local_offset_ms);
   const std::string xml =
       wake_rtc_xml::build_task_xml(task_name(schedule_id), current_user_sid(), boundary,
                                    wide_to_utf8(exe));
-  if (!write_utf16_file(xml_path, xml)) {
+  // 挨个候选路径写：临时目录不可写时退到程序所在目录（见 task_xml_paths 的说明）。
+  std::wstring xml_path;
+  for (const std::wstring& candidate : task_xml_paths()) {
+    if (write_utf16_file(candidate, xml)) {
+      xml_path = candidate;
+      break;
+    }
+  }
+  if (xml_path.empty()) {
     error = "cannot write task xml";
     return false;
   }

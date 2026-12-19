@@ -103,6 +103,7 @@ struct Notice {
     Remind,     // 计划进入提前量窗口：到点前 N 秒的那一次提醒
     Executing,  // 即将执行电源动作（紧接着就断电，只能尽力播报）
     WakeLate,   // 唤醒没按时：机器睡着时到点没醒（用户态定时器唤不醒休眠的机器）
+    WakeArmFailed,  // RTC 唤醒任务没布上（任务计划程序注册失败）：休眠后可能醒不过来
   };
   Kind kind = Kind::Remind;
   Action action = Action::Sleep;
@@ -278,6 +279,14 @@ class SchedulerApp {
   // 因此这里用标志把落地动作钉死在调度线程上。
   void request_end_keep_awake();
 
+  // 结束保持清醒窗口，并**等它真的被清掉**（返回是否已清）。
+  //
+  // 用于「用户明确要求休眠 / 睡眠」：那个窗口只该拦「空闲自动」睡眠（power.h 的约定），
+  // 显式休眠必须放行 —— 而 ES_SYSTEM_REQUIRED 挂在调度线程上，UI 线程清不掉它，只能
+  // 置标志后等调度线程在下一拍（≤500ms）消费掉。不等它清掉就休眠，休眠会被系统拒绝
+  // （2026-12-19 实机：窗口还剩十几分钟时点「立即休眠」，机器根本睡不下去）。
+  bool end_keep_awake_and_wait(int64_t timeout_ms);
+
   // 排空「计划提醒 / 即将执行」事件队列（线程安全）。UI 线程调用；空队列返回空 vector。
   std::vector<Notice> take_notices();
 
@@ -350,6 +359,8 @@ class SchedulerApp {
   int64_t rtc_retry_not_before_ms_ = 0;
   // 启动后的第一次对齐会顺带清理任务计划程序里的残留任务（进程被强杀等留下的）。
   bool rtc_cleaned_ = false;
+  // RTC 唤醒任务注册失败**是否已经通知过用户**（只提醒一次，否则每 30 秒的重试会刷屏）。
+  bool rtc_arm_failure_notified_ = false;
   // 上一拍 tick 的时刻（epoch 毫秒）。两次 tick 之间若出现远大于拍间隔的空档，说明
   // 进程被冻结过（机器睡着 / 休眠）；到点那一刻是否落在空档里，就是「到点时机器在不在睡」
   // 的判据（见 wake_outcome.h）。

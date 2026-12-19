@@ -53,7 +53,9 @@ void begin_power_countdown(UiState& st, const std::string& action, bool from_rem
 void cancel_power_countdown(UiState& st);
 
 // 执行电源动作（倒计时到期 / 对话框「立即 X」按钮共用）。
-void execute_power_action(UiState& st);
+// 执行一次电源动作（休眠 / 睡眠）。app 用于在动作前撤下「唤醒后保持电脑不休眠」窗口
+// —— 那个窗口挂着的 ES_SYSTEM_REQUIRED 会让显式休眠被系统拒绝（见 power.h 的约定）。
+void execute_power_action(UiState& st, scheduler::SchedulerApp& app);
 
 // 快捷创建「N 分钟后休眠」（主页快捷卡与托盘菜单共用）。
 void quick_hibernate(scheduler::SchedulerApp& app, int minutes);

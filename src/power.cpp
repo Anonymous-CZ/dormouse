@@ -170,6 +170,10 @@ bool set_keep_awake(bool on) {
   return true;
 }
 
+bool keep_awake_requested() {
+  return g_keep_awake.load(std::memory_order_relaxed);
+}
+
 void set_lock_dry_run(bool on) { g_lock_dry_run.store(on, std::memory_order_relaxed); }
 
 bool lock_dry_run() { return g_lock_dry_run.load(std::memory_order_relaxed); }

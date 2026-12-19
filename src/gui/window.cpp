@@ -630,6 +630,12 @@ void drain_scheduler_notices() {
                           : ("计划：" + n.label);
       toast_queue().push(title, Tone::Caution);
       tray::notify(title, detail, tray::NotifyLevel::Alert);
+    } else if (n.kind == scheduler::Notice::Kind::WakeArmFailed) {
+      // RTC 唤醒任务没布上：休眠之后可能醒不过来，必须说清楚（否则界面显示「已布防」，
+      // 用户以为一切正常）。
+      const std::string title = "RTC 唤醒未布防：休眠后可能醒不过来";
+      toast_queue().push(title, Tone::Danger);
+      tray::notify(title, "任务计划程序注册失败；请把程序放在可写目录，或检查系统策略");
     } else if (n.kind == scheduler::Notice::Kind::WakeLate) {
       // 到点时电脑在睡（睡眠 / 休眠），没能按时醒过来：如实报。
       // 用户态定时器在休眠里唤不醒机器 —— 计划页那条「已执行」是假的（2026-12-19 实机）。
@@ -1894,7 +1900,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (g_ui.dialog.kind == DlgKind::Grace &&
           power_countdown::evaluate(true, now_ms(), g_ui.dialog.grace_deadline_ms) ==
               power_countdown::Tick::Fire) {
-        execute_power_action(g_ui);
+        execute_power_action(g_ui, *g_app);
       }
       // 息屏 3 秒倒计时：到期真正息屏，期间检测到键鼠输入即取消。复用这拍 200ms 心跳
       // （不新开定时器）；起停的状态变化由 commands 侧 invalidate 立即反映。

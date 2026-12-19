@@ -1069,7 +1069,7 @@ void on_dialog_command(Cmd id, UiState& st, scheduler::SchedulerApp& app) {
       }
       cancel_power_countdown(st);
       break;
-    case CMD_DLG_EXECUTE: execute_power_action(st); break;
+    case CMD_DLG_EXECUTE: execute_power_action(st, app); break;
     default:
       // 「选择时刻」面板的格子：编号语义见 gui/time_picker_math.h（纯逻辑 + 单测），
       // 这里只负责把新选择落进状态。kind 校验是为了兜住「命中表残留的一帧」——
@@ -1119,7 +1119,7 @@ void cancel_power_countdown(UiState& st) {
   runtime::invalidate();
 }
 
-void execute_power_action(UiState& st) {
+void execute_power_action(UiState& st, scheduler::SchedulerApp& app) {
   // action 先拷进局部变量：close() 会一并清空 st.dialog.action，而后续文案还要用它。
   const std::string action = st.dialog.action;
   if (action.empty()) return;  // 理论上不可达：没有动作就不会有倒计时
@@ -1138,6 +1138,13 @@ void execute_power_action(UiState& st) {
   // 调试干跑（--debug-no-suspend）：播报照旧，但绝不真的挂起系统 —— 否则调试浮层时
   // 每试一次就要重启一次机器。
   if (!power_remind::dry_run()) {
+    // **先撤下「唤醒后保持电脑不休眠」窗口**：它挂着的 ES_SYSTEM_REQUIRED 会让显式
+    // 休眠被系统直接拒绝（那个窗口只该拦「空闲自动」睡眠，见 power.h 的约定）。
+    // 不撤的话，用户点「立即休眠」会看到「正在进入休眠」然后机器根本没睡 ——
+    // 2026-12-19 实机就是被这个窗口拦住的。
+    if (!app.end_keep_awake_and_wait(2000)) {
+      toast_queue().push("保持清醒窗口未能撤下，休眠可能被系统拒绝", Tone::Caution);
+    }
     if (action == "hibernate") {
       power::hibernate();
     } else {
