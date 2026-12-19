@@ -1262,6 +1262,23 @@ else()
   target_compile_definitions(test_home_presets PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 endif()
 
+# 主页快捷动作单测（3.38.x）：撤销休眠必须只取消待执行的休眠计划（含重复链），
+# 不误伤睡眠 / 唤醒；主页汇总与倒计时的判据由 test_home_presets 一并钉住。
+add_executable(test_home_actions
+  test/test_home_actions.cpp
+  src/scheduler.cpp
+  src/power.cpp
+  src/timeutil.cpp
+  src/wake_rtc.cpp
+)
+target_include_directories(test_home_actions PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_home_actions PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_home_actions PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_home_actions PRIVATE -O2 -Wall -static)
+endif()
+
 # 长图编辑画布视图纯逻辑单测（3.34.0）：src/gui/canvas_view.h 不依赖 windows.h。
 # 缩放锚点漂移 / pan 越界露黑边 / 滚轮步长按屏幕像素算，这三个错误只有用户
 # 真的滚一下、缩一下才会暴露，必须在纯数学层钉死。
@@ -1325,6 +1342,7 @@ if(BUILD_TESTING)
   add_test(NAME test_annot_math COMMAND test_annot_math)
   add_test(NAME test_shot_toolbar COMMAND test_shot_toolbar)
   add_test(NAME test_home_presets COMMAND test_home_presets)
+  add_test(NAME test_home_actions COMMAND test_home_actions)
   add_test(NAME test_canvas_view COMMAND test_canvas_view)
   add_test(NAME test_settings_command COMMAND test_settings_command)
   add_test(NAME test_cloud_poll_config COMMAND test_cloud_poll_config)

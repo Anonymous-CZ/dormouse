@@ -4,6 +4,7 @@
 #include <string>
 
 #include "gui/cloud_link.h"
+#include "gui/home_status.h"
 #include "gui/home_presets.h"
 #include "power.h"
 #include "timeutil.h"
@@ -124,22 +125,36 @@ void draw_page_home(FrameContext& fc) {
   y += 140;
 
   // ── 快捷休眠 ──
-  // 六个分钟档位并排；「立即休眠」另起一行（旧的「立即睡眠」按钮已移除）。
+  // 六个分钟档位并排；「立即休眠」在左下（旧的「立即睡眠」按钮与倒计时提示已移除）。
+  // 右下与快捷唤醒同形态：有待执行休眠计划时显示「撤销休眠」，标题右侧显示条数与倒计时。
   {
     draw_card(gfx, RectF(l.x, y, w, 132));
     draw_text(gfx, "快捷休眠", l.x + 20, y + 14, 2, p.text_primary);
+    const auto pending = home_status::pending_hibernate(fc.schedules(), now);
+    const std::string status = home_status::hibernate_status_text(pending);
+    draw_text(gfx, status, l.x + w - 20 - measure_text(status, 5), y + 18, 5,
+              pending.count > 0 ? p.accent : p.text_tertiary);
     for (int i = 0; i < home_presets::kPresetCount; ++i) {
       const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 44, preset_w,
                     32);
       draw_preset_button(fc, r, home_presets::kMinuteLabels[i], home_hib_preset_cmd(i));
     }
-    draw_text(gfx, "立即执行（10 秒倒计时）", l.x + 20, y + 84, 1, p.text_secondary, true, 30);
     Button now_hib;
     now_hib.text = "立即休眠";
     now_hib.icon = icons::POWER;
     now_hib.style = BtnStyle::Danger;
-    now_hib.rect = RectF(l.x + w - 20 - 110, y + 84, 110, 30);
+    now_hib.rect = RectF(l.x + 20, y + 84, 110, 30);
     draw_command_button(fc, now_hib, CMD_HOME_NOW_HIB);
+
+    if (pending.count > 0) {
+      Button disarm;
+      disarm.text = pending.count > 1 ? "撤销全部" : "撤销休眠";
+      disarm.style = BtnStyle::Standard;
+      disarm.rect = RectF(l.x + w - 20 - 100, y + 84, 100, 30);
+      disarm.tooltip = pending.count > 1 ? "撤销全部待执行的休眠计划"
+                                         : "撤销待执行的休眠计划，到点不会进入休眠";
+      draw_command_button(fc, disarm, CMD_HOME_HIB_DISARM);
+    }
   }
   y += 140;
 
@@ -149,13 +164,14 @@ void draw_page_home(FrameContext& fc) {
   {
     const int keep_min = wake_keepawake::default_minutes();
     const int keep_remain = fc.keep_awake_remaining_sec();
-    draw_card(gfx, RectF(l.x, y, w, 108));
+    // 比旧版高 36：底部留一行给「保持中倒计时 + 撤销」。卡片高度固定，避免状态切换时
+    // 下面的系统信息卡上下跳动。
+    draw_card(gfx, RectF(l.x, y, w, 144));
     draw_text(gfx, "唤醒后保持电脑不休眠", l.x + 20, y + 12, 2, p.text_primary);
 
-    std::string right = "当前 " + std::to_string(keep_min) + " 分钟";
-    if (keep_remain > 0) right += " · 保持中 剩余 " + fmt_countdown(keep_remain);
-    draw_text(gfx, right, l.x + w - 20 - measure_text(right, 5), y + 16, 5,
-              keep_remain > 0 ? p.accent : p.text_secondary);
+    const std::string current = "当前 " + std::to_string(keep_min) + " 分钟";
+    draw_text(gfx, current, l.x + w - 20 - measure_text(current, 5), y + 16, 5,
+              p.text_secondary);
 
     draw_text(gfx, "定时唤醒到点后阻止系统自动睡眠 / 休眠；对之后布防的唤醒生效",
               l.x + 20, y + 36, 5, p.text_tertiary);
@@ -166,8 +182,21 @@ void draw_page_home(FrameContext& fc) {
       draw_preset_button(fc, r, home_presets::kMinuteLabels[i], home_keep_preset_cmd(i),
                          minutes == keep_min);
     }
+
+    if (keep_remain > 0) {
+      const std::string status = "保持中 · 剩余 " + fmt_countdown(keep_remain);
+      draw_text(gfx, status, l.x + 20, y + 100, 5, p.accent, true, 30);
+      Button disarm;
+      disarm.text = "撤销保持";
+      disarm.style = BtnStyle::Standard;
+      disarm.rect = RectF(l.x + w - 20 - 110, y + 100, 110, 30);
+      disarm.tooltip = "结束本次保持不休眠；之后的唤醒仍按当前时长生效";
+      draw_command_button(fc, disarm, CMD_HOME_KEEP_DISARM);
+    } else {
+      draw_text(gfx, "未保持", l.x + 20, y + 100, 5, p.text_tertiary, true, 30);
+    }
   }
-  y += 116;
+  y += 152;
 
   // ── 系统信息 ──
   draw_card(gfx, RectF(l.x, y, w, 110));

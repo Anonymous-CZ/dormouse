@@ -200,6 +200,10 @@ enum Cmd {
   CMD_HOME_HERO_HIB30 = 19,
   CMD_DISMISS_HIB_WARN = 20,
   CMD_DISMISS_UNCLAIMED = 22,
+  // 3.38.x 主页状态条：撤销待执行的休眠计划 / 撤销当前「唤醒后保持不休眠」窗口。
+  // 两者必须是独立号位，不能借别的命令（否则 hover 与点击会串到另一行）。
+  CMD_HOME_HIB_DISARM = 23,
+  CMD_HOME_KEEP_DISARM = 24,
 
   // 计划中心页（3.14.0 起取代原「计划页」：统一管理电源计划与软件计划）
   CMD_PLANS_NEW = 30,
@@ -402,6 +406,17 @@ inline bool is_home_preset_command(int id) {
   return (id >= kHomeWakePresetCmdBase && id < kHomeWakePresetCmdBase + kHomePresetCount) ||
          (id >= kHomeHibPresetCmdBase && id < kHomeHibPresetCmdBase + kHomePresetCount) ||
          (id >= kHomeKeepPresetCmdBase && id < kHomeKeepPresetCmdBase + kHomePresetCount);
+}
+
+// 主页固定命令（含快捷唤醒 / 快捷休眠 / 保持清醒的预设格段）。
+// dispatch_command 靠它把命中路由到 on_home_command；新增主页按钮漏登记会落到计划中心兜底，
+// 实机表现是「有 hover、点下去没反应」。刻意逐项列出，不用闭区间（区间上界容易随新增命令漂移）。
+inline bool is_home_command(int id) {
+  return id == CMD_HOME_HIB30 || id == CMD_HOME_HIB60 || id == CMD_HOME_HIB120 ||
+         id == CMD_HOME_SET_WAKE || id == CMD_HOME_NOW_HIB || id == CMD_HOME_NOW_SLEEP ||
+         id == CMD_HOME_WAKE_8H || id == CMD_HOME_WAKE_TMR8 || id == CMD_HOME_WAKE_DISARM ||
+         id == CMD_HOME_HERO_HIB30 || id == CMD_DISMISS_HIB_WARN || id == CMD_DISMISS_UNCLAIMED ||
+         id == CMD_HOME_HIB_DISARM || id == CMD_HOME_KEEP_DISARM || is_home_preset_command(id);
 }
 
 // 导航 / 页面归属判定。

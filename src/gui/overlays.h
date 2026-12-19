@@ -57,7 +57,7 @@ void draw_toasts(FrameContext& fc);
 
 // ───────────────────────── 模态对话框 ─────────────────────────
 
-// 遮罩 + Confirm / Grace / Disarm 三种对话框。
+// 遮罩 + Grace / 撤销唤醒 / 撤销休眠 / 升级 / 软件选择 / 时刻选择对话框。
 // Grace 倒计时到期由 window.cpp 的 WM_TIMER 处理，这里只负责绘制。
 void draw_dialog(FrameContext& fc);
 

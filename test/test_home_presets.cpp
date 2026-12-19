@@ -4,7 +4,9 @@
 // 小时——用户点下去才知道错，且错的是数值不是崩溃，肉眼截图完全看不出来。
 #include <cstdio>
 #include <string>
+#include <vector>
 
+#include "gui/home_status.h"
 #include "gui/home_presets.h"
 #include "gui/ui_ids.h"
 
@@ -54,6 +56,58 @@ void test_command_ids() {
   CHECK(!is_settings_command(static_cast<int>(home_wake_preset_cmd(0))) &&
             !is_display_command(static_cast<int>(home_wake_preset_cmd(0))),
         "主页预设命令不被别的页面谓词抢走");
+  CHECK(is_home_command(CMD_HOME_HIB_DISARM) && is_home_command(CMD_HOME_KEEP_DISARM),
+        "撤销休眠 / 撤销保持作息命令都归主页派发");
+  CHECK(is_home_command(CMD_HOME_NOW_HIB) && is_home_command(home_hib_preset_cmd(0)),
+        "主页的立即休眠与预设命令仍归主页派发");
+  CHECK(!is_home_command(CMD_NAV_HOME) && !is_home_command(CMD_DLG_CONFIRM),
+        "主页命令谓词不误收导航或对话框命令");
+  CHECK(!is_settings_command(CMD_HOME_HIB_DISARM) && !is_wake_command(CMD_HOME_HIB_DISARM) &&
+            !is_settings_command(CMD_HOME_KEEP_DISARM) && !is_wake_command(CMD_HOME_KEEP_DISARM),
+        "撤销按钮不会落到设置页 / 唤醒页处理器");
+}
+
+void test_home_status() {
+  const int64_t now = 1000000;
+  using gui::home_status::Pending;
+  CHECK(gui::home_status::hibernate_status_text(Pending{}) == "未计划", "没有休眠计划时显示未计划");
+
+  std::vector<scheduler::ScheduleOut> snap;
+  auto add = [&](const char* action, const char* status, int64_t due) {
+    scheduler::ScheduleOut s;
+    s.action = action;
+    s.status = status;
+    s.due_at_ms = due;
+    snap.push_back(s);
+  };
+  add("hibernate", "scheduled", now + 1200000);
+  add("hibernate", "scheduled", now + 300000);
+  add("hibernate", "fired", now + 1000);
+  add("hibernate", "cancelled", now + 2000);
+  add("sleep", "scheduled", now + 60000);
+  add("wake", "armed", now + 90000);
+
+  const Pending p = gui::home_status::pending_hibernate(snap, now);
+  CHECK(p.count == 2, "只统计未执行的休眠计划，不算睡眠 / 唤醒 / 已执行 / 已取消");
+  CHECK(p.remaining_sec == 300, "倒计时取最早到期的休眠计划（向上取整为整秒）");
+  CHECK(gui::home_status::hibernate_status_text(p) == "已计划 2 条 · 剩余 00:05:00",
+        "状态文案含条数与 HH:MM:SS 倒计时");
+
+  const Pending one = gui::home_status::pending_hibernate(snap, now + 1200000 - 65000);
+  CHECK(one.count == 2 && one.remaining_sec == 0, "计划到点但还没被调度器消费时仍可撤销");
+
+  std::vector<scheduler::ScheduleOut> single;
+  scheduler::ScheduleOut due_now;
+  due_now.action = "hibernate";
+  due_now.status = "scheduled";
+  due_now.due_at_ms = now + 1;
+  single.push_back(due_now);
+  const Pending one_plan = gui::home_status::pending_hibernate(single, now);
+  CHECK(one_plan.count == 1 && one_plan.remaining_sec == 1, "剩一毫秒也向上取整为 1 秒");
+  CHECK(gui::home_status::hibernate_status_text(one_plan) == "已计划 1 条 · 剩余 00:00:01",
+        "单条计划也显示条数与倒计时");
+  CHECK(gui::home_status::hibernate_status_text(Pending{1, 65}) == "已计划 1 条 · 剩余 00:01:05",
+        "分秒进位按整秒展示");
 }
 
 }  // namespace
@@ -61,6 +115,7 @@ void test_command_ids() {
 int main() {
   test_presets();
   test_command_ids();
+  test_home_status();
   if (g_fail != 0) {
     std::printf("%d check(s) failed\n", g_fail);
     return 1;

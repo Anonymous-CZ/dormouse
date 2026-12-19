@@ -104,7 +104,7 @@ struct ScrollState {
 // gui/power_countdown.h（纯函数 + 单测）。
 // PickProgram：计划中心「目标软件」选择弹层。它是**选择器**而非确认框（点一行即选中并关闭），
 // 因此复用同一套模态遮罩与命令通道，但按钮语义不同。
-enum class DlgKind { None, Grace, Disarm, Update, PickProgram, PickTime };
+enum class DlgKind { None, Grace, Disarm, DisarmHibernate, Update, PickProgram, PickTime };
 
 struct DialogState {
   DlgKind kind = DlgKind::None;

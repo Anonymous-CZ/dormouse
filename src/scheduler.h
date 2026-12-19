@@ -226,6 +226,11 @@ class SchedulerApp {
   // 返回撤销的条数（0 = 本来就没有布防）。计划条目保留为 cancelled 作为历史。
   int cancel_wake();
 
+  // 撤销**全部**待执行的休眠计划（主页「撤销休眠」），返回撤销的条数（0 = 本来就没有）。
+  // 只命中 Action::Hibernate 且仍为待执行 / 已布防的条目：睡眠与唤醒计划不受影响，
+  // 已执行 / 已取消的历史保持原样。撤销时会清掉重复日程，避免 tick 把下一次休眠排回来。
+  int cancel_hibernate();
+
   // 快照（供 /api/status、/api/schedules 与计划页）。**按创建时间倒序**：
   // 新建的计划排在最前，已结束的历史同样按此排列。
   std::vector<ScheduleOut> snapshot();

@@ -195,6 +195,18 @@ void on_home_command(Cmd id, UiState& st, scheduler::SchedulerApp& app) {
     case CMD_HOME_WAKE_8H: create_wake(st, app, now_ms() + 8 * 3600000, ""); break;
     case CMD_HOME_WAKE_TMR8: create_wake(st, app, tomorrow_at_0800(), "明早唤醒"); break;
     case CMD_HOME_WAKE_DISARM: st.dialog.kind = DlgKind::Disarm; break;
+    case CMD_HOME_HIB_DISARM: st.dialog.kind = DlgKind::DisarmHibernate; break;
+    case CMD_HOME_KEEP_DISARM:
+      // 只结束当前这次保持清醒窗口；之后布防的唤醒仍按卡片里选中的时长生效。
+      // request_end_keep_awake 只置标志，由调度线程下一拍（≤500ms）撤下内核请求。
+      if (app.keep_awake_active()) {
+        app.request_end_keep_awake();
+        toast_queue().push("已撤销保持不休眠", Tone::Success);
+      } else {
+        toast_queue().push("当前未保持不休眠", Tone::Neutral);
+      }
+      runtime::invalidate();
+      break;
     case CMD_DISMISS_HIB_WARN: st.dismiss_hibernate_warn = true; break;
     case CMD_DISMISS_UNCLAIMED: st.dismiss_unclaimed = true; break;
     default: break;
@@ -1058,6 +1070,19 @@ void on_dialog_command(Cmd id, UiState& st, scheduler::SchedulerApp& app) {
           toast_queue().push("当前没有唤醒定时器", Tone::Caution);
         }
         st.dialog.close();
+      }
+      if (st.dialog.kind == DlgKind::DisarmHibernate) {
+        // 撤销全部待执行的休眠计划（睡眠 / 唤醒及已结束历史不受影响），重复日程一并清掉。
+        const int revoked = app.cancel_hibernate();
+        if (revoked > 0) {
+          toast_queue().push(revoked > 1 ? "已撤销 " + std::to_string(revoked) + " 条休眠计划"
+                                         : "已撤销休眠计划",
+                             Tone::Success);
+        } else {
+          toast_queue().push("当前没有待执行的休眠计划", Tone::Caution);
+        }
+        st.dialog.close();
+        runtime::invalidate();
       }
       break;
     case CMD_DLG_CANCEL:
@@ -1960,11 +1985,7 @@ void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hw
   // 按命令所属区域分派；顺序仅影响可读性，ID 各自唯一
   if (is_nav_command(static_cast<int>(id))) {
     on_nav_command(id, st);
-  } else if (id >= CMD_DISMISS_HIB_WARN && id <= CMD_DISMISS_UNCLAIMED) {
-    on_home_command(id, st, app);
-  } else if (id >= CMD_HOME_HIB30 && id <= CMD_HOME_HERO_HIB30) {
-    on_home_command(id, st, app);
-  } else if (is_home_preset_command(static_cast<int>(id))) {
+  } else if (is_home_command(static_cast<int>(id))) {
     on_home_command(id, st, app);
     // 计划中心：显式列出会随页面增多的固定命令，动态选项（类型 / 触发 / 重复 / 星期 /
     // 软件选择行 / 列表行）统一落到下面的兜底分支 —— 那里同样由 on_plan_center_command

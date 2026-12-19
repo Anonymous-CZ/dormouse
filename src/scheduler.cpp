@@ -360,6 +360,21 @@ int SchedulerApp::cancel_wake() {
   return static_cast<int>(taken.size());
 }
 
+int SchedulerApp::cancel_hibernate() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  int revoked = 0;
+  for (auto& s : schedules_) {
+    if (s.action != Action::Hibernate) continue;
+    if (s.status != Status::Scheduled && s.status != Status::Armed) continue;
+    s.status = Status::Cancelled;
+    // 撤销 = 之后不再自动续排；不清重复标记的话，用户点完撤销下一拍又会被排回来。
+    clear_repeat_locked(s);
+    ++revoked;
+  }
+  if (revoked > 0) ++revision_;
+  return revoked;
+}
+
 std::optional<WakeStatus> SchedulerApp::wake_status() {
   std::lock_guard<std::mutex> lock(mutex_);
   const WakeTimer* best = nullptr;

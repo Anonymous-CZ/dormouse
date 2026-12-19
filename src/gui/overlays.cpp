@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "clock_hm.h"
+#include "gui/home_status.h"
 #include "gui/power_countdown.h"
 #include "gui/tooltip_math.h"
 #include "gui/ui_ids.h"
@@ -423,6 +424,25 @@ void draw_dialog(FrameContext& fc) {
     }
     button("撤销", BtnStyle::Danger, RectF(dx + dw - 200, dy + dh - 52, 92, 34),
            CMD_DLG_CONFIRM);  // 复用 confirm 语义
+    button("取消", BtnStyle::Standard, RectF(dx + dw - 100, dy + dh - 52, 84, 34),
+           CMD_DLG_CANCEL);
+  } else if (st.dialog.kind == DlgKind::DisarmHibernate) {
+    // 从主页「撤销休眠」打开：与撤销唤醒同一套确认框。明确只撤休眠计划，
+    // 不把同页的定时睡眠 / 唤醒计划一起撤掉。
+    const auto pending = home_status::pending_hibernate(fc.schedules(), now_ms());
+    fill_rounded_safe(gfx, RectF(dx + 28, dy + 26, 44, 44), p.caution_soft, 22);
+    draw_icon(gfx, icons::POWER, dx + 50, dy + 48, 22, p.caution);
+    draw_text(gfx, pending.count > 1 ? "撤销全部休眠计划？" : "撤销休眠计划？", dx + 84,
+              dy + 30, 2, p.text_primary);
+    draw_text(gfx,
+              pending.count > 1
+                  ? (std::to_string(pending.count) + " 条待执行的休眠计划将被取消，到点不会进入休眠。")
+                  : "待执行的休眠计划将被取消，到点不会进入休眠。",
+              dx + 84, dy + 56, 1, p.text_secondary);
+    draw_text(gfx, "只撤销休眠计划，不影响睡眠与唤醒计划。", dx + 84, dy + 82, 1,
+              p.text_tertiary);
+    button("撤销", BtnStyle::Danger, RectF(dx + dw - 200, dy + dh - 52, 92, 34),
+           CMD_DLG_CONFIRM);
     button("取消", BtnStyle::Standard, RectF(dx + dw - 100, dy + dh - 52, 84, 34),
            CMD_DLG_CANCEL);
   } else if (st.dialog.kind == DlgKind::Update) {
