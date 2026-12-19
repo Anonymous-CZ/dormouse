@@ -9,6 +9,14 @@ namespace {
 
 int g_fail = 0;
 
+// 夹具写到构建目录（ctest 的运行工作目录）而不是 %TEMP%：
+// 程序镜像位于工作区内时，受限环境不允许进程往 %TEMP% 写文件，于是夹具创建失败、
+// validate_profile 误判「exe 不存在」，导致多条断言假失败。构建目录与测试程序同在
+// 可写区域，测试跑完再清理，无需改动 TEMP 环境变量。
+std::filesystem::path fixture_executable() {
+  return std::filesystem::current_path() / "dormouse-program-store-test.exe";
+}
+
 #define CHECK(condition, name)                                               \
   do {                                                                       \
     if (condition) {                                                         \
@@ -20,7 +28,7 @@ int g_fail = 0;
   } while (0)
 
 program_store::ProgramProfile sample_profile() {
-  const auto executable = std::filesystem::temp_directory_path() / "dormouse-program-store-test.exe";
+  const auto executable = fixture_executable();
   std::ofstream(executable, std::ios::binary | std::ios::trunc).put('\0');
 
   program_store::ProgramProfile profile;
@@ -258,6 +266,8 @@ int main() {
   test_empty_weekday_mask_is_invalid();
   test_repeat_remaining_round_trip();
   test_settings_node_round_trip();
+  std::error_code cleanup_error;
+  std::filesystem::remove(fixture_executable(), cleanup_error);
   if (g_fail == 0) {
     std::printf("\nAll program store tests passed\n");
     return 0;
