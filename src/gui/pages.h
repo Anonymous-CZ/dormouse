@@ -45,6 +45,9 @@ struct StatusChip {
 
 inline StatusChip status_chip(const std::string& status) {
   if (status == "fired") return {"已执行", Tone::Success};
+  // late：到点时机器在睡，没能按时醒过来。**不能**显示成「已执行」——
+  // 用户点过多少次唤醒都只看到「成功」，却发现机器根本没醒（2026-12-19 实机）。
+  if (status == "late") return {"未按时唤醒", Tone::Caution};
   if (status == "cancelled") return {"已取消", Tone::Neutral};
   if (status == "armed") return {"已布防", Tone::Accent};
   if (status == "scheduled") return {"待执行", Tone::Accent};

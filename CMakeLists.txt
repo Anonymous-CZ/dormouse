@@ -58,6 +58,9 @@ set(DORMOUSE_SOURCES
   src/updater.cpp
   src/volume.cpp
   src/display.cpp
+  # 真·RTC 唤醒（3.38.x）：借任务计划程序的「唤醒计算机运行此任务」设置硬件 RTC 闹钟，
+  # 把机器从**休眠（S4）**里叫回来 —— 用户态 waitable timer 只能唤醒睡眠（S3）。
+  src/wake_rtc.cpp
   src/sound_lock.cpp
   # 性能监控采集层（CPU/内存/GPU/温度/风扇；GPU 走运行时动态加载的厂商库）
   src/metrics.cpp
@@ -830,6 +833,35 @@ else()
   target_compile_options(test_wake_repeat PRIVATE -O2 -Wall -static)
 endif()
 
+# 唤醒结果判定单测：wake_outcome.h 只依赖标准库，可独立链接。
+# 钉死「闹钟响过 ≠ 机器醒过来了」这条契约 —— 用户态定时器唤不醒休眠中的机器
+# （到点时内核计时器照样响），错了的表现就是「显示执行成功，机器却没醒」。
+add_executable(test_wake_outcome
+  test/test_wake_outcome.cpp
+)
+target_include_directories(test_wake_outcome PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_wake_outcome PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_wake_outcome PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_wake_outcome PRIVATE -O2 -Wall -static)
+endif()
+
+# RTC 唤醒任务 XML 单测：wake_rtc_xml.h 只拼字符串（timeutil 提供日历换算）。
+# 钉死任务计划程序真正认的那几个要点（WakeToRun / TimeTrigger / 本地墙钟 / 不补跑）——
+# 少一条，任务就注册不上，「到点唤醒机器」静默失效。
+add_executable(test_wake_rtc_xml
+  test/test_wake_rtc_xml.cpp
+  src/timeutil.cpp
+)
+target_include_directories(test_wake_rtc_xml PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_wake_rtc_xml PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_wake_rtc_xml PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_wake_rtc_xml PRIVATE -O2 -Wall -static)
+endif()
+
 # 电源层 Windows 语义单测：set_keep_awake 的幂等 + wake_timer_signaled 的
 # 「到期前 false / 到期后保持 triggered」。这两处是「定时唤醒后保持清醒」唯一的触发依据
 # 与副作用出口，纯逻辑单测覆盖不到，只能建真实的 waitable timer 跑一遍
@@ -856,6 +888,8 @@ add_executable(test_scheduler_keepawake
   src/scheduler.cpp
   src/power.cpp
   src/timeutil.cpp
+  # 调度器默认的 RTC 钩子会调用它（单测传入空钩子，不会真的去动任务计划程序）。
+  src/wake_rtc.cpp
 )
 target_include_directories(test_scheduler_keepawake PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(MSVC)
@@ -874,6 +908,8 @@ add_executable(test_scheduler_repeat
   src/scheduler.cpp
   src/power.cpp
   src/timeutil.cpp
+  # 同上：默认钩子的实现，单测用空钩子顶掉。
+  src/wake_rtc.cpp
 )
 target_include_directories(test_scheduler_repeat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(MSVC)
@@ -1324,6 +1360,8 @@ if(BUILD_TESTING)
   add_test(NAME test_wake_keepawake COMMAND test_wake_keepawake)
   add_test(NAME test_wake_policy COMMAND test_wake_policy)
   add_test(NAME test_wake_repeat COMMAND test_wake_repeat)
+  add_test(NAME test_wake_outcome COMMAND test_wake_outcome)
+  add_test(NAME test_wake_rtc_xml COMMAND test_wake_rtc_xml)
   add_test(NAME test_plan_center_math COMMAND test_plan_center_math)
   add_test(NAME test_power_win COMMAND test_power_win)
   add_test(NAME test_scheduler_keepawake COMMAND test_scheduler_keepawake)

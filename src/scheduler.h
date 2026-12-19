@@ -30,6 +30,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -46,7 +48,12 @@ enum class Action { Hibernate, Sleep, Wake };
 const char* action_str(Action a);
 std::optional<Action> action_parse(const std::string& s);
 
-enum class Status { Scheduled, Armed, Fired, Cancelled };
+// 计划状态。
+//
+// LateFired（3.38.0）：到点时机器在睡，醒来时已经晚了 —— 与 Fired 分开，界面显示
+// 「未按时唤醒」而不是「已执行」。用户态定时器「响过」不等于机器真的醒过来了
+// （休眠时它根本唤不醒机器，见 wake_outcome.h）。
+enum class Status { Scheduled, Armed, Fired, LateFired, Cancelled };
 
 const char* status_str(Status s);
 // 由持久化里的字符串还原状态（plan_host 恢复计划时用）。无法识别返回 nullopt，
@@ -95,12 +102,14 @@ struct Notice {
   enum class Kind {
     Remind,     // 计划进入提前量窗口：到点前 N 秒的那一次提醒
     Executing,  // 即将执行电源动作（紧接着就断电，只能尽力播报）
+    WakeLate,   // 唤醒没按时：机器睡着时到点没醒（用户态定时器唤不醒休眠的机器）
   };
   Kind kind = Kind::Remind;
   Action action = Action::Sleep;
   std::string schedule_id;  // Remind 态用于「取消计划」；Executing 态一般用不到
   std::string label;        // 计划名（可为空）
   int64_t due_at_ms = 0;    // Remind 态：计划到期时刻（浮层要显示剩余秒数）
+  int64_t late_ms = 0;      // 仅 WakeLate 态：比到期时刻晚了多少（文案用）
 };
 
 struct WakeTimer {
@@ -171,7 +180,22 @@ struct ScheduleOut {
 // 共享状态 + 调度 API。所有公开方法线程安全。
 class SchedulerApp {
  public:
-  SchedulerApp(std::string listen, std::string token);
+  // RTC 唤醒任务的操作请求（注册 / 注销 / 清理残留）。
+  //
+  // 为什么要做成可替换的回调：注册动作要拉起 schtasks.exe（几百毫秒），必须放在调度
+  // 线程上，不能占住 UI 线程；而单元测试**绝不能**在真机上留下真的计划任务，更不能
+  // 删掉用户正在用的那些。传 nullptr 表示用默认实现（wake_rtc）；单测传空实现即可。
+  struct RtcRequest {
+    enum class Kind { Arm, Disarm, CleanupStale };
+    Kind kind = Kind::Arm;
+    std::string schedule_id;
+    int64_t due_at_ms = 0;
+    std::vector<std::string> live_ids;  // 仅 CleanupStale 用：仍然有效的唤醒计划 id
+  };
+  // 返回 true 表示成功（注册失败时调度器会撤掉记账并稍后重试）。
+  using RtcHook = std::function<bool(const RtcRequest&)>;
+
+  SchedulerApp(std::string listen, std::string token, RtcHook rtc_hook = nullptr);
 
   // 创建计划。唤醒计划立即布防 RTC —— **追加**一条，不撤销既有布防（多定时器并存）。
   // 失败抛 std::runtime_error。
@@ -299,6 +323,10 @@ class SchedulerApp {
   // 成功时该条转为 Armed，失败返回 false。锁外调用。
   bool retry_wake_arm(const Schedule& entry);
 
+  // 把任务计划程序里的「RTC 唤醒任务」与计划表对齐，并执行挂起的注册 / 注销。
+  // 每拍调用一次（锁内算差异、锁外执行 schtasks）。见 scheduler.cpp 的说明。
+  void sync_rtc_tasks(int64_t now);
+
   std::string listen_;
   std::string token_;
   int64_t start_epoch_ms_;
@@ -307,6 +335,25 @@ class SchedulerApp {
   // 已布防的 RTC 定时器。不变式：与 status == Armed 的唤醒条目一一对应。
   // 它是句柄的唯一持有者，power::release_wake_timer 是唯一释放路径（且每条只释放一次）。
   std::vector<WakeTimer> wakes_;
+  // 待办的「RTC 唤醒任务」注册 / 注销（受 mutex_ 保护，由 tick 排空执行）。
+  // 为什么不直接在建计划时同步做：schtasks.exe 要几百毫秒，占住 UI 线程会明显卡顿；
+  // 而调度线程每 500ms 一拍，排空它不占界面。休眠动作之前会先排空（见 tick）。
+  std::vector<RtcRequest> rtc_ops_;
+  // 已经登记在任务计划程序里的 RTC 唤醒任务：计划 id → 到期时刻。
+  // 每拍按计划表对齐一次（而不是在每个改动点手动同步）：建计划 / 撤销 / 到点收链 /
+  // 重复续排 / 启动恢复都会自动反映过去，漏一处就留下一个「到点把机器叫醒」的残留任务。
+  std::map<std::string, int64_t> rtc_armed_;
+  // RTC 唤醒任务的注册 / 注销入口（可替换；默认走 wake_rtc）。
+  RtcHook rtc_hook_;
+  // 上一次注册失败后的「不要重试到」时刻（epoch 毫秒）。schtasks 失败时别每 500ms
+  // 重试一次（那是既费 CPU 又刷屏的错误），30 秒后再试。
+  int64_t rtc_retry_not_before_ms_ = 0;
+  // 启动后的第一次对齐会顺带清理任务计划程序里的残留任务（进程被强杀等留下的）。
+  bool rtc_cleaned_ = false;
+  // 上一拍 tick 的时刻（epoch 毫秒）。两次 tick 之间若出现远大于拍间隔的空档，说明
+  // 进程被冻结过（机器睡着 / 休眠）；到点那一刻是否落在空档里，就是「到点时机器在不在睡」
+  // 的判据（见 wake_outcome.h）。
+  int64_t last_tick_ms_ = 0;
   // 「唤醒后保持清醒」窗口（受 mutex_ 保护：tick 写、UI 线程经 keep_awake_until_ms() 读）。
   wake_keepawake::Window keep_awake_;
   // 高温守卫的「强制结束保持清醒」请求（UI 线程置、调度线程 tick 消费并落地）。

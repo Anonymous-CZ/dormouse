@@ -45,7 +45,11 @@ void pump(scheduler::SchedulerApp& app, int max_ms) {
 }  // namespace
 
 int main() {
-  scheduler::SchedulerApp app("", "");
+  // 第三个参数是 RTC 唤醒任务的注册 / 注销钩子：这里传空实现 ——
+  // 单测**不能**在真机的任务计划程序里留下真的任务（那会在某个时刻把用户的机器叫醒）。
+  scheduler::SchedulerApp app("", "", [](const scheduler::SchedulerApp::RtcRequest&) {
+    return true;
+  });
 
   // ── A：时长为 0（关闭）时，即使 RTC 到点也不得启动窗口 ──
   wake_keepawake::set_default_minutes(0);

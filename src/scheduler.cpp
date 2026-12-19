@@ -19,6 +19,8 @@
 #include "power.h"
 #include "power_remind.h"
 #include "timeutil.h"
+#include "wake_outcome.h"
+#include "wake_rtc.h"
 
 namespace scheduler {
 
@@ -27,6 +29,11 @@ namespace {
 // 事件队列上限：正常情况下 UI 线程 200ms 排空一次，长度个位数；这里只兜底防无限增长
 // （UI 线程若长时间卡住，宁可丢新事件，也不让调度线程越积越多）。
 constexpr size_t kMaxNotices = 32;
+
+// 两拍之间超过这个空档就认为进程被冻结过（机器睡着 / 休眠）。
+// 调度线程每 500ms 一拍，5s 的空档只可能是被冻结；误判无害（机器其实醒着时判成
+// 「已执行」—— 见 tick 里 0) 步的说明）。
+constexpr int64_t kFreezeGapMs = 5000;
 
 // 必须在持有 mutex_ 时调用。
 void push_notice_locked(std::vector<Notice>& queue, const Notice& n) {
@@ -94,6 +101,8 @@ const char* status_str(Status s) {
       return "armed";
     case Status::Fired:
       return "fired";
+    case Status::LateFired:
+      return "late";
     case Status::Cancelled:
       return "cancelled";
   }
@@ -104,12 +113,109 @@ std::optional<Status> status_parse(const std::string& s) {
   if (s == "scheduled") return Status::Scheduled;
   if (s == "armed") return Status::Armed;
   if (s == "fired") return Status::Fired;
+  if (s == "late") return Status::LateFired;
   if (s == "cancelled") return Status::Cancelled;
   return std::nullopt;
 }
 
-SchedulerApp::SchedulerApp(std::string listen, std::string token)
-    : listen_(std::move(listen)), token_(std::move(token)), start_epoch_ms_(power::now_epoch_ms()) {}
+SchedulerApp::SchedulerApp(std::string listen, std::string token, RtcHook rtc_hook)
+    : listen_(std::move(listen)), token_(std::move(token)), start_epoch_ms_(power::now_epoch_ms()) {
+  if (rtc_hook) {
+    rtc_hook_ = std::move(rtc_hook);
+  } else {
+    // 默认实现：真的去任务计划程序注册 / 注销「唤醒计算机运行此任务」的任务。
+    // 它是**从休眠里回来**的唯一途径（用户态定时器只能唤醒睡眠，见 wake_rtc.h）。
+    rtc_hook_ = [](const RtcRequest& req) {
+      switch (req.kind) {
+        case RtcRequest::Kind::Arm: {
+          std::string error;
+          return wake_rtc::arm(req.schedule_id, req.due_at_ms, power::local_offset_ms(), error);
+        }
+        case RtcRequest::Kind::Disarm:
+          wake_rtc::disarm(req.schedule_id);
+          return true;
+        case RtcRequest::Kind::CleanupStale:
+          wake_rtc::cleanup_stale(req.live_ids);
+          return true;
+      }
+      return true;
+    };
+  }
+}
+
+// 把任务计划程序里的「RTC 唤醒任务」与计划表对齐，并执行挂起的操作。
+//
+// 每拍对齐一次，而不是在每个改动点手动同步：建计划 / 撤销 / 到点收链 / 重复续排 /
+// 启动恢复都会自动反映过去 —— 漏一处就留下一个「到点把机器叫醒」的残留任务（用户会在
+// 某个早已取消的时刻被莫名其妙叫醒）。
+//
+// 锁外执行 schtasks（几百毫秒）；锁内只算差异。
+void SchedulerApp::sync_rtc_tasks(int64_t now) {
+  std::vector<RtcRequest> pending;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    // 期望状态：已布防（Armed）的唤醒计划一一对应一条任务。
+    std::vector<std::pair<std::string, int64_t>> want;
+    std::vector<std::string> live_ids;
+    for (const Schedule& s : schedules_) {
+      if (s.action != Action::Wake) continue;
+      live_ids.push_back(s.id);
+      if (s.status != Status::Armed) continue;
+      want.emplace_back(s.id, s.due_at_ms);
+    }
+    // 启动时清一次残留（进程被强杀等留下的任务）。
+    if (!rtc_cleaned_) {
+      rtc_cleaned_ = true;
+      RtcRequest req;
+      req.kind = RtcRequest::Kind::CleanupStale;
+      req.live_ids = live_ids;
+      pending.push_back(std::move(req));
+    }
+    // 已登记但不再需要 → 注销（含到期时刻变了的情况：先注销旧的再注册新的）。
+    std::vector<std::string> to_disarm;
+    for (const auto& entry : rtc_armed_) {
+      bool keep = false;
+      for (const auto& w : want) {
+        if (w.first == entry.first) {
+          keep = true;
+          break;
+        }
+      }
+      if (keep) continue;
+      to_disarm.push_back(entry.first);
+    }
+    for (const std::string& id : to_disarm) {
+      RtcRequest req;
+      req.kind = RtcRequest::Kind::Disarm;
+      req.schedule_id = id;
+      pending.push_back(std::move(req));
+      rtc_armed_.erase(id);
+    }
+    // 需要但没登记 → 注册（失败时 30 秒后再试，别每拍重试）。
+    const bool may_arm = now >= rtc_retry_not_before_ms_;
+    for (const auto& w : want) {
+      const auto it = rtc_armed_.find(w.first);
+      if (it != rtc_armed_.end() && it->second == w.second) continue;
+      if (!may_arm) continue;
+      RtcRequest req;
+      req.kind = RtcRequest::Kind::Arm;
+      req.schedule_id = w.first;
+      req.due_at_ms = w.second;
+      pending.push_back(std::move(req));
+      rtc_armed_[w.first] = w.second;
+    }
+  }
+  if (!rtc_hook_) return;
+  for (const RtcRequest& req : pending) {
+    const bool ok = rtc_hook_(req);
+    if (req.kind == RtcRequest::Kind::Arm && !ok) {
+      // 注册失败：撤掉记账，30 秒后再试（否则这条计划永远不会有 RTC 唤醒）。
+      std::lock_guard<std::mutex> lock(mutex_);
+      rtc_armed_.erase(req.schedule_id);
+      rtc_retry_not_before_ms_ = power::now_epoch_ms() + 30000;
+    }
+  }
+}
 
 std::string SchedulerApp::next_id() {
   // seq_ 共享计数器，跨线程（tick / 各请求线程）自增必须加锁。
@@ -489,6 +595,11 @@ SchedulerApp::RestoreResult SchedulerApp::restore_plans(std::vector<Schedule> pl
     } else if (p.due_at_ms <= now) {
       // 进程不在场时已经错过：只记账为「已执行」，**绝不补执行电源动作** ——
       // 否则重启瞬间就会突然休眠。唤醒同理：闹钟没响过就是没响过。
+      //
+      // 这里**不**改记「未按时唤醒」：进程不在场时「机器有没有被叫醒」无从得知 ——
+      // RTC 唤醒任务本来就登记在任务计划程序里，程序没开着机器照样能被叫醒，
+      // 「已执行」在这里并不是假话。真正能判定「到点没醒」的是**本进程亲眼看见**的
+      // 那一次（tick 里 0) 步的冻结判定）。
       p.status = Status::Fired;
       ++res.expired;
     } else if (p.action != Action::Wake) {
@@ -577,6 +688,62 @@ std::vector<Notice> SchedulerApp::take_notices() {
 
 void SchedulerApp::tick() {
   const int64_t now = power::now_epoch_ms();
+
+  // 上一拍到这一拍之间的空档：远大于拍间隔就说明进程被冻结过（机器睡着 / 休眠）。
+  // 「到点那一刻是否落在空档里」= 到点时机器在不在睡 —— 这是判定「闹钟响过」到底
+  // 算不算「真的醒过来了」的唯一依据（见 wake_outcome.h）。
+  const int64_t prev_tick = last_tick_ms_;
+  last_tick_ms_ = now;
+
+  // 0) 冻结判定：两拍之间进程被冻结过 = 机器睡着 / 休眠过。到期那一刻落在空档里的
+  //    唤醒计划，在这一拍（≈ 机器真正醒来的时刻）判定这一次到底算不算成功：
+  //    按时醒 → 已执行；晚了 → 未按时唤醒。
+  //
+  //    为什么必须在这里判：用户态定时器「响过」不等于机器醒过来了 —— 休眠时它根本唤不醒
+  //    机器（wake_outcome.h）。2026-12-19 实机：机器带着 10:00 的唤醒计划进入休眠，
+  //    到点时定时器照样响，机器却一直睡到 10:04:40 才被用户手动唤醒，而计划却被记成
+  //    「已执行」—— 用户看到的就是「显示执行成功，机器却没醒」。
+  //
+  //    空档阈值取 5s：调度线程每 500ms 一拍，5s 的空档只可能是被冻结。误判也无害 ——
+  //    机器其实醒着时，到期与醒来相差几秒，仍在容差内，判成「已执行」。
+  if (prev_tick != 0 && now - prev_tick > kFreezeGapMs) {
+    std::vector<Notice> late_notices;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      for (Schedule& s : schedules_) {
+        if (s.action != Action::Wake) continue;
+        if (s.status != Status::Armed) continue;
+        if (s.due_at_ms <= prev_tick || s.due_at_ms > now) continue;  // 不在空档里
+        const bool late =
+            wake_outcome::judge(true, s.due_at_ms, now, wake_outcome::kDefaultGraceMs) ==
+            wake_outcome::Result::Late;
+        // 重复日程不在这里改状态：0.5) 步还要给它续排下一次（状态改了链条就断了），
+        // 只投递一条通知告诉用户「这一次晚了」。
+        if (!wake_repeat::is_repeating(s.repeat_spec())) {
+          s.status = late ? Status::LateFired : Status::Fired;
+          ++revision_;
+        }
+        if (!late) continue;
+        Notice n;
+        n.kind = Notice::Kind::WakeLate;
+        n.action = Action::Wake;
+        n.schedule_id = s.id;
+        n.label = s.label;
+        n.due_at_ms = s.due_at_ms;
+        n.late_ms = wake_outcome::late_ms(true, s.due_at_ms, now);
+        late_notices.push_back(std::move(n));
+      }
+    }
+    for (const Notice& n : late_notices) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      push_notice_locked(notices_, n);
+    }
+  }
+
+  // 0) 把任务计划程序里的「RTC 唤醒任务」与计划表对齐（注册 / 注销 / 清理残留）。
+  //    放在最前面：休眠动作（第 2) 步）之前必须先把 RTC 闹钟登记好 —— 顺序反了就会出现
+  //    「机器已经断电，闹钟才刚登记」的窗口。
+  sync_rtc_tasks(now);
 
   // 0) 「唤醒后保持清醒」：任一 RTC 定时器到点且已触发 → 进入窗口；到期由同一线程清除请求。
   //    判定必须放在下面第 0.5) / 3) 步之前 —— 句柄一旦被换掉或被回收，「闹钟响过」这个事实

@@ -41,7 +41,12 @@ std::string normalize_action(const std::string& s) {
 }
 
 std::string normalize_status(const std::string& s) {
-  if (s == "scheduled" || s == "armed" || s == "fired" || s == "cancelled") return s;
+  // "late"：到点时机器在睡、没按时醒过来（3.38.0 新增，见 wake_outcome.h）。
+  // 它同样是惰性的（不会被 tick 拿去执行电源动作），但要保留 —— 丢掉就又变回
+  // 「已执行」，用户会以为那次唤醒成功过。
+  if (s == "scheduled" || s == "armed" || s == "fired" || s == "late" || s == "cancelled") {
+    return s;
+  }
   return "cancelled";
 }
 

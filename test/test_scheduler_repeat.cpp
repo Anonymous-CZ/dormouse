@@ -126,7 +126,11 @@ bool has_id(const std::vector<std::string>& ids, const std::string& id) {
 }  // namespace
 
 int main() {
-  scheduler::SchedulerApp app("", "");
+  // 第三个参数是 RTC 唤醒任务的注册 / 注销钩子：这里传空实现 ——
+  // 单测**不能**在真机的任务计划程序里留下真的任务（那会在某个时刻把用户的机器叫醒）。
+  scheduler::SchedulerApp app("", "", [](const scheduler::SchedulerApp::RtcRequest&) {
+    return true;
+  });
   wake_keepawake::set_default_minutes(1);
   // 电源动作干跑：本测试会构造「已过期的休眠计划」，绝不能真的让测试机休眠
   //（--debug-no-suspend 用的是同一个开关）。

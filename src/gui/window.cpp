@@ -630,6 +630,16 @@ void drain_scheduler_notices() {
                           : ("计划：" + n.label);
       toast_queue().push(title, Tone::Caution);
       tray::notify(title, detail, tray::NotifyLevel::Alert);
+    } else if (n.kind == scheduler::Notice::Kind::WakeLate) {
+      // 到点时电脑在睡（睡眠 / 休眠），没能按时醒过来：如实报。
+      // 用户态定时器在休眠里唤不醒机器 —— 计划页那条「已执行」是假的（2026-12-19 实机）。
+      const int64_t late_sec = n.late_ms / 1000;
+      char buf[32] = {0};
+      snprintf(buf, sizeof(buf), "%lld 分 %lld 秒", static_cast<long long>(late_sec / 60),
+                static_cast<long long>(late_sec % 60));
+      const std::string title = std::string("唤醒未按时：晚了 ") + buf;
+      toast_queue().push(title, Tone::Caution);
+      tray::notify(title, "到点时电脑处于睡眠/休眠，未能按时唤醒");
     } else {
       // 到点了：调度线程紧接着就断电（先播报再断电，与 execute_power_action 同策略）。
       // 同时清掉在途提醒，否则浮层会对着一条已经执行的计划继续倒数。

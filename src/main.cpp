@@ -256,6 +256,13 @@ int run_cli(int argc, char** argv) {
       updated = true;
       continue;
     }
+    if (arg == "--wake-ack") {
+      // 内部参数：任务计划程序的「唤醒计算机运行此任务」到点后执行本程序时带上。
+      // 真正起作用的是「任务存在且勾了 WakeToRun」这件事本身（只有它才会让系统设置
+      // 硬件 RTC 闹钟）—— 用户态定时器唤不醒休眠中的机器（见 wake_rtc.h）。
+      // 这里立刻退出：不弹窗、不抢单实例锁、不做任何事。
+      return 0;
+    }
     // 带值参数：--xxx=VALUE
     const auto take_value = [&](const char* name) -> std::string {
       const std::string prefix = std::string(name) + "=";

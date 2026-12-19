@@ -77,6 +77,6 @@ SQL 基线为 czblog 旧站的 `20261102080606_input_lock_command.sql`（该迁�
 
 - 原 `dormouse/cpp/CMakeLists.txt` 第 24–101 行列出程序源文件，第 228 行定义目标 `dormouse`。导入项包括目标源码及头文件、`src/app.manifest`、`src/app.rc.in`、`src/version.h`、`src/app.ico`、`third_party/nlohmann/json.hpp` 和已注册测试的源码。配置时生成 `app.rc`、`version_history.h`。有 Python 与 Pillow 时可由 `assets/app.png`、`assets/make_ico.py` 重建图标。第 1120–1167 行注册 48 个 CTest 用例。
 - `src/config_store.cpp` 第 150 行起优先选择漫游应用数据目录下的 `dormouse`，依次回退到本地应用数据、程序目录。第 259 行起在 `config.toml` 缺失时迁移旧 `settings.json`，保留原文件。`src/device_auth.cpp` 第 55 行起使用相同数据目录管理 `device.json`。
-- `src/main.cpp` 第 153 行的单实例标识是 `Local\dormouse.instance.v1`。`src/power.cpp` 第 123–132 行使用无名 Win32 可等待定时器布置唤醒；远控撤销操作按应用计划 ID 查找。
+- `src/main.cpp` 第 153 行的单实例标识是 `Local\dormouse.instance.v1`。`src/power.cpp` 第 123–132 行使用无名 Win32 可等待定时器布置唤醒（用户态定时器只能唤醒**睡眠**）；3.38.0 起另由 `src/wake_rtc.cpp` 在任务计划程序注册「唤醒计算机运行此任务」的任务负责从**休眠**唤醒（任务名 `dormouse-wake-<计划 id>`，计划取消或执行后自动注销，启动时清理残留）；远控撤销操作按应用计划 ID 查找。
 - `src/updater.cpp` 第 35–67 行按前四个数字段比较版本，缺段补零，忽略 `-` 或 `+` 后缀，相等或解析失败时不提示新版。`src/version.h` 第 147 行给出原相对下载地址的默认站点 `https://vue3.czblog.fun`。
 - `src/view/hibernate/index.vue` 第 278、325 行使用服务返回的 C++ 下载地址，缺省时回退到 `/downloads/dormouse.exe`。回滚 C++ 下载时可用上表的 SHA-256 核对旧包。
