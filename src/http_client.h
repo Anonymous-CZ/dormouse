@@ -78,13 +78,26 @@ inline bool process_volume_delivery(Json& session, const Json& command, const st
 // 取 GitHub Releases 的最新发布记录（GET /repos/{repo}/releases/latest）。
 // out_body 为原始 JSON 文本。
 //
-// ETag 条件请求：inout_etag 非空时带 If-None-Match；服务器回 304 时返回 true 且
+// ETag 条件请求：if_none_match 非空时带 If-None-Match；服务器回 304 时返回 true 且
 // out_not_modified 置真、out_body 留空 —— **304 不消耗匿名配额**（实测），因此
-// 24h 一次的自动检查在版本没变时近乎零成本。拿到新 ETag 时写回 inout_etag。
+// 24h 一次的自动检查在版本没变时近乎零成本。
+//
+// **新 ETag 只通过 out_new_etag 返回，不就地写回调用方的缓存**：ETag 前进必须与
+// 「这条记录已成功解析」同时发生，否则 ETag 先行、记录滞后 —— 下一次请求就会拿到
+// 304，客户端于是拿旧记录冒充「云端最新」，跨版本升级就会拿旧版本的体积去核对
+// 新版本的文件（这正是「下载的是最新版的，匹配的版本却不对」的成因）。
 // 仓库地址非法 / 网络失败 / 非 2xx（且非 304）返回 false（out_error 携带摘要）。
-bool github_latest_release(const std::string& repo, std::string& inout_etag,
+bool github_latest_release(const std::string& repo, const std::string& if_none_match,
                            bool& out_not_modified, std::string& out_body,
-                           std::string& out_error);
+                           std::string& out_new_etag, std::string& out_error);
+
+// 取**指定 tag** 的发布记录（GET /repos/{repo}/releases/tags/{tag}），原始 JSON 文本。
+//
+// 用途：下载到的文件版本与发布记录里的版本对不上时（同名资产被后来的版本覆盖、
+// 或记录本身来自旧版本），按**实际下载到的那个版本**重新取一份记录，用它的体积 /
+// 哈希去核对 —— 期望值必须与文件出自同一条记录，否则核对的是另一个版本的数据。
+bool github_release_by_tag(const std::string& repo, const std::string& tag,
+                           std::string& out_body, std::string& out_error);
 
 // 通用 HTTPS 流式下载（升级包）。url 必须是 https 绝对地址；dest 为 UTF-16 目标
 // 路径（已存在则覆盖）。max_bytes 为防御性体积上限；progress(done, total) 在

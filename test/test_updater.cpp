@@ -242,6 +242,60 @@ void test_resolve_download_url() {
         "缺少前导斜杠的相对路径拒绝");
 }
 
+// ── 发布记录缓存的记账规则 ──
+//
+// 防的症状：ETag 前进得比记录快（200 的响应解析失败时）。那样下一次请求会拿到 304，
+// 客户端沿用**旧记录**冒充「云端最新」—— 跨版本升级就会拿旧版本的体积去核对新版本
+// 的文件，表现为「下载的是最新版的，匹配的版本却不对」。
+
+void test_cache_etag_advances_with_record() {
+  updater::ReleaseCache cache;
+  updater::ReleaseInfo record;
+  record.version = "v3.37.0";
+  record.size = 2149376;
+
+  CHECK(updater::absorb_response(cache, false, "E1", &record) == updater::CacheOutcome::UseFresh,
+        "200 且解析成功 -> 用新记录");
+  CHECK(cache.etag == "E1", "解析成功后 ETag 才前进");
+  CHECK(cache.has_record && cache.record.version == "v3.37.0", "缓存里是新记录");
+
+  CHECK(updater::absorb_response(cache, true, "", nullptr) == updater::CacheOutcome::UseCached,
+        "304 -> 沿用缓存里的记录");
+  CHECK(cache.etag == "E1", "304 时 ETag 不动");
+  CHECK(cache.record.version == "v3.37.0", "304 时记录不被覆盖");
+
+  // 解析失败：ETag 与记录都不许前进 —— 否则下一次 304 会把旧记录当成「云端最新」。
+  CHECK(updater::absorb_response(cache, false, "E2", nullptr) == updater::CacheOutcome::Rejected,
+        "200 但解析失败 -> 拒绝");
+  CHECK(cache.etag == "E1", "解析失败时 ETag 不前进");
+  CHECK(cache.record.version == "v3.37.0", "解析失败时记录不被覆盖");
+
+  // 304 但压根没有缓存记录：必须拒绝，不能拿空记录当「云端最新」。
+  updater::ReleaseCache empty;
+  CHECK(updater::absorb_response(empty, true, "", nullptr) == updater::CacheOutcome::Rejected,
+        "304 但没有缓存记录 -> 拒绝");
+}
+
+// ── 期望值与实际下载物的版本对齐 ──
+//
+// 防的症状：拿 A 版本的体积去核对 B 版本的文件。体积 / 哈希只有和文件实际出自的
+// 那条发布记录配套才有意义，否则跨版本升级必然卡在「安装包体积不符」。
+
+void test_align_versions() {
+  using updater::VersionAlign;
+  CHECK(updater::align_versions("v3.37.0", "3.37.0") == VersionAlign::Match, "版本一致");
+  CHECK(updater::align_versions("3.37.0", "3.37.0.0") == VersionAlign::Match,
+        "四段版本与三段视为一致");
+  CHECK(updater::align_versions("v3.37.0", "3.38.0") == VersionAlign::Newer,
+        "文件比记录新（同名资产被新版本覆盖）");
+  CHECK(updater::align_versions("v3.37.0", "3.37.1") == VersionAlign::Newer, "补丁号更大也算新");
+  CHECK(updater::align_versions("v3.37.0", "3.36.0") == VersionAlign::Older,
+        "文件比记录旧（产物被旧版本覆盖）");
+  CHECK(updater::align_versions("v3.37.0", "") == VersionAlign::Unknown, "文件版本读不出来");
+  CHECK(updater::align_versions("", "3.37.0") == VersionAlign::Unknown, "记录没有版本");
+  CHECK(updater::align_versions("latest", "3.37.0") == VersionAlign::Unknown, "非法版本号");
+}
+
 }  // namespace
 
 int main() {
@@ -252,6 +306,8 @@ int main() {
   test_parse_github_release_optional_fields();
   test_parse_github_release_rejects();
   test_resolve_download_url();
+  test_cache_etag_advances_with_record();
+  test_align_versions();
   if (g_fail == 0) {
     std::printf("\n全部升级推送测试通过\n");
     return 0;

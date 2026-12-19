@@ -545,7 +545,9 @@ target_include_directories(test_updater PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
 )
-target_link_libraries(test_updater PRIVATE bcrypt winhttp)
+# version：读 exe 版本资源（GetFileVersionInfoW / VerQueryValueW）必需，updater 用来
+# 核对「下载到的文件到底是哪个版本」，从而把体积 / 哈希的期望值对齐到同一条记录。
+target_link_libraries(test_updater PRIVATE bcrypt winhttp version)
 if(MSVC)
   target_compile_options(test_updater PRIVATE /W4 /utf-8)
   target_compile_definitions(test_updater PRIVATE _CRT_SECURE_NO_WARNINGS)

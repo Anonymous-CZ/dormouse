@@ -64,6 +64,67 @@ bool parse_github_release(const std::string& body, const std::string& asset_name
 // GitHub 通道下资产直链恒为绝对 https，这个函数退化为一道 https 护栏。
 std::string resolve_download_url(const std::string& download_url, const std::string& site_url);
 
+// ---- 发布记录缓存的记账规则（纯逻辑）----
+//
+// 为什么要有这一层：ETag 与「那份记录」必须同时前进。只让 ETag 前进而记录滞后时，
+// 下一次请求会拿到 304，客户端于是沿用**旧记录**冒充「云端最新」—— 跨版本升级时
+// 就会拿旧版本的体积去核对新版本的文件，表现为「下载的是最新版的，匹配的版本却不对」。
+struct ReleaseCache {
+  std::string etag;     // 与 record 同一时刻的响应 ETag（只有 record 更新时才前进）
+  ReleaseInfo record;   // 缓存下来的那条发布记录
+  bool has_record = false;
+};
+
+enum class CacheOutcome {
+  UseCached,  // 304：沿用缓存里的记录（etag 与记录都没动）
+  UseFresh,   // 200 且解析成功：用新记录，etag 同步前进
+  Rejected,   // 304 但没有缓存记录 / 200 但解析失败：记录与 etag 都保持不动
+};
+
+// 把一次响应并入缓存，返回该用哪份记录。parsed 为 nullptr 表示这次解析失败。
+inline CacheOutcome absorb_response(ReleaseCache& cache, bool not_modified,
+                                    const std::string& new_etag, const ReleaseInfo* parsed) {
+  if (not_modified) {
+    return cache.has_record ? CacheOutcome::UseCached : CacheOutcome::Rejected;
+  }
+  if (parsed == nullptr) return CacheOutcome::Rejected;  // 解析失败：etag 不许前进
+  cache.record = *parsed;
+  cache.etag = new_etag;
+  cache.has_record = true;
+  return CacheOutcome::UseFresh;
+}
+
+// ---- 期望值与实际下载物的版本对齐（纯逻辑）----
+//
+// 体积 / 哈希这类期望值只有和「文件实际出自哪条记录」对上才有意义。同名资产
+// （如 dormouse-paired.exe）在不同版本里都叫这个名字，一旦某个地址上的产物被
+// 别的版本覆盖，拿旧记录的体积去核对新文件必然对不上。
+enum class VersionAlign {
+  Match,    // 版本一致：记录里的体积 / 哈希就是这份文件的
+  Newer,    // 文件比记录新：按文件自己的版本重新取一份记录来核对
+  Older,    // 文件比记录旧：地址上的产物被旧版本覆盖了，装上去等于降级
+  Unknown,  // 版本读不出来或不是版本号：按原记录核对（体积 / 哈希仍能兜底）
+};
+
+inline VersionAlign align_versions(const std::string& record_version,
+                                    const std::string& file_version) {
+  int record_nums[4] = {0, 0, 0, 0};
+  int file_nums[4] = {0, 0, 0, 0};
+  if (!parse_version(record_version, record_nums) || !parse_version(file_version, file_nums)) {
+    return VersionAlign::Unknown;
+  }
+  for (int i = 0; i < 4; ++i) {
+    if (file_nums[i] != record_nums[i]) {
+      return file_nums[i] > record_nums[i] ? VersionAlign::Newer : VersionAlign::Older;
+    }
+  }
+  return VersionAlign::Match;
+}
+
+// 读 PE 版本资源里的文件版本（如 "3.37.0"）；读不到返回 false（out_version 不变）。
+// 用途：核对「下载到的文件」到底是哪个版本 —— 版本对不上时，体积 / 哈希就无从谈起。
+bool read_exe_version(const std::wstring& path, std::string& out_version);
+
 // ---- 模块开关 ----
 
 // 升级推送可用（GitHub 仓库与资产名已编译进二进制，且本构建是远控变体）。

@@ -6,11 +6,14 @@
 #include <cctype>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include <windows.h>
+#include <winver.h>
 
 #include "crypto.h"
 #include "http_client.h"
@@ -174,6 +177,43 @@ std::string resolve_download_url(const std::string& download_url, const std::str
   return base + download_url;
 }
 
+// 读 PE 版本资源里的文件版本（如 "3.37.0"）。
+// 为什么需要它：体积 / 哈希这类期望值只有和「文件实际出自哪条发布记录」对上才有
+// 意义。同名资产（dormouse-paired.exe）在每个版本里都叫这个名字，一旦某个地址上
+// 的产物被别的版本覆盖，按旧记录的体积核对新文件必然对不上 —— 先读出文件自己的
+// 版本号，才知道该拿哪条记录去核对。
+// 读不到（文件没有版本资源 / 不是 PE）返回 false，调用方按「版本未知」处理。
+bool read_exe_version(const std::wstring& path, std::string& out_version) {
+  out_version.clear();
+  const DWORD handle_size = GetFileVersionInfoSizeW(path.c_str(), nullptr);
+  if (handle_size == 0) return false;
+  std::vector<unsigned char> buffer(handle_size);
+  if (!GetFileVersionInfoW(path.c_str(), 0, handle_size, buffer.data())) return false;
+  VS_FIXEDFILEINFO* info = nullptr;
+  UINT info_size = 0;
+  if (!VerQueryValueW(buffer.data(), L"\\", reinterpret_cast<LPVOID*>(&info), &info_size) ||
+      info == nullptr || info_size == 0) {
+    return false;
+  }
+  // 版本资源的四段是 major.minor.build.revision，MSVC 把 major/minor 打包在
+  // dwFileVersionMS（高 16 位 major、低 16 位 minor），build/revision 打包在
+  // dwFileVersionLS（高 16 位 build、低 16 位 revision）。
+  const unsigned long major = static_cast<unsigned long>(info->dwFileVersionMS >> 16);
+  const unsigned long minor = static_cast<unsigned long>(info->dwFileVersionMS & 0xFFFF);
+  const unsigned long build = static_cast<unsigned long>(info->dwFileVersionLS >> 16);
+  const unsigned long revision = static_cast<unsigned long>(info->dwFileVersionLS & 0xFFFF);
+  char text[32] = {0};
+  if (revision == 0) {
+    // 本项目的版本号是三段（x.y.z），第四段恒为 0：按三段输出，
+    // 才能与 tag（v3.37.1）以及 DORMOUSE_VERSION 直接对上。
+    std::snprintf(text, sizeof(text), "%lu.%lu.%lu", major, minor, build);
+  } else {
+    std::snprintf(text, sizeof(text), "%lu.%lu.%lu.%lu", major, minor, build, revision);
+  }
+  out_version = text;
+  return true;
+}
+
 // ---- 模块开关 ----
 
 bool enabled() {
@@ -226,9 +266,11 @@ std::atomic<uint64_t> g_progress_total{0};
 // 为什么值得缓存：GitHub 匿名配额只有 60 次/小时/IP，而 304 响应**不消耗配额**。
 // 缓存 ETag 后，版本没变的那些检查（24h 自动检查的大多数）全部走 304，
 // 相当于把配额压力降到接近零；只有真的发了新版才会拿到新 body。
-std::string g_release_etag;
-bool g_release_cached = false;
-ReleaseInfo g_release_cache;
+//
+// ETag 与记录必须**同时**前进：只让 ETag 前进（解析失败时）会让下一次 304 沿用
+// 旧记录冒充「云端最新」，跨版本升级就会拿旧版本的体积去核对新版本的文件。
+// 记账规则见 updater.h 的 absorb_response。
+ReleaseCache g_cache;
 
 // 升级残留清理的重试窗口：0 = 无残留/已放弃，非 0 = 截止时刻（epoch_ms 基准）。
 // 只在 UI 线程读写（updater 工作线程不碰它），见 updater.h 的 tick_cleanup 说明。
@@ -286,35 +328,78 @@ void deliver_install(const InstallOutcome& oc) {
 // 失败返回 false，error 携带原因。ETag 命中（304）时直接复用上次解析结果。
 bool fetch_latest_release(ReleaseInfo& out, std::string& error) {
   std::string body;
+  std::string new_etag;
   bool not_modified = false;
-  if (!http_client::github_latest_release(DORMOUSE_UPDATE_REPO, g_release_etag, not_modified,
-                                         body, error)) {
+  if (!http_client::github_latest_release(DORMOUSE_UPDATE_REPO, g_cache.etag, not_modified,
+                                         body, new_etag, error)) {
     return false;
   }
-  if (not_modified) {
-    // 304：内容与上次一致。不消耗匿名配额，因此这里不重新解析。
-    if (!g_release_cached) {
+  // 先解析，再决定要不要让 ETag 前进：解析失败时 ETag 必须原地不动，否则下一次
+  // 304 会让客户端沿用旧记录，把旧版本当成「云端最新」（见 updater.h 的记账规则）。
+  ReleaseInfo rel;
+  std::string parse_error;
+  bool parsed = false;
+  if (!not_modified) {
+    parsed = parse_github_release(body, DORMOUSE_UPDATE_ASSET, rel, parse_error);
+    if (parsed) {
+      rel.url = resolve_download_url(rel.url, "");
+      if (rel.url.empty()) {
+        // 资产直链不是 https：拒绝安装。不按「无更新」吞掉 —— 这不是「有意停更」，
+        // 而是发布产物有问题，必须让用户看得见。
+        error = "asset download url must be https";
+        return false;
+      }
+    }
+  }
+  const CacheOutcome outcome =
+      absorb_response(g_cache, not_modified, new_etag, parsed ? &rel : nullptr);
+  if (outcome == CacheOutcome::Rejected) {
+    if (not_modified) {
       // 理论上不会发生（首次请求必然 200），但 ETag 是服务端给的，真出现了说明
       // 服务端行为异常 —— 报出来比静默当「无更新」安全。
       error = "release not modified but no cached record";
-      return false;
+    } else {
+      error = parse_error.empty() ? "release parse failed" : parse_error;
     }
-    out = g_release_cache;
-    return true;
-  }
-  ReleaseInfo rel;
-  if (!parse_github_release(body, DORMOUSE_UPDATE_ASSET, rel, error)) return false;
-  rel.url = resolve_download_url(rel.url, "");
-  if (rel.url.empty()) {
-    // 资产直链不是 https：拒绝安装。不按「无更新」吞掉 —— 这不是「有意停更」，
-    // 而是发布产物有问题，必须让用户看得见。
-    error = "asset download url must be https";
     return false;
   }
-  g_release_cache = rel;
-  g_release_cached = true;
-  out = rel;
+  out = g_cache.record;
   return true;
+}
+
+// 按**指定版本**取一条发布记录（GET /releases/tags/{tag}）。
+// 用途：下载到的文件版本与手里的记录对不上时，用它把期望值（体积 / 哈希）换成
+// 实际那个版本的 —— 期望值必须与文件出自同一条记录，否则核对的是另一个版本的数据。
+bool fetch_release_by_version(const std::string& version, ReleaseInfo& out,
+                              std::string& error) {
+  if (version.empty()) {
+    error = "empty version";
+    return false;
+  }
+  // 本仓库的 tag 形如 "v3.37.0"；也兼容不带 v 的写法（两种都试，404 再换下一个）。
+  const std::string candidates[] = {"v" + version, version};
+  std::string last_error;
+  for (const std::string& tag : candidates) {
+    std::string body;
+    if (!http_client::github_release_by_tag(DORMOUSE_UPDATE_REPO, tag, body, last_error)) {
+      continue;
+    }
+    ReleaseInfo rel;
+    std::string parse_error;
+    if (!parse_github_release(body, DORMOUSE_UPDATE_ASSET, rel, parse_error)) {
+      last_error = parse_error;
+      continue;
+    }
+    rel.url = resolve_download_url(rel.url, "");
+    if (rel.url.empty()) {
+      last_error = "asset download url must be https";
+      continue;
+    }
+    out = rel;
+    return true;
+  }
+  error = last_error.empty() ? ("no release record for v" + version) : last_error;
+  return false;
 }
 
 // 一次云端版本检查（工作线程）。
@@ -427,10 +512,55 @@ void perform_install(const ReleaseInfo& cached) {
     return;
   }
 
+  // ── 期望值与「实际下载到的那个版本」对齐 ─────────────────────────────────
+  // 体积 / 哈希只有和文件实际出自的那条记录配套才有意义。同名资产（dormouse-paired.exe）
+  // 在每个版本里都叫这个名字：一旦某个地址上的产物被别的版本覆盖（同名资产被替换），
+  // 手里这条记录描述的就是**另一个版本**，拿它的体积去核对新文件必然对不上 ——
+  // 而报「体积不符」会把人引到「发布记录与产物不一致」这个错误方向上。
+  // 先读下载到的文件自己的版本号：对不上就按实际那个版本重新取一份记录。
+  std::string file_version;
+  if (read_exe_version(new_path, file_version)) {
+    const VersionAlign align = align_versions(rel.version, file_version);
+    if (align == VersionAlign::Newer) {
+      // 文件比记录新：按文件自己的版本重新取记录，用它的体积 / 哈希去核对。
+      ReleaseInfo actual;
+      std::string fetch_error;
+      if (!fetch_release_by_version(file_version, actual, fetch_error)) {
+        oc.error = "下载到的安装包版本为 v" + file_version + "，与发布记录 v" + rel.version +
+                   " 不一致，且取不到 v" + file_version +
+                   " 的发布记录来核对体积与哈希：" + fetch_error +
+                   "（该版本号下的同名资产被换成了别的版本）";
+        DeleteFileW(new_path.c_str());
+        deliver_install(oc);
+        return;
+      }
+      rel.size = actual.size;
+      rel.sha256 = actual.sha256;
+      rel.version = actual.version;
+      oc.release = rel;
+    } else if (align == VersionAlign::Older) {
+      // 文件比记录旧：地址上的产物被旧版本覆盖了，装上去等于降级 —— 中止。
+      oc.error = "下载到的安装包版本为 v" + file_version + "，低于发布记录 v" + rel.version +
+                 "（该地址上的产物已被旧版本覆盖），已中止升级";
+      DeleteFileW(new_path.c_str());
+      deliver_install(oc);
+      return;
+    }
+  }
+
+  // 对齐之后必须重新确认「装上去的确实更新」：文件版本可能已经变了。
+  if (!is_newer_version(rel.version, DORMOUSE_VERSION)) {
+    oc.error = "云端最新版本为 v" + rel.version + "，不高于当前 v" + DORMOUSE_VERSION +
+               "，本次升级已取消，请重新检查更新";
+    DeleteFileW(new_path.c_str());
+    deliver_install(oc);
+    return;
+  }
+
   // 体积校验（发布记录给出期望值时）。
-  // 报错必须把「记录 vs 实际」两个数字都写出来：这个失败几乎总是发布记录的 file_size
-  // 与站点产物不一致（先发记录后换 exe，或反过来换了 exe 没重发记录），只回一句
-  // "size mismatch" 会让运维完全无从下手。
+  // 报错必须把「记录 vs 实际」两个数字都写出来：这个失败几乎总是手里这条记录描述的
+  // 版本与站点上的产物不一致（先发记录后换 exe，或反过来换了 exe 没重发记录），
+  // 只回一句 "size mismatch" 会让运维完全无从下手。
   if (rel.size != 0) {
     uint64_t actual = 0;
     {

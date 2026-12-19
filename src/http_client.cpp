@@ -368,11 +368,12 @@ bool device_rpc(const std::string& name, const nlohmann::json& body, nlohmann::j
 
 // ---- 升级推送 ----
 
-bool github_latest_release(const std::string& repo, std::string& inout_etag,
+bool github_latest_release(const std::string& repo, const std::string& if_none_match,
                            bool& out_not_modified, std::string& out_body,
-                           std::string& out_error) {
+                           std::string& out_new_etag, std::string& out_error) {
   out_not_modified = false;
   out_body.clear();
+  out_new_etag.clear();
   if (repo.empty() || repo.find('/') == std::string::npos) {
     out_error = "update repo is not configured";
     return false;
@@ -390,7 +391,7 @@ bool github_latest_release(const std::string& repo, std::string& inout_etag,
     WinHttpSession session(ep);
     unsigned long status = 0;
     std::string etag;
-    if (!session.get_json(inout_etag, status, out_body, etag)) {
+    if (!session.get_json(if_none_match, status, out_body, etag)) {
       out_error = "network request failed";
       return false;
     }
@@ -406,7 +407,74 @@ bool github_latest_release(const std::string& repo, std::string& inout_etag,
       out_body.clear();
       return false;
     }
-    if (!etag.empty()) inout_etag = etag;
+    // ETag 只在这里**返回**，不写回调用方的缓存：调用方必须在成功解析出记录之后
+    // 才让它前进，否则会出现「ETag 已更新、记录还是旧的」，下一次 304 就把旧记录
+    // 当成「云端最新」（见 http_client.h 的说明）。
+    out_new_etag = etag;
+    return true;
+  } catch (const std::exception& error) {
+    out_error = error.what();
+    return false;
+  }
+}
+
+namespace {
+
+// 路径段百分号编码：tag 里出现空格 / # / ? 等字符时必须转义，否则会截断路径。
+std::string encode_path_segment(const std::string& text) {
+  static const char* kHex = "0123456789ABCDEF";
+  std::string out;
+  for (unsigned char c : text) {
+    const bool unreserved = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                            c == '.' || c == '~';
+    if (unreserved) {
+      out.push_back(static_cast<char>(c));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[c >> 4]);
+      out.push_back(kHex[c & 0x0F]);
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+bool github_release_by_tag(const std::string& repo, const std::string& tag,
+                           std::string& out_body, std::string& out_error) {
+  out_body.clear();
+  if (repo.empty() || repo.find('/') == std::string::npos) {
+    out_error = "update repo is not configured";
+    return false;
+  }
+  if (tag.empty()) {
+    out_error = "release tag is empty";
+    return false;
+  }
+  Endpoint ep;
+  if (!parse_endpoint("https://api.github.com/repos/" + repo + "/releases/tags/" +
+                          encode_path_segment(tag),
+                      ep) ||
+      !ep.secure) {
+    out_error = "invalid update endpoint";
+    return false;
+  }
+  try {
+    WinHttpSession session(ep);
+    unsigned long status = 0;
+    std::string etag;
+    // 不带 If-None-Match：这里要的是「这个 tag 的当前记录」，304 对我们没有意义。
+    if (!session.get_json(std::string(), status, out_body, etag)) {
+      out_error = "network request failed";
+      return false;
+    }
+    if (!is_success_http_status(status)) {
+      out_error = "HTTP " + std::to_string(status);
+      if (!out_body.empty()) out_error += ": " + out_body;
+      out_body.clear();
+      return false;
+    }
     return true;
   } catch (const std::exception& error) {
     out_error = error.what();
