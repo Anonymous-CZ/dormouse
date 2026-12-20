@@ -40,7 +40,21 @@ void draw_page_programs(FrameContext& fc, UiState& st) {
      draw_text(gfx, "软件联动流程", flow_x, y + 14, 2, palette.text_primary);
      draw_text(gfx, "流程名称", flow_x, y + 48, 1, palette.text_secondary);
      edit_fields::draw_frame(fc, "program_flow_name", RectF(flow_x + 72, y + 42, 220, 30));
-     draw_text(gfx, "目标软件：当前软件配置", flow_x + 320, y + 48, 1, palette.text_secondary);
+     std::string target_name = "未选择";
+     {
+       std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
+       for (const auto& profile : st.programs.store.profiles) {
+         if (profile.id == st.programs_page.flow_target_id) {
+           target_name = profile.name;
+           break;
+         }
+       }
+     }
+     draw_text(gfx, "目标软件：" + target_name, flow_x + 320, y + 48, 1, palette.text_secondary);
+     Button target_next{"切换目标", nullptr, BtnStyle::Subtle, true,
+                        RectF(flow_x + 500, y + 42, 90, 30),
+                        "从已添加的软件中切换流程目标"};
+     draw_command_button(fc, target_next, CMD_PROGRAM_FLOW_TARGET_NEXT);
      draw_text(gfx, "触发条件", flow_x, y + 94, 1, palette.text_secondary);
      Button process_trigger{"程序启动", nullptr, st.programs_page.flow_trigger == "process_start" ? BtnStyle::Accent : BtnStyle::Subtle,
                             true, RectF(flow_x + 72, y + 86, 110, 30), "目标程序出现后执行流程"};

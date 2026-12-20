@@ -513,6 +513,7 @@ struct ProgramsPageState {
   bool form_open = false;
   bool flow_open = false;
   std::string flow_name = "流程 1";
+  std::string flow_target_id;
   std::string flow_trigger = "process_start";
   bool flow_apply_volume = true;
   bool flow_apply_brightness = true;

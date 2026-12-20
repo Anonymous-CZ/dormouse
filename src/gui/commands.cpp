@@ -874,18 +874,18 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
     return;
   }
   if (id == CMD_PROGRAM_FLOW) {
-    if (page.selected_id.empty()) {
+    if (page.flow_target_id.empty()) {
       std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
-      if (!st.programs.store.profiles.empty()) page.selected_id = st.programs.store.profiles.front().id;
+      if (!st.programs.store.profiles.empty()) page.flow_target_id = st.programs.store.profiles.front().id;
     }
-    if (page.selected_id.empty()) {
+    if (page.flow_target_id.empty()) {
       toast_queue().push("请先新增软件，再配置联动流程", Tone::Caution);
       return;
     }
     {
       std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
       for (const auto& profile : st.programs.store.profiles) {
-        if (profile.id != page.selected_id) continue;
+        if (profile.id != page.flow_target_id) continue;
         page.automation_volume = std::to_string(profile.automation_volume);
         page.automation_brightness = std::to_string(profile.automation_brightness);
         page.automation_grace = std::to_string(profile.automation_grace_sec);
@@ -904,13 +904,27 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
     runtime::invalidate();
     return;
   }
+  if (id == CMD_PROGRAM_FLOW_TARGET_NEXT) {
+    std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
+    if (st.programs.store.profiles.empty()) return;
+    size_t index = 0;
+    for (size_t i = 0; i < st.programs.store.profiles.size(); ++i) {
+      if (st.programs.store.profiles[i].id == page.flow_target_id) {
+        index = (i + 1) % st.programs.store.profiles.size();
+        break;
+      }
+    }
+    page.flow_target_id = st.programs.store.profiles[index].id;
+    runtime::invalidate();
+    return;
+  }
   if (id == CMD_PROGRAM_FLOW_SAVE) {
     if (auto value = edit_fields::text_of("program_flow_name")) page.flow_name = *value;
     program_store::ProgramProfile profile;
     {
       std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
       const auto it = std::find_if(st.programs.store.profiles.begin(), st.programs.store.profiles.end(),
-                                   [&](const auto& item) { return item.id == page.selected_id; });
+                                    [&](const auto& item) { return item.id == page.flow_target_id; });
       if (it == st.programs.store.profiles.end()) return;
       profile = *it;
     }
