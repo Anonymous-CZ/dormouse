@@ -341,6 +341,9 @@ void create(HWND parent, UiState& st) {
       {"program_window_title", &st.programs_page.window_title,
        "可留空，填了则按窗口标题精确匹配"},
       {"program_graceful_timeout", &st.programs_page.graceful_timeout, "1~30，默认 30"},
+      {"program_flow_volume", &st.programs_page.automation_volume, "0~100，默认 80"},
+      {"program_flow_brightness", &st.programs_page.automation_brightness, "0~100，默认 70"},
+      {"program_flow_delay", &st.programs_page.automation_grace, "秒，默认 120"},
       // 截图页（3.23.0）：保存目录与「让出热键的程序」。目录留空 = 系统「图片」目录，
       // 程序名以 `|` 分隔 —— 两条约定都写在页面下方的小字里（提示语放不进这么长的文案）。
       {"screenshot_save_dir", &st.screenshot.save_dir, "留空 = 系统「图片」目录"},
@@ -574,7 +577,8 @@ void update_visibility(const UiState& st) {
   // 会让它停在最后一次摆放的坐标上，切回首页仍看得见。
   set_visible("screenshot_save_dir", st.page == Page::Screenshot);
   set_visible("screenshot_block_apps", st.page == Page::Screenshot);
-  const bool programs_form = (st.page == Page::Programs && st.programs_page.form_open);
+   const bool programs_form = (st.page == Page::Programs && st.programs_page.form_open);
+   const bool flow_form = (st.page == Page::Programs && st.programs_page.flow_open);
   set_visible("program_name", programs_form);
   set_visible("program_executable_path", programs_form);
   set_visible("program_arguments", programs_form);
@@ -582,6 +586,9 @@ void update_visibility(const UiState& st) {
   set_visible("program_process_name", programs_form);
   set_visible("program_window_title", programs_form);
   set_visible("program_graceful_timeout", programs_form);
+   set_visible("program_flow_volume", programs_form || flow_form);
+   set_visible("program_flow_brightness", programs_form || flow_form);
+   set_visible("program_flow_delay", programs_form || flow_form);
 }
 
 void focus_by_index(int index) {

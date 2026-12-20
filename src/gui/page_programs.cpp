@@ -35,18 +35,33 @@ void draw_page_programs(FrameContext& fc, UiState& st) {
    y += 48;
 
    if (st.programs_page.flow_open) {
-     draw_card(gfx, RectF(layout.x, y, layout.w, 170));
+     draw_card(gfx, RectF(layout.x, y, layout.w, 300));
      const float flow_x = layout.x + 18;
      draw_text(gfx, "软件联动流程", flow_x, y + 14, 2, palette.text_primary);
      draw_text(gfx, "流程 1", flow_x, y + 48, 1, palette.text_primary, true);
      draw_text(gfx, "触发：雷神加速状态变为“加速成功”", flow_x + 70, y + 48, 1,
                palette.text_secondary);
-     draw_text(gfx, "下一步：启动指定游戏", flow_x + 70, y + 76, 1, palette.text_secondary);
-     draw_text(gfx, "延迟：等待游戏进程出现后应用音量、亮度和声音锁；退出后恢复原设置",
-               flow_x + 70, y + 104, 1, palette.text_secondary);
-     draw_text(gfx, "雷神需要保持客户端运行，并允许 dormouse 读取雷神本地日志。首次使用请查看 leigod.log。",
-               flow_x, y + 136, 5, palette.text_tertiary);
-     y += 186;
+     draw_text(gfx, "下一步：启动当前软件配置的游戏", flow_x + 70, y + 76, 1,
+               palette.text_secondary);
+     draw_text(gfx, "等待游戏进程出现后执行：", flow_x, y + 112, 1, palette.text_secondary);
+     draw_text(gfx, "音量（%）", flow_x, y + 146, 1, palette.text_secondary);
+     edit_fields::draw_frame(fc, "program_flow_volume", RectF(flow_x + 72, y + 140, 90, 30));
+     draw_text(gfx, "亮度（%）", flow_x + 180, y + 146, 1, palette.text_secondary);
+     edit_fields::draw_frame(fc, "program_flow_brightness", RectF(flow_x + 252, y + 140, 90, 30));
+     draw_text(gfx, "恢复等待（秒）", flow_x + 370, y + 146, 1, palette.text_secondary);
+     edit_fields::draw_frame(fc, "program_flow_delay", RectF(flow_x + 478, y + 140, 90, 30));
+     draw_text(gfx, "声音锁", flow_x, y + 190, 1, palette.text_secondary);
+     draw_text(gfx, "游戏退出后恢复进入流程前的音量、亮度和声音锁状态", flow_x + 72, y + 190, 1,
+               palette.text_secondary);
+     draw_text(gfx, "雷神客户端必须保持运行。dormouse 只读取雷神日志，不需要把 EXE 放进雷神目录，也不注入雷神。",
+               flow_x, y + 224, 5, palette.text_tertiary);
+     draw_text(gfx, "如果流程没有启动游戏，请把 %APPDATA%\\dormouse\\leigod.log 发给我。",
+               flow_x, y + 248, 5, palette.text_tertiary);
+     Button flow_save{"保存流程", icons::CHECK, BtnStyle::Accent, true,
+                      RectF(layout.x + layout.w - 112, y + 260, 86, 30),
+                      "保存流程 1 的音量、亮度和恢复等待时间"};
+     draw_command_button(fc, flow_save, CMD_PROGRAM_FLOW_SAVE);
+     y += 316;
    }
 
   if (st.programs_page.form_open) {

@@ -873,7 +873,57 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
     return;
   }
   if (id == CMD_PROGRAM_FLOW) {
+    if (page.selected_id.empty()) {
+      std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
+      if (!st.programs.store.profiles.empty()) page.selected_id = st.programs.store.profiles.front().id;
+    }
+    if (page.selected_id.empty()) {
+      toast_queue().push("请先新增软件，再配置联动流程", Tone::Caution);
+      return;
+    }
+    {
+      std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
+      for (const auto& profile : st.programs.store.profiles) {
+        if (profile.id != page.selected_id) continue;
+        page.automation_volume = std::to_string(profile.automation_volume);
+        page.automation_brightness = std::to_string(profile.automation_brightness);
+        page.automation_grace = std::to_string(profile.automation_grace_sec);
+        break;
+      }
+    }
     page.flow_open = !page.flow_open;
+    apply_program_form_fields(st);
+    runtime::invalidate();
+    return;
+  }
+  if (id == CMD_PROGRAM_FLOW_SAVE) {
+    sync_program_form(st);
+    program_store::ProgramProfile profile;
+    {
+      std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
+      const auto it = std::find_if(st.programs.store.profiles.begin(), st.programs.store.profiles.end(),
+                                   [&](const auto& item) { return item.id == page.selected_id; });
+      if (it == st.programs.store.profiles.end()) return;
+      profile = *it;
+    }
+    try {
+      profile.automation_volume = std::stoi(page.automation_volume);
+      profile.automation_brightness = std::stoi(page.automation_brightness);
+      profile.automation_grace_sec = std::stoi(page.automation_grace);
+    } catch (...) {
+      toast_queue().push("流程参数必须是数字", Tone::Danger);
+      return;
+    }
+    profile.automation_enabled = true;
+    profile.automation_sound_lock = true;
+    const auto result = program_host::update_program_profile(st, std::move(profile));
+    if (result.value("status", "") == "ok") {
+      toast_queue().push("软件联动流程已保存", Tone::Success);
+      page.flow_open = false;
+      edit_fields::update_visibility(st);
+    } else {
+      toast_queue().push(result.value("message", "流程保存失败"), Tone::Danger);
+    }
     runtime::invalidate();
     return;
   }
