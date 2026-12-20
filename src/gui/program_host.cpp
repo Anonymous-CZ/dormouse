@@ -1,6 +1,7 @@
 // 已授权软件托管实现。
 #include "gui/program_host.h"
 #include "gui/display_host.h"
+#include "gui/leigod_host.h"
 #include "sound_lock.h"
 
 #include <algorithm>
@@ -35,6 +36,17 @@ void request_automation_restore(UiState& st, const std::string& program_id) {
 }  // namespace
 
 void tick_automations(UiState& st) {
+  std::vector<leigod_host::FallbackProfile> fallback_profiles;
+  {
+    std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
+    for (const auto& profile : st.programs.store.profiles) {
+      if (!profile.enabled || !profile.automation_enabled) continue;
+      fallback_profiles.push_back({profile.executable_path, profile.arguments,
+                                   profile.working_directory, profile.process_name});
+    }
+  }
+  leigod_host::set_fallback_profiles(std::move(fallback_profiles));
+
   std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
   const auto now = now_ms();
   for (const auto& profile : st.programs.store.profiles) {

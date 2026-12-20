@@ -29,6 +29,7 @@ std::mutex g_mutex;
 std::condition_variable g_cv;
 std::thread g_worker;
 bool g_stop = false;
+std::vector<FallbackProfile> g_fallback_profiles;
 
 constexpr int kPollMs = 500;
 constexpr int kPathScanMs = 5000;
@@ -181,6 +182,15 @@ bool process_exists(const std::vector<std::string>& names) {
   return found;
 }
 
+bool launch_executable(const std::wstring& executable, const std::wstring& arguments,
+                       const std::wstring& working_directory) {
+  if (executable.empty()) return false;
+  const HINSTANCE result = ShellExecuteW(
+      nullptr, L"open", executable.c_str(), arguments.empty() ? nullptr : arguments.c_str(),
+      working_directory.empty() ? nullptr : working_directory.c_str(), SW_SHOWNORMAL);
+  return reinterpret_cast<INT_PTR>(result) > 32;
+}
+
 bool launch_game(const std::string& launch_path) {
   const std::wstring command = wide_from_utf8(launch_path);
   if (command.empty()) return false;
@@ -190,13 +200,17 @@ bool launch_game(const std::string& launch_path) {
                    [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
     return value;
   }();
-  const auto result = [&]() -> HINSTANCE {
+  const bool result = [&]() -> bool {
     if (lower_command.find(L"://") != std::wstring::npos) {
-      return ShellExecuteW(nullptr, L"open", command.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      const HINSTANCE launched =
+          ShellExecuteW(nullptr, L"open", command.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      return reinterpret_cast<INT_PTR>(launched) > 32;
     }
     const size_t exe = lower_command.find(L".exe");
     if (exe == std::wstring::npos) {
-      return ShellExecuteW(nullptr, L"open", command.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      const HINSTANCE launched =
+          ShellExecuteW(nullptr, L"open", command.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+      return reinterpret_cast<INT_PTR>(launched) > 32;
     }
     const std::wstring file = trim_quotes(command.substr(0, exe + 4));
     std::wstring arguments = command.substr(exe + 4);
@@ -204,11 +218,76 @@ bool launch_game(const std::string& launch_path) {
       arguments.erase(0, 1);
     }
     const std::wstring directory = std::filesystem::path(file).parent_path().wstring();
-    return ShellExecuteW(nullptr, L"open", file.c_str(),
-                         arguments.empty() ? nullptr : arguments.c_str(),
-                         directory.empty() ? nullptr : directory.c_str(), SW_SHOWNORMAL);
+    return launch_executable(file, arguments, directory);
   }();
-  return reinterpret_cast<INT_PTR>(result) > 32;
+  return result;
+}
+
+std::string filename_utf8(const std::wstring& path) {
+  return std::filesystem::path(path).filename().u8string();
+}
+
+struct LaunchChoice {
+  bool available = false;
+  std::string description;
+  std::wstring executable_path;
+  std::wstring arguments;
+  std::wstring working_directory;
+  std::vector<std::string> processes;
+};
+
+LaunchChoice choose_launch(const leigod_automation::State& state) {
+  LaunchChoice choice;
+  if (!state.launch_path.empty()) {
+    choice.available = true;
+    choice.description = state.launch_path;
+    choice.processes = state.game_processes;
+  }
+
+  std::vector<FallbackProfile> profiles;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    profiles = g_fallback_profiles;
+  }
+  const auto matches = [&](const FallbackProfile& profile) {
+    const std::string expected = lower(profile.process_name.empty()
+                                           ? filename_utf8(profile.executable_path)
+                                           : profile.process_name);
+    return !expected.empty() &&
+           std::find(state.game_processes.begin(), state.game_processes.end(), expected) !=
+               state.game_processes.end();
+  };
+  const FallbackProfile* selected = nullptr;
+  for (const auto& profile : profiles) {
+    if (matches(profile)) {
+      selected = &profile;
+      break;
+    }
+  }
+  if (selected == nullptr && state.game_processes.empty() && profiles.size() == 1) {
+    selected = &profiles.front();
+  }
+  if (selected == nullptr) return choice;
+
+  if (choice.processes.empty()) {
+    choice.processes.push_back(lower(selected->process_name.empty()
+                                         ? filename_utf8(selected->executable_path)
+                                         : selected->process_name));
+  }
+  if (choice.available) return choice;
+  choice.available = true;
+  choice.description = filename_utf8(selected->executable_path);
+  choice.executable_path = selected->executable_path;
+  choice.arguments = selected->arguments;
+  choice.working_directory = selected->working_directory;
+  return choice;
+}
+
+bool launch_choice(const LaunchChoice& choice) {
+  if (!choice.executable_path.empty()) {
+    return launch_executable(choice.executable_path, choice.arguments, choice.working_directory);
+  }
+  return launch_game(choice.description);
 }
 
 bool read_ws_url(const std::wstring& install_dir, std::wstring& url) {
@@ -385,17 +464,18 @@ void worker_main() {
       game_missing_since_ms = 0;
       stop_sent = false;
     }
-    if (!launch_attempted && !state.launch_path.empty() &&
+    const LaunchChoice choice = choose_launch(state);
+    if (!launch_attempted && choice.available &&
         (launch_attempts == 0 || now - last_launch_ms >= kLaunchRetryMs)) {
       ++launch_attempts;
       last_launch_ms = now;
-      launch_attempted = launch_game(state.launch_path);
+      launch_attempted = launch_choice(choice);
       debug_log::append(L"leigod.log",
                         std::string("launch game_id=") + state.game_id +
-                            (launch_attempted ? " ok path=" : " failed path=") + state.launch_path);
+                            (launch_attempted ? " ok path=" : " failed path=") + choice.description);
     }
     if (!launch_attempted || stop_sent) continue;
-    const bool alive = process_exists(state.game_processes);
+    const bool alive = process_exists(choice.processes);
     if (alive) {
       game_seen = true;
       game_missing_since_ms = 0;
@@ -419,6 +499,11 @@ void start() {
   g_stop = false;
   g_worker = std::thread(worker_main);
   debug_log::append(L"leigod.log", "watcher started");
+}
+
+void set_fallback_profiles(std::vector<FallbackProfile> profiles) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_fallback_profiles = std::move(profiles);
 }
 
 void stop() {
