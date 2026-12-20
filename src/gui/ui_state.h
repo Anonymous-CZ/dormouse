@@ -512,6 +512,13 @@ struct ProgramPendingOp {
 struct ProgramsPageState {
   bool form_open = false;
   bool flow_open = false;
+  std::string flow_name = "流程 1";
+  std::string flow_trigger = "process_start";
+  bool flow_apply_volume = true;
+  bool flow_apply_brightness = true;
+  bool flow_apply_sound_lock = true;
+  bool flow_start_target = true;
+  bool flow_stop_leigod = false;
   bool editing = false;
   std::string selected_id;
   std::string name;

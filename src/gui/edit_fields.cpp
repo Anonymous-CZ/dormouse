@@ -341,6 +341,7 @@ void create(HWND parent, UiState& st) {
       {"program_window_title", &st.programs_page.window_title,
        "可留空，填了则按窗口标题精确匹配"},
       {"program_graceful_timeout", &st.programs_page.graceful_timeout, "1~30，默认 30"},
+      {"program_flow_name", &st.programs_page.flow_name, "例如：雷神启动游戏"},
       {"program_flow_volume", &st.programs_page.automation_volume, "0~100，默认 80"},
       {"program_flow_brightness", &st.programs_page.automation_brightness, "0~100，默认 70"},
       {"program_flow_delay", &st.programs_page.automation_grace, "秒，默认 120"},
@@ -585,7 +586,8 @@ void update_visibility(const UiState& st) {
   set_visible("program_working_directory", programs_form);
   set_visible("program_process_name", programs_form);
   set_visible("program_window_title", programs_form);
-  set_visible("program_graceful_timeout", programs_form);
+   set_visible("program_graceful_timeout", programs_form);
+   set_visible("program_flow_name", flow_form);
    set_visible("program_flow_volume", programs_form || flow_form);
    set_visible("program_flow_brightness", programs_form || flow_form);
    set_visible("program_flow_delay", programs_form || flow_form);

@@ -67,10 +67,10 @@ void tick_automations(UiState& st) {
         state, alive, now, static_cast<int64_t>(profile.automation_grace_sec) * 1000, current);
     if (event == program_automation::Event::Enter) {
       display_host::AutomationApply request;
-      request.volume = profile.automation_volume;
-      request.brightness = profile.automation_brightness;
+      if (profile.automation_apply_volume) request.volume = profile.automation_volume;
+      if (profile.automation_apply_brightness) request.brightness = profile.automation_brightness;
       display_host::request_automation_apply(request);
-      if (profile.automation_sound_lock) sound_lock::set_enabled(true);
+      if (profile.automation_apply_sound_lock) sound_lock::set_enabled(true);
     } else if (event == program_automation::Event::Restore && state.snapshot.valid) {
       display_host::AutomationApply request;
       request.volume = state.snapshot.volume;

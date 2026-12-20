@@ -48,7 +48,14 @@ nlohmann::json profile_json(const ProgramProfile& profile) {
           {"gracefulCloseTimeoutSec", profile.graceful_close_timeout_sec},
           {"closeBeforeHibernate", profile.close_before_hibernate},
           {"closeBeforeSleep", profile.close_before_sleep},
-          {"automationEnabled", profile.automation_enabled},
+           {"automationEnabled", profile.automation_enabled},
+           {"automationFlowName", profile.automation_flow_name},
+           {"automationTrigger", profile.automation_trigger},
+           {"automationApplyVolume", profile.automation_apply_volume},
+           {"automationApplyBrightness", profile.automation_apply_brightness},
+           {"automationApplySoundLock", profile.automation_apply_sound_lock},
+           {"automationStartTarget", profile.automation_start_target},
+           {"automationStopLeigod", profile.automation_stop_leigod},
           {"automationVolume", profile.automation_volume},
           {"automationBrightness", profile.automation_brightness},
           {"automationSoundLock", profile.automation_sound_lock},
@@ -167,7 +174,14 @@ Store from_json(const nlohmann::json& value) {
       profile.graceful_close_timeout_sec = item.value("gracefulCloseTimeoutSec", 30);
       profile.close_before_hibernate = item.value("closeBeforeHibernate", false);
       profile.close_before_sleep = item.value("closeBeforeSleep", false);
-      profile.automation_enabled = item.value("automationEnabled", false);
+       profile.automation_enabled = item.value("automationEnabled", false);
+       profile.automation_flow_name = item.value("automationFlowName", "流程 1");
+       profile.automation_trigger = item.value("automationTrigger", "process_start");
+       profile.automation_apply_volume = item.value("automationApplyVolume", true);
+       profile.automation_apply_brightness = item.value("automationApplyBrightness", true);
+       profile.automation_apply_sound_lock = item.value("automationApplySoundLock", true);
+       profile.automation_start_target = item.value("automationStartTarget", true);
+       profile.automation_stop_leigod = item.value("automationStopLeigod", false);
       profile.automation_volume = item.value("automationVolume", 80);
       profile.automation_brightness = item.value("automationBrightness", 70);
       profile.automation_sound_lock = item.value("automationSoundLock", true);

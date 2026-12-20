@@ -861,6 +861,7 @@ void apply_program_form_fields(const UiState& st) {
   edit_fields::set_text("program_process_name", page.process_name);
   edit_fields::set_text("program_window_title", page.window_title);
   edit_fields::set_text("program_graceful_timeout", page.graceful_timeout);
+  edit_fields::set_text("program_flow_name", page.flow_name);
 }
 
 void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
@@ -888,6 +889,13 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
         page.automation_volume = std::to_string(profile.automation_volume);
         page.automation_brightness = std::to_string(profile.automation_brightness);
         page.automation_grace = std::to_string(profile.automation_grace_sec);
+        page.flow_name = profile.automation_flow_name;
+        page.flow_trigger = profile.automation_trigger;
+        page.flow_apply_volume = profile.automation_apply_volume;
+        page.flow_apply_brightness = profile.automation_apply_brightness;
+        page.flow_apply_sound_lock = profile.automation_apply_sound_lock;
+        page.flow_start_target = profile.automation_start_target;
+        page.flow_stop_leigod = profile.automation_stop_leigod;
         break;
       }
     }
@@ -897,7 +905,7 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
     return;
   }
   if (id == CMD_PROGRAM_FLOW_SAVE) {
-    sync_program_form(st);
+    if (auto value = edit_fields::text_of("program_flow_name")) page.flow_name = *value;
     program_store::ProgramProfile profile;
     {
       std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
@@ -915,7 +923,14 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
       return;
     }
     profile.automation_enabled = true;
-    profile.automation_sound_lock = true;
+    profile.automation_flow_name = page.flow_name.empty() ? "流程 1" : page.flow_name;
+    profile.automation_trigger = page.flow_trigger;
+    profile.automation_apply_volume = page.flow_apply_volume;
+    profile.automation_apply_brightness = page.flow_apply_brightness;
+    profile.automation_apply_sound_lock = page.flow_apply_sound_lock;
+    profile.automation_start_target = page.flow_start_target;
+    profile.automation_stop_leigod = page.flow_stop_leigod;
+    profile.automation_sound_lock = page.flow_apply_sound_lock;
     const auto result = program_host::update_program_profile(st, std::move(profile));
     if (result.value("status", "") == "ok") {
       toast_queue().push("软件联动流程已保存", Tone::Success);
@@ -933,6 +948,21 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
     edit_fields::update_visibility(st);
     return;
   }
+  if (id == CMD_PROGRAM_FLOW_TRIGGER_PROCESS) {
+    page.flow_trigger = "process_start";
+    runtime::invalidate();
+    return;
+  }
+  if (id == CMD_PROGRAM_FLOW_TRIGGER_LEIGOD) {
+    page.flow_trigger = "leigod_success";
+    runtime::invalidate();
+    return;
+  }
+  if (id == CMD_PROGRAM_FLOW_TOGGLE_VOLUME) { page.flow_apply_volume = !page.flow_apply_volume; return; }
+  if (id == CMD_PROGRAM_FLOW_TOGGLE_BRIGHTNESS) { page.flow_apply_brightness = !page.flow_apply_brightness; return; }
+  if (id == CMD_PROGRAM_FLOW_TOGGLE_SOUND) { page.flow_apply_sound_lock = !page.flow_apply_sound_lock; return; }
+  if (id == CMD_PROGRAM_FLOW_TOGGLE_START) { page.flow_start_target = !page.flow_start_target; return; }
+  if (id == CMD_PROGRAM_FLOW_TOGGLE_STOP_LEIGOD) { page.flow_stop_leigod = !page.flow_stop_leigod; return; }
   if (id == CMD_PROGRAM_SELECT) {
     const auto selected = program_picker::pick_executable(hwnd);
     if (!selected) return;  // 用户取消：一个字段都不动，也不弹提示
@@ -2057,7 +2087,7 @@ void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hw
     // 含远程能力 63–67。不要改回 `<= CMD_SET_CHECK_UPDATE`：那个上界把它们漏给计划中心，
     // 表现就是设置页「远程能力」开关有 hover、点击没反应。
     on_settings_command(id, st, hwnd);
-  } else if (id >= CMD_PROGRAM_NEW && id <= CMD_PROGRAM_TOGGLE_AUTOMATION_SOUND) {
+  } else if (id >= CMD_PROGRAM_NEW && id <= CMD_PROGRAM_FLOW_TOGGLE_STOP_LEIGOD) {
     on_programs_command(id, st, hwnd);
   } else if (is_program_row_cmd(static_cast<int>(id))) {
     on_program_row_command(id, st);

@@ -50,6 +50,13 @@ struct ProgramProfile {
   bool close_before_sleep = false;
   // 游戏联动第一版：检测到进程后应用并在退出后恢复系统设置。
   bool automation_enabled = false;
+  std::string automation_flow_name = "流程 1";
+  std::string automation_trigger = "process_start";  // process_start / leigod_success
+  bool automation_apply_volume = true;
+  bool automation_apply_brightness = true;
+  bool automation_apply_sound_lock = true;
+  bool automation_start_target = true;
+  bool automation_stop_leigod = false;
   int automation_volume = 80;
   int automation_brightness = 70;
   bool automation_sound_lock = true;
