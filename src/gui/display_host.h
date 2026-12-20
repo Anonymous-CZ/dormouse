@@ -35,6 +35,7 @@ enum class ReqKind {
   Refresh,        // 读真值：主音量 + 静音 + 逐屏亮度
   SetVolume,      // arg = 0~100
   ToggleMute,     // 静音开关（新状态由 volume 层返回）
+  SetMute,        // arg = 1 静音 / 0 取消静音
   SetBrightness,  // arg = 0~100，monitor_index = -1 表示全部屏
   MonitorOff,
   MonitorOn,
@@ -61,6 +62,17 @@ enum class ReqKind {
   // 按 (index → 百分比) 批量写回亮度（3.19.0 的闲置恢复）。
   // 必须成批下发：apply 槽是覆盖式的，连发 N 次 SetBrightness 只会留下最后一次。
   RestoreBrightness,
+  ApplyAutomation,
+};
+
+// 游戏联动的一次批量系统设置操作。所有字段在工作线程内按固定顺序执行，
+// 避免覆盖式操作槽让「音量 → 亮度 → 静音」只剩最后一项。
+struct AutomationApply {
+  int volume = -1;  // -1 = 不修改
+  bool set_muted = false;
+  bool muted = false;
+  int brightness = -1;  // >=0 = 把所有支持的屏设为该百分比
+  std::vector<std::pair<int, int>> restore_brightness;  // index → 百分比
 };
 
 // 一次执行的结果（值语义）。
@@ -186,6 +198,9 @@ uint64_t request_probe_activity(bool allow_powercfg);
 
 // 请求按 (monitor index → 百分比) 批量写回亮度。空列表时返回 0（不入队）。
 uint64_t request_restore_brightness(const std::vector<std::pair<int, int>>& levels);
+
+// 请求一次游戏联动批处理。返回值语义同 request_apply()。
+uint64_t request_automation_apply(const AutomationApply& request);
 
 // UI 线程取走结果。无结果返回 false（不阻塞、不等待）。
 bool take(Snapshot& out);

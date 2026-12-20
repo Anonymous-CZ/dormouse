@@ -107,6 +107,8 @@ set(DORMOUSE_SOURCES
   src/gui/power_alert.cpp
   src/gui/osd.cpp
   src/gui/idle_watch.cpp
+  # 雷神本地联动：加速成功后启动游戏，游戏退出后停止当前加速会话
+  src/gui/leigod_host.cpp
   # 性能监控（3.20.0）：采样宿主 + 页面 + 高温守卫 + 贴底悬浮条
   src/gui/metrics_host.cpp
   src/gui/page_metrics.cpp
@@ -1335,6 +1337,27 @@ else()
 endif()
 
 if(BUILD_TESTING)
+  # 雷神日志解析单测：防止 start-acc 被误当成加速成功，也防止丢掉 game_process
+  # 导致游戏退出后无法停止当前雷神会话。
+  add_executable(test_leigod_automation_math test/test_leigod_automation_math.cpp)
+  target_include_directories(test_leigod_automation_math PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+  if(MSVC)
+    target_compile_options(test_leigod_automation_math PRIVATE /W4 /utf-8)
+    target_compile_definitions(test_leigod_automation_math PRIVATE _CRT_SECURE_NO_WARNINGS)
+  else()
+    target_compile_options(test_leigod_automation_math PRIVATE -O2 -Wall -Wextra -static)
+  endif()
+  add_test(NAME test_leigod_automation_math COMMAND test_leigod_automation_math)
+
+  add_executable(test_program_automation_math test/test_program_automation_math.cpp)
+  target_include_directories(test_program_automation_math PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  if(MSVC)
+    target_compile_options(test_program_automation_math PRIVATE /W4 /utf-8)
+  else()
+    target_compile_options(test_program_automation_math PRIVATE -O2 -Wall -static)
+  endif()
+  add_test(NAME test_program_automation_math COMMAND test_program_automation_math)
   add_test(NAME test_timeutil COMMAND test_timeutil)
   add_test(NAME test_screenshot_math COMMAND test_screenshot_math)
   add_test(NAME test_screenshot_naming COMMAND test_screenshot_naming)

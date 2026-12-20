@@ -72,6 +72,8 @@ void mark_schedules_changed(UiState& st);
 // 原先每条到期计划内部各落盘一次（读文件 + JSON 解析 + dump + 写文件），
 // 同一拍多条到期时磁盘 IO 翻 N 倍。
 void run_due_program_schedules(UiState& st);
+// 进程联动：在 UI 心跳中只做枚举与状态机，系统设置写入统一入 display_host 队列。
+void tick_automations(UiState& st);
 
 // 心跳用摘要（is_alive 系统调用在锁外逐个执行）。
 nlohmann::json program_control_summary(UiState& st);

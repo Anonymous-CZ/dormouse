@@ -43,6 +43,7 @@ struct ApplyRequest {
   bool allow_powercfg = true;
   // 批量亮度写回的载荷（index → 百分比）。只有 RestoreBrightness 用。
   std::vector<std::pair<int, int>> levels;
+  AutomationApply automation;
   uint64_t seq = 0;  // 入队时分配的请求序号，原样写回结果
 };
 
@@ -175,6 +176,21 @@ Snapshot do_toggle_mute() {
   return s;
 }
 
+Snapshot do_set_mute(bool muted) {
+  Snapshot s = make_base(ReqKind::SetMute);
+  s.ok = volume::set_master_mute(muted);
+  if (!s.ok) {
+    s.error = "设置静音状态失败（无可用音频设备）";
+    return s;
+  }
+  int cur = 0;
+  bool actual = muted;
+  s.volume_ok = volume::get_master_volume(cur, actual);
+  s.volume = cur;
+  s.muted = actual;
+  return s;
+}
+
 Snapshot do_set_brightness(int percent, int monitor_index) {
   Snapshot s = make_base(ReqKind::SetBrightness);
   // percent 是界面百分比（0~100）；display::set_brightness 也按百分比入参、
@@ -271,6 +287,52 @@ Snapshot do_restore_brightness(const std::vector<std::pair<int, int>>& levels) {
   return s;
 }
 
+Snapshot do_apply_automation(const AutomationApply& request) {
+  Snapshot s = make_base(ReqKind::ApplyAutomation);
+  bool ok = true;
+  std::string error;
+
+  if (request.volume >= 0) {
+    const bool volume_ok = volume::set_master_volume(request.volume);
+    ok = volume_ok && ok;
+    if (!volume_ok && error.empty()) error = "联动音量设置失败（无可用音频设备）";
+  }
+  if (request.set_muted) {
+    const bool mute_ok = volume::set_master_mute(request.muted);
+    ok = mute_ok && ok;
+    if (!mute_ok && error.empty()) error = "联动静音状态设置失败（无可用音频设备）";
+  }
+
+  if (request.brightness >= 0) {
+    s.monitors = display::set_brightness(request.brightness, -1);
+    s.has_monitors = true;
+    const bool brightness_ok = display::any_brightness_supported(s.monitors);
+    ok = brightness_ok && ok;
+    if (!brightness_ok && error.empty()) error = "联动亮度设置失败（当前显示器不支持）";
+  } else if (!request.restore_brightness.empty()) {
+    s.has_monitors = true;
+    s.monitors_partial = true;
+    for (const auto& entry : request.restore_brightness) {
+      const auto written = display::set_brightness(entry.second, entry.first);
+      s.monitors.insert(s.monitors.end(), written.begin(), written.end());
+    }
+    const bool brightness_ok = display::any_brightness_supported(s.monitors);
+    ok = brightness_ok && ok;
+    if (!brightness_ok && error.empty()) error = "联动亮度恢复失败（当前显示器不支持）";
+  }
+
+  int cur = 0;
+  bool muted = false;
+  if (volume::get_master_volume(cur, muted)) {
+    s.volume_ok = true;
+    s.volume = cur;
+    s.muted = muted;
+  }
+  s.ok = ok;
+  if (!ok) s.error = error.empty() ? "联动设置失败" : error;
+  return s;
+}
+
 Snapshot do_monitor_off() {
   Snapshot s = make_base(ReqKind::MonitorOff);
   s.ok = display::monitor_off();
@@ -339,12 +401,15 @@ Snapshot do_set_session(ReqKind kind, int arg, uint32_t pid, const std::string& 
 
 Snapshot run_apply(ReqKind kind, int arg, int monitor_index, uint32_t pid,
                    const std::string& session_id, bool allow_powercfg,
-                   const std::vector<std::pair<int, int>>& levels) {
+                   const std::vector<std::pair<int, int>>& levels,
+                   const AutomationApply& automation) {
   switch (kind) {
     case ReqKind::SetVolume: return do_set_volume(arg);
     case ReqKind::ToggleMute: return do_toggle_mute();
+    case ReqKind::SetMute: return do_set_mute(arg != 0);
     case ReqKind::SetBrightness: return do_set_brightness(arg, monitor_index);
     case ReqKind::RestoreBrightness: return do_restore_brightness(levels);
+    case ReqKind::ApplyAutomation: return do_apply_automation(automation);
     case ReqKind::ProbeActivity: return do_probe_activity(allow_powercfg);
     case ReqKind::MonitorOff: return do_monitor_off();
     case ReqKind::MonitorOn: return do_monitor_on();
@@ -378,6 +443,7 @@ void worker_main() {
     std::string session_id;
     bool allow_powercfg = true;
     std::vector<std::pair<int, int>> levels;
+    AutomationApply automation;
     uint64_t seq = 0;
     bool is_apply = false;
     bool idle_tick = false;
@@ -401,6 +467,7 @@ void worker_main() {
           session_id = g_apply.session_id;  // 拷贝一份再出锁：g_apply 会被下一次入队覆盖
           allow_powercfg = g_apply.allow_powercfg;
           levels = g_apply.levels;  // 拷贝一份再出锁：g_apply 会被下一次入队覆盖
+          automation = g_apply.automation;
           seq = g_apply.seq;
           is_apply = true;
         } else {
@@ -436,7 +503,8 @@ void worker_main() {
       snap.seq = ++g_req_seq;
     } else {
       // 锁外执行系统调用：DDC/CI 可能阻塞数百毫秒，holding 锁会让 UI 的入队被卡住。
-      snap = is_apply ? run_apply(kind, arg, monitor_index, pid, session_id, allow_powercfg, levels)
+      snap = is_apply ? run_apply(kind, arg, monitor_index, pid, session_id, allow_powercfg, levels,
+                                  automation)
                       : run_refresh(kind);
       snap.seq = seq;  // 回投产生它的请求序号（新鲜度判定的唯一依据）
     }
@@ -578,6 +646,18 @@ uint64_t request_restore_brightness(const std::vector<std::pair<int, int>>& leve
   g_apply = ApplyRequest{};
   g_apply.kind = ReqKind::RestoreBrightness;
   g_apply.levels = levels;
+  g_apply.seq = ++g_req_seq;
+  g_has_apply = true;
+  g_cv.notify_all();
+  return g_apply.seq;
+}
+
+uint64_t request_automation_apply(const AutomationApply& request) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_worker.joinable()) return 0;
+  g_apply = ApplyRequest{};
+  g_apply.kind = ReqKind::ApplyAutomation;
+  g_apply.automation = request;
   g_apply.seq = ++g_req_seq;
   g_has_apply = true;
   g_cv.notify_all();

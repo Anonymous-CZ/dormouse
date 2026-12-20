@@ -815,11 +815,13 @@ bool text_blank(const std::string& text) {
 void sync_program_form(UiState& st) {
   const char* names[] = {"program_name", "program_executable_path", "program_arguments",
                          "program_working_directory", "program_process_name",
-                         "program_window_title", "program_graceful_timeout"};
+                         "program_window_title", "program_graceful_timeout", "program_automation_volume",
+                         "program_automation_brightness", "program_automation_grace"};
   std::string* values[] = {&st.programs_page.name, &st.programs_page.executable_path,
                            &st.programs_page.arguments, &st.programs_page.working_directory,
                            &st.programs_page.process_name, &st.programs_page.window_title,
-                           &st.programs_page.graceful_timeout};
+                           &st.programs_page.graceful_timeout, &st.programs_page.automation_volume,
+                           &st.programs_page.automation_brightness, &st.programs_page.automation_grace};
   for (size_t i = 0; i < std::size(names); ++i) {
     if (auto value = edit_fields::text_of(names[i])) *values[i] = *value;
   }
@@ -839,6 +841,13 @@ program_store::ProgramProfile form_profile(const UiState& st) {
   profile.force_terminate_after_close = st.programs_page.force_terminate;
   profile.close_before_hibernate = st.programs_page.close_before_hibernate;
   profile.close_before_sleep = st.programs_page.close_before_sleep;
+  profile.automation_enabled = st.programs_page.automation_enabled;
+  profile.automation_sound_lock = st.programs_page.automation_sound_lock;
+  try {
+    profile.automation_volume = std::stoi(st.programs_page.automation_volume);
+    profile.automation_brightness = std::stoi(st.programs_page.automation_brightness);
+    profile.automation_grace_sec = std::stoi(st.programs_page.automation_grace);
+  } catch (...) {}
   try {
     profile.graceful_close_timeout_sec = std::stoi(st.programs_page.graceful_timeout);
   } catch (...) {
@@ -860,6 +869,9 @@ void apply_program_form_fields(const UiState& st) {
   edit_fields::set_text("program_process_name", page.process_name);
   edit_fields::set_text("program_window_title", page.window_title);
   edit_fields::set_text("program_graceful_timeout", page.graceful_timeout);
+  edit_fields::set_text("program_automation_volume", page.automation_volume);
+  edit_fields::set_text("program_automation_brightness", page.automation_brightness);
+  edit_fields::set_text("program_automation_grace", page.automation_grace);
 }
 
 void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
@@ -917,6 +929,8 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
   else if (id == CMD_PROGRAM_TOGGLE_FORCE) page.force_terminate = !page.force_terminate;
   else if (id == CMD_PROGRAM_TOGGLE_HIBERNATE) page.close_before_hibernate = !page.close_before_hibernate;
   else if (id == CMD_PROGRAM_TOGGLE_SLEEP) page.close_before_sleep = !page.close_before_sleep;
+  else if (id == CMD_PROGRAM_TOGGLE_AUTOMATION) page.automation_enabled = !page.automation_enabled;
+  else if (id == CMD_PROGRAM_TOGGLE_AUTOMATION_SOUND) page.automation_sound_lock = !page.automation_sound_lock;
 }
 
 // 3.14.0：原「关闭规则」区块（新建 / 保存 / 取消 / 删除四个命令 + 一整段掩码反推逻辑）
@@ -942,6 +956,11 @@ void open_program_editor(UiState& st, int row) {
   page.force_terminate = profile.force_terminate_after_close;
   page.close_before_hibernate = profile.close_before_hibernate;
   page.close_before_sleep = profile.close_before_sleep;
+  page.automation_enabled = profile.automation_enabled;
+  page.automation_sound_lock = profile.automation_sound_lock;
+  page.automation_volume = std::to_string(profile.automation_volume);
+  page.automation_brightness = std::to_string(profile.automation_brightness);
+  page.automation_grace = std::to_string(profile.automation_grace_sec);
   page.error.clear();
   apply_program_form_fields(st);
 }
@@ -2001,7 +2020,7 @@ void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hw
     // 含远程能力 63–67。不要改回 `<= CMD_SET_CHECK_UPDATE`：那个上界把它们漏给计划中心，
     // 表现就是设置页「远程能力」开关有 hover、点击没反应。
     on_settings_command(id, st, hwnd);
-  } else if (id >= CMD_PROGRAM_NEW && id <= CMD_PROGRAM_SELECT) {
+  } else if (id >= CMD_PROGRAM_NEW && id <= CMD_PROGRAM_TOGGLE_AUTOMATION_SOUND) {
     on_programs_command(id, st, hwnd);
   } else if (is_program_row_cmd(static_cast<int>(id))) {
     on_program_row_command(id, st);

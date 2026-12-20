@@ -60,6 +60,7 @@
 #include "gui/osd.h"
 #include "gui/bright_schedule_host.h"
 #include "gui/idle_watch.h"
+#include "gui/leigod_host.h"
 #include "gui/power_countdown.h"
 #include "gui/program_host.h"
 #include "program_store.h"
@@ -1888,6 +1889,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 放在本拍靠前位置，早于下面的 Grace 到期处理，避免同拍内事件顺序反直觉。
       drain_scheduler_notices();
       program_host::run_due_program_schedules(g_ui);
+      program_host::tick_automations(g_ui);
       // 软件控制页在途请求兜底：结果久不回（工作线程异常 / 消息丢失）时解除按钮禁用，
       // 否则「启动中 / 关闭中」会把该行永久锁死。正常路径不会命中这里。
       if (program_host::expire_pending(g_ui) > 0) {
@@ -2422,6 +2424,8 @@ int run(GuiContext ctx) {
   // 软件控制页启停后台执行器：优雅关闭最长等 graceful_close_timeout_sec（默认 30s）、
   // 提权启动要等 UAC，UI 线程绝不直接调用（见 program_runner.h 的线程模型）。
   program_runner::start(hwnd, kMsgProgramResult);
+  // 雷神联动：日志读取、游戏启动、游戏退出检测和 SDK 停止命令全部在后台线程。
+  leigod_host::start();
 
   // --updated：由升级后的新进程启动时带上，给用户一次「升级成功」的确认反馈
   if (ctx.updated) {
@@ -2525,6 +2529,7 @@ int run(GuiContext ctx) {
     runtime::claim_event = nullptr;
   }
   updater::stop_worker();  // 下载在数据块之间检查停止标志，join 不会长时间阻塞
+  leigod_host::stop();
   // 声音锁线程：先停它再停 display_host —— 它退出时会把压过的会话音量写回基准值，
   // 必须赶在 COM（CoUninitialize）与 GDI+ 反初始化之前完成，否则可能留下半音量的会话。
   sound_lock::stop();

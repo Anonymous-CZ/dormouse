@@ -48,6 +48,11 @@ nlohmann::json profile_json(const ProgramProfile& profile) {
           {"gracefulCloseTimeoutSec", profile.graceful_close_timeout_sec},
           {"closeBeforeHibernate", profile.close_before_hibernate},
           {"closeBeforeSleep", profile.close_before_sleep},
+          {"automationEnabled", profile.automation_enabled},
+          {"automationVolume", profile.automation_volume},
+          {"automationBrightness", profile.automation_brightness},
+          {"automationSoundLock", profile.automation_sound_lock},
+          {"automationGraceSec", profile.automation_grace_sec},
           {"configRevision", profile.config_revision}};
 }
 
@@ -112,6 +117,11 @@ ValidationResult validate_profile(const ProgramProfile& profile) {
   if (profile.graceful_close_timeout_sec < 1 || profile.graceful_close_timeout_sec > 30) {
     return {false, "graceful close timeout must be between 1 and 30 seconds"};
   }
+  if (profile.automation_volume < 0 || profile.automation_volume > 100 ||
+      profile.automation_brightness < 0 || profile.automation_brightness > 100 ||
+      profile.automation_grace_sec < 1 || profile.automation_grace_sec > 3600) {
+    return {false, "automation values are out of range"};
+  }
   return {true, ""};
 }
 
@@ -157,6 +167,14 @@ Store from_json(const nlohmann::json& value) {
       profile.graceful_close_timeout_sec = item.value("gracefulCloseTimeoutSec", 30);
       profile.close_before_hibernate = item.value("closeBeforeHibernate", false);
       profile.close_before_sleep = item.value("closeBeforeSleep", false);
+      profile.automation_enabled = item.value("automationEnabled", false);
+      profile.automation_volume = item.value("automationVolume", 80);
+      profile.automation_brightness = item.value("automationBrightness", 70);
+      profile.automation_sound_lock = item.value("automationSoundLock", true);
+      profile.automation_grace_sec = item.value("automationGraceSec", 120);
+      if (profile.automation_volume < 0 || profile.automation_volume > 100) profile.automation_volume = 80;
+      if (profile.automation_brightness < 0 || profile.automation_brightness > 100) profile.automation_brightness = 70;
+      if (profile.automation_grace_sec < 1 || profile.automation_grace_sec > 3600) profile.automation_grace_sec = 120;
       profile.config_revision = item.value("configRevision", int64_t{0});
       if (validate_profile(profile).ok) store.profiles.push_back(std::move(profile));
     }

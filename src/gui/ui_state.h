@@ -9,6 +9,7 @@
 #include <mutex>
 #include <string>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 #include "bright_schedule_store.h"
@@ -28,6 +29,7 @@
 #include "plan_center_math.h"  // PlanCenterState 的缓存行与行引用
 #include "power_remind.h"
 #include "program_control.h"
+#include "program_automation_math.h"
 #include "program_store.h"
 #include "sound_lock.h"
 #include "updater.h"
@@ -493,6 +495,7 @@ struct ProgramHostState {
   // 在锁内重算后无锁读取 —— 不在这里放「每帧加锁遍历」的写法：那会把 UI 帧与云端线程
   // 抢同一把 recursive_mutex，且纯属白做。
   std::atomic<int> active_schedule_count{0};
+  std::unordered_map<std::string, program_automation::State> automation_states;
 };
 
 // 软件控制页的一次在途启停请求（异步执行期间按钮显示「启动中 / 关闭中」并禁用）。
@@ -521,6 +524,11 @@ struct ProgramsPageState {
   bool force_terminate = false;
   bool close_before_hibernate = false;
   bool close_before_sleep = false;
+  bool automation_enabled = false;
+  bool automation_sound_lock = true;
+  std::string automation_volume = "80";
+  std::string automation_brightness = "70";
+  std::string automation_grace = "120";
   // 3.14.0：原先这里还有一组 rule_*（「关闭规则」区块的表单状态）。该区块整体并入
   // 计划中心后一并删除 —— 留着字段就等于留着「状态在、界面没了」的半截功能。
   std::string error;

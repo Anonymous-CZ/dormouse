@@ -28,7 +28,7 @@ void draw_page_programs(FrameContext& fc, UiState& st) {
   y += 48;
 
   if (st.programs_page.form_open) {
-    draw_card(gfx, RectF(layout.x, y, layout.w, 420));
+    draw_card(gfx, RectF(layout.x, y, layout.w, 520));
     const float form_x = layout.x + 18;
     float form_y = y + 14;
     draw_text(gfx, st.programs_page.editing ? "编辑软件" : "新增软件", form_x, form_y, 2,
@@ -69,6 +69,9 @@ void draw_page_programs(FrameContext& fc, UiState& st) {
     // 宽度 124 是按 15px 字号（3.9.7 起输入框字号 13→15）下占位提示「1~30，默认 30」不截断
     // 定的：该提示约 99px + 左右各 8px 内边距 ≈ 115px，100 宽的框会被截成「1~30，默认 3…」。
     field("关闭超时（秒）", "program_graceful_timeout", 124);
+    field("联动音量（%）", "program_automation_volume", 124);
+    field("联动亮度（%）", "program_automation_brightness", 124);
+    field("恢复宽限（秒）", "program_automation_grace", 124);
     // 布尔项：开关在左、说明文字在右，整块（开关 + 文字）都是命中区。
     // 原先画的是「已/未 XXX」芯片 —— 芯片读起来像状态标签，不容易看出点一下能切换；
     // 换成开关后「当前值」与「可点击」两件事一眼可见。两列两行的排布保持不变。
@@ -96,23 +99,28 @@ void draw_page_programs(FrameContext& fc, UiState& st) {
            CMD_PROGRAM_TOGGLE_HIBERNATE, "进入休眠前先关闭该软件", form_x);
     toggle("睡眠前关闭", st.programs_page.close_before_sleep, CMD_PROGRAM_TOGGLE_SLEEP,
            "进入睡眠前先关闭该软件", form_x + 160);
+    form_y += 34;
+    toggle("游戏联动", st.programs_page.automation_enabled, CMD_PROGRAM_TOGGLE_AUTOMATION,
+           "进程启动时自动调整音量、亮度和声音锁，退出后恢复", form_x);
+    toggle("联动声音锁", st.programs_page.automation_sound_lock,
+           CMD_PROGRAM_TOGGLE_AUTOMATION_SOUND, "进入时开启声音锁并在退出时恢复原状态", form_x + 160);
     Button save;
     save.text = "保存";
     save.icon = icons::CHECK;
     save.style = BtnStyle::Accent;
-    save.rect = RectF(layout.x + layout.w - 210, y + 378, 86, 30);
+    save.rect = RectF(layout.x + layout.w - 210, y + 478, 86, 30);
     save.tooltip = "保存并写入本机配置，重启后仍生效";
     draw_command_button(fc, save, CMD_PROGRAM_SAVE);
     Button cancel;
     cancel.text = "取消";
     cancel.style = BtnStyle::Subtle;
-    cancel.rect = RectF(layout.x + layout.w - 112, y + 378, 86, 30);
+    cancel.rect = RectF(layout.x + layout.w - 112, y + 478, 86, 30);
     cancel.tooltip = "放弃本次修改，关闭表单";
     draw_command_button(fc, cancel, CMD_PROGRAM_CANCEL);
     if (!st.programs_page.error.empty()) {
-      draw_text(gfx, st.programs_page.error, form_x, y + 378, 5, palette.danger);
+      draw_text(gfx, st.programs_page.error, form_x, y + 478, 5, palette.danger);
     }
-    y += 436;
+    y += 536;
   }
 
   std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);

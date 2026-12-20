@@ -48,6 +48,12 @@ struct ProgramProfile {
   int graceful_close_timeout_sec = 30;
   bool close_before_hibernate = false;
   bool close_before_sleep = false;
+  // 游戏联动第一版：检测到进程后应用并在退出后恢复系统设置。
+  bool automation_enabled = false;
+  int automation_volume = 80;
+  int automation_brightness = 70;
+  bool automation_sound_lock = true;
+  int automation_grace_sec = 120;
   int64_t config_revision = 0;
 };
 
