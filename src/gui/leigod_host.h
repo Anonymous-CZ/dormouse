@@ -15,6 +15,8 @@ struct FallbackProfile {
   std::wstring arguments;
   std::wstring working_directory;
   std::string process_name;
+  std::string trigger;
+  bool stop_leigod = false;
 };
 
 // 启动 / 停止雷神联动监视器。没有雷神客户端时线程只做低频探测，不影响其它功能。

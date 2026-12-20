@@ -42,7 +42,8 @@ void tick_automations(UiState& st) {
     for (const auto& profile : st.programs.store.profiles) {
       if (!profile.enabled || !profile.automation_enabled) continue;
       fallback_profiles.push_back({profile.executable_path, profile.arguments,
-                                   profile.working_directory, profile.process_name});
+                                   profile.working_directory, profile.process_name,
+                                   profile.automation_trigger, profile.automation_stop_leigod});
     }
   }
   leigod_host::set_fallback_profiles(std::move(fallback_profiles));

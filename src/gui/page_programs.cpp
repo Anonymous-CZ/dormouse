@@ -40,36 +40,37 @@ void draw_page_programs(FrameContext& fc, UiState& st) {
      draw_text(gfx, "软件联动流程", flow_x, y + 14, 2, palette.text_primary);
      draw_text(gfx, "流程名称", flow_x, y + 48, 1, palette.text_secondary);
      edit_fields::draw_frame(fc, "program_flow_name", RectF(flow_x + 72, y + 42, 220, 30));
-     draw_text(gfx, "触发条件", flow_x + 320, y + 48, 1, palette.text_secondary);
+     draw_text(gfx, "目标软件：当前软件配置", flow_x + 320, y + 48, 1, palette.text_secondary);
+     draw_text(gfx, "触发条件", flow_x, y + 94, 1, palette.text_secondary);
      Button process_trigger{"程序启动", nullptr, st.programs_page.flow_trigger == "process_start" ? BtnStyle::Accent : BtnStyle::Subtle,
-                            true, RectF(flow_x + 390, y + 42, 90, 30), "目标程序出现后执行流程"};
+                            true, RectF(flow_x + 72, y + 86, 110, 30), "目标程序出现后执行流程"};
      draw_command_button(fc, process_trigger, CMD_PROGRAM_FLOW_TRIGGER_PROCESS);
      Button leigod_trigger{"雷神成功", nullptr, st.programs_page.flow_trigger == "leigod_success" ? BtnStyle::Accent : BtnStyle::Subtle,
-                           true, RectF(flow_x + 486, y + 42, 90, 30), "雷神日志确认加速成功后执行流程"};
+                           true, RectF(flow_x + 190, y + 86, 110, 30), "雷神日志确认加速成功后执行流程"};
      draw_command_button(fc, leigod_trigger, CMD_PROGRAM_FLOW_TRIGGER_LEIGOD);
-     draw_text(gfx, "动作", flow_x, y + 94, 1, palette.text_secondary);
+     draw_text(gfx, "动作", flow_x, y + 140, 1, palette.text_secondary);
      const auto flow_toggle = [&](const char* label, bool value, Cmd command, float x) {
-       Button button{value ? std::string("✓ ") + label : std::string("○ ") + label,
+       Button button{value ? std::string("已选：") + label : std::string("未选：") + label,
                      nullptr, value ? BtnStyle::Accent : BtnStyle::Subtle, true,
-                     RectF(x, y + 86, 150, 30), "点击切换此动作"};
+                     RectF(x, y + 132, 180, 30), "点击切换此动作"};
        draw_command_button(fc, button, command);
      };
-     flow_toggle("启动当前游戏", st.programs_page.flow_start_target, CMD_PROGRAM_FLOW_TOGGLE_START, flow_x + 60);
-     flow_toggle("调音量", st.programs_page.flow_apply_volume, CMD_PROGRAM_FLOW_TOGGLE_VOLUME, flow_x + 220);
-     flow_toggle("调亮度", st.programs_page.flow_apply_brightness, CMD_PROGRAM_FLOW_TOGGLE_BRIGHTNESS, flow_x + 380);
+     flow_toggle("启动游戏", st.programs_page.flow_start_target, CMD_PROGRAM_FLOW_TOGGLE_START, flow_x + 60);
+     flow_toggle("调整音量", st.programs_page.flow_apply_volume, CMD_PROGRAM_FLOW_TOGGLE_VOLUME, flow_x + 250);
+     flow_toggle("调整亮度", st.programs_page.flow_apply_brightness, CMD_PROGRAM_FLOW_TOGGLE_BRIGHTNESS, flow_x + 440);
      flow_toggle("声音锁", st.programs_page.flow_apply_sound_lock, CMD_PROGRAM_FLOW_TOGGLE_SOUND, flow_x + 60);
-     flow_toggle("退出后停雷神", st.programs_page.flow_stop_leigod, CMD_PROGRAM_FLOW_TOGGLE_STOP_LEIGOD, flow_x + 220);
-     draw_text(gfx, "参数", flow_x, y + 140, 1, palette.text_secondary);
-     draw_text(gfx, "音量（%）", flow_x + 60, y + 146, 1, palette.text_secondary);
-     edit_fields::draw_frame(fc, "program_flow_volume", RectF(flow_x + 132, y + 140, 90, 30));
-     draw_text(gfx, "亮度（%）", flow_x + 240, y + 146, 1, palette.text_secondary);
-     edit_fields::draw_frame(fc, "program_flow_brightness", RectF(flow_x + 312, y + 140, 90, 30));
-     draw_text(gfx, "等待（秒）", flow_x + 420, y + 146, 1, palette.text_secondary);
-     edit_fields::draw_frame(fc, "program_flow_delay", RectF(flow_x + 492, y + 140, 80, 30));
-     draw_text(gfx, "雷神触发时，雷神客户端必须保持运行。普通程序启动流程不需要雷神。",
-               flow_x, y + 196, 5, palette.text_tertiary);
-     draw_text(gfx, "退出后停雷神只在本流程由雷神启动游戏时生效。日志位置：%APPDATA%\\dormouse\\leigod.log",
-               flow_x, y + 224, 5, palette.text_tertiary);
+     flow_toggle("退出后停雷神", st.programs_page.flow_stop_leigod, CMD_PROGRAM_FLOW_TOGGLE_STOP_LEIGOD, flow_x + 250);
+     draw_text(gfx, "参数", flow_x, y + 230, 1, palette.text_secondary);
+     draw_text(gfx, "音量（%）", flow_x + 60, y + 236, 1, palette.text_secondary);
+     edit_fields::draw_frame(fc, "program_flow_volume", RectF(flow_x + 132, y + 230, 90, 30));
+     draw_text(gfx, "亮度（%）", flow_x + 250, y + 236, 1, palette.text_secondary);
+     edit_fields::draw_frame(fc, "program_flow_brightness", RectF(flow_x + 322, y + 230, 90, 30));
+     draw_text(gfx, "等待（秒）", flow_x + 440, y + 236, 1, palette.text_secondary);
+     edit_fields::draw_frame(fc, "program_flow_delay", RectF(flow_x + 512, y + 230, 70, 30));
+     draw_text(gfx, "普通程序启动不需要雷神。选择“雷神成功”时，雷神客户端必须保持运行。",
+               flow_x, y + 286, 5, palette.text_tertiary);
+     draw_text(gfx, "退出后停雷神仅对雷神启动的游戏生效。日志：%APPDATA%\\dormouse\\leigod.log",
+               flow_x, y + 312, 5, palette.text_tertiary);
      Button flow_save{"保存流程", icons::CHECK, BtnStyle::Accent, true,
                       RectF(layout.x + layout.w - 112, y + 380, 86, 30),
                       "保存这条流程"};

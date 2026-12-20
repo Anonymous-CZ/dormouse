@@ -234,6 +234,7 @@ struct LaunchChoice {
   std::wstring arguments;
   std::wstring working_directory;
   std::vector<std::string> processes;
+  bool stop_leigod = false;
 };
 
 LaunchChoice choose_launch(const leigod_automation::State& state) {
@@ -250,6 +251,7 @@ LaunchChoice choose_launch(const leigod_automation::State& state) {
     profiles = g_fallback_profiles;
   }
   const auto matches = [&](const FallbackProfile& profile) {
+    if (profile.trigger != "leigod_success") return false;
     const std::string expected = lower(profile.process_name.empty()
                                            ? filename_utf8(profile.executable_path)
                                            : profile.process_name);
@@ -267,7 +269,8 @@ LaunchChoice choose_launch(const leigod_automation::State& state) {
   if (selected == nullptr && state.game_processes.empty() && profiles.size() == 1) {
     selected = &profiles.front();
   }
-  if (selected == nullptr) return choice;
+  if (selected == nullptr) return LaunchChoice{};
+  choice.stop_leigod = selected->stop_leigod;
 
   if (choice.processes.empty()) {
     choice.processes.push_back(lower(selected->process_name.empty()
@@ -484,6 +487,10 @@ void worker_main() {
     if (!game_seen) continue;
     if (game_missing_since_ms == 0) game_missing_since_ms = now;
     if (now - game_missing_since_ms < kGameExitGraceMs) continue;
+    if (!choice.stop_leigod) {
+      stop_sent = true;
+      continue;
+    }
     stop_sent = stop_acceleration(install_dir, state.game_id);
     debug_log::append(L"leigod.log",
                       std::string("stop acceleration game_id=") + state.game_id +
