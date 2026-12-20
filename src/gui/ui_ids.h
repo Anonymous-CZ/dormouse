@@ -281,8 +281,8 @@ enum Cmd {
   CMD_PROGRAM_TOGGLE_HIBERNATE = 90,
   CMD_PROGRAM_TOGGLE_SLEEP = 91,
   CMD_PROGRAM_SELECT = 92,
-  // 93..96 原为软件控制页「关闭规则」的四个命令（新建 / 保存 / 取消 / 删除）。
-  // 3.14.0 该区块整体并入计划中心，号位一并回收。联动开关使用其中两个空号位。
+  CMD_PROGRAM_FLOW = 93,
+  // 94..96 保留给旧配置兼容，不再作为编辑页开关。
   CMD_PROGRAM_TOGGLE_AUTOMATION = 94,
   CMD_PROGRAM_TOGGLE_AUTOMATION_SOUND = 95,
 

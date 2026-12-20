@@ -511,6 +511,7 @@ struct ProgramPendingOp {
 
 struct ProgramsPageState {
   bool form_open = false;
+  bool flow_open = false;
   bool editing = false;
   std::string selected_id;
   std::string name;

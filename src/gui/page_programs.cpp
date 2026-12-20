@@ -25,7 +25,29 @@ void draw_page_programs(FrameContext& fc, UiState& st) {
   add_button.rect = RectF(layout.x, y, 112, 32);
   add_button.tooltip = "新增一条软件托管配置（路径、参数与关闭规则）";
   draw_command_button(fc, add_button, CMD_PROGRAM_NEW);
-  y += 48;
+   Button flow_button;
+   flow_button.text = "软件联动流程";
+   flow_button.icon = nullptr;
+   flow_button.style = BtnStyle::Standard;
+   flow_button.rect = RectF(layout.x + 128, y, 150, 32);
+   flow_button.tooltip = "按步骤配置触发条件、动作和延迟，例如雷神加速成功后启动游戏";
+   draw_command_button(fc, flow_button, CMD_PROGRAM_FLOW);
+   y += 48;
+
+   if (st.programs_page.flow_open) {
+     draw_card(gfx, RectF(layout.x, y, layout.w, 170));
+     const float flow_x = layout.x + 18;
+     draw_text(gfx, "软件联动流程", flow_x, y + 14, 2, palette.text_primary);
+     draw_text(gfx, "流程 1", flow_x, y + 48, 1, palette.text_primary, true);
+     draw_text(gfx, "触发：雷神加速状态变为“加速成功”", flow_x + 70, y + 48, 1,
+               palette.text_secondary);
+     draw_text(gfx, "下一步：启动指定游戏", flow_x + 70, y + 76, 1, palette.text_secondary);
+     draw_text(gfx, "延迟：等待游戏进程出现后应用音量、亮度和声音锁；退出后恢复原设置",
+               flow_x + 70, y + 104, 1, palette.text_secondary);
+     draw_text(gfx, "雷神需要保持客户端运行，并允许 dormouse 读取雷神本地日志。首次使用请查看 leigod.log。",
+               flow_x, y + 136, 5, palette.text_tertiary);
+     y += 186;
+   }
 
   if (st.programs_page.form_open) {
     draw_card(gfx, RectF(layout.x, y, layout.w, 520));
@@ -69,9 +91,6 @@ void draw_page_programs(FrameContext& fc, UiState& st) {
     // 宽度 124 是按 15px 字号（3.9.7 起输入框字号 13→15）下占位提示「1~30，默认 30」不截断
     // 定的：该提示约 99px + 左右各 8px 内边距 ≈ 115px，100 宽的框会被截成「1~30，默认 3…」。
     field("关闭超时（秒）", "program_graceful_timeout", 124);
-    field("联动音量（%）", "program_automation_volume", 124);
-    field("联动亮度（%）", "program_automation_brightness", 124);
-    field("恢复宽限（秒）", "program_automation_grace", 124);
     // 布尔项：开关在左、说明文字在右，整块（开关 + 文字）都是命中区。
     // 原先画的是「已/未 XXX」芯片 —— 芯片读起来像状态标签，不容易看出点一下能切换；
     // 换成开关后「当前值」与「可点击」两件事一眼可见。两列两行的排布保持不变。
@@ -99,11 +118,6 @@ void draw_page_programs(FrameContext& fc, UiState& st) {
            CMD_PROGRAM_TOGGLE_HIBERNATE, "进入休眠前先关闭该软件", form_x);
     toggle("睡眠前关闭", st.programs_page.close_before_sleep, CMD_PROGRAM_TOGGLE_SLEEP,
            "进入睡眠前先关闭该软件", form_x + 160);
-    form_y += 34;
-    toggle("游戏联动", st.programs_page.automation_enabled, CMD_PROGRAM_TOGGLE_AUTOMATION,
-           "进程启动时自动调整音量、亮度和声音锁，退出后恢复", form_x);
-    toggle("联动声音锁", st.programs_page.automation_sound_lock,
-           CMD_PROGRAM_TOGGLE_AUTOMATION_SOUND, "进入时开启声音锁并在退出时恢复原状态", form_x + 160);
     Button save;
     save.text = "保存";
     save.icon = icons::CHECK;

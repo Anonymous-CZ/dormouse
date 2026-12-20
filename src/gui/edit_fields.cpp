@@ -341,9 +341,6 @@ void create(HWND parent, UiState& st) {
       {"program_window_title", &st.programs_page.window_title,
        "可留空，填了则按窗口标题精确匹配"},
       {"program_graceful_timeout", &st.programs_page.graceful_timeout, "1~30，默认 30"},
-      {"program_automation_volume", &st.programs_page.automation_volume, "0~100，默认 80"},
-      {"program_automation_brightness", &st.programs_page.automation_brightness, "0~100，默认 70"},
-      {"program_automation_grace", &st.programs_page.automation_grace, "秒，默认 120"},
       // 截图页（3.23.0）：保存目录与「让出热键的程序」。目录留空 = 系统「图片」目录，
       // 程序名以 `|` 分隔 —— 两条约定都写在页面下方的小字里（提示语放不进这么长的文案）。
       {"screenshot_save_dir", &st.screenshot.save_dir, "留空 = 系统「图片」目录"},
@@ -585,9 +582,6 @@ void update_visibility(const UiState& st) {
   set_visible("program_process_name", programs_form);
   set_visible("program_window_title", programs_form);
   set_visible("program_graceful_timeout", programs_form);
-  set_visible("program_automation_volume", programs_form);
-  set_visible("program_automation_brightness", programs_form);
-  set_visible("program_automation_grace", programs_form);
 }
 
 void focus_by_index(int index) {
