@@ -152,6 +152,9 @@ std::vector<MonitorInfo> list_monitor_info();
 // 「全量真值」不同构，落到展示层时须按 index 合并（见 merge_monitor_brightness）。
 std::vector<MonitorBrightness> set_brightness(int level, int monitor_index = -1);
 
+// 按系统设备名找回快照里的屏。目标不存在时返回空，避免旧枚举下标写错其它屏。
+std::vector<MonitorBrightness> set_brightness_for_monitor(int level, const std::string& name);
+
 // 待机阻止诊断结果。
 struct PowerDiagnose {
   bool ok = false;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <set>
 #include <vector>
 
 namespace automation_pipeline {
@@ -207,5 +208,38 @@ inline bool restore_snapshot(SnapshotState& state) {
   state.valid = false;
   return true;
 }
+
+enum class RunStatus { Succeeded, Failed, Cancelled };
+struct NodeOutcome {
+  bool ok = false;
+  std::string message;
+};
+struct RunOutcome {
+  RunStatus status = RunStatus::Failed;
+  std::string node_id;
+  std::string message;
+};
+template <typename IsCancelled, typename ExecuteNode>
+RunOutcome execute_nodes(const Pipeline& pipeline, IsCancelled cancelled, ExecuteNode execute) {
+  for (const auto& node : pipeline.nodes) {
+    if (cancelled()) return {RunStatus::Cancelled, node.id, "执行已中断"};
+    if (!node.enabled) continue;
+    const auto result = execute(node);
+    if (cancelled()) return {RunStatus::Cancelled, node.id, "执行已中断"};
+    if (!result.ok) return {RunStatus::Failed, node.id, result.message};
+  }
+  return {RunStatus::Succeeded, "", "执行完成"};
+}
+
+// 调用方持锁；只按稳定 ID 判定在途状态，配置编辑和禁用不应重置它。
+class ActivePipelines {
+ public:
+  bool try_start(const std::string& id) { return ids_.insert(id).second; }
+  bool running(const std::string& id) const { return ids_.count(id) != 0; }
+  void finish(const std::string& id) { ids_.erase(id); }
+
+ private:
+  std::set<std::string> ids_;
+};
 
 }  // namespace automation_pipeline
