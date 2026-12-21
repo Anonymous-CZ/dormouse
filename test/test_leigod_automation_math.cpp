@@ -1,5 +1,5 @@
-// 防止雷神 start-acc 被误判成加速成功，或 launch-local-game 的进程名没有保留下来，
-// 进而在游戏退出后无法停止当前加速会话。
+// 防止雷神会话被误判、launch-local-game 的进程名没有保留下来，
+// 进而在游戏退出后无法按触发软件匹配并停止当前加速会话（或误停别的游戏）。
 #include "leigod_automation_math.h"
 
 #include <iostream>
@@ -73,19 +73,23 @@ int main() {
   const std::string stopped1 = R"(notify [accelerating-status-change] {"id":"106","status":"normal"})";
   const std::string running2 = R"(notify [accelerating-status-change] {"id":"123","status":"running"})";
   Parser sessions;
-  sessions.parse_line(running1, true);
-  check(!sessions.take_acceleration_success(), "historical tail cannot trigger the pipeline");
   sessions.parse_line(running1);
-  check(!sessions.take_acceleration_success(), "duplicate running after historical replay is quiet");
+  auto first = sessions.current_session();
+  check(first && first->game_id == "106" && first->session_id != 0,
+        "running status starts a uniquely identified session");
+  sessions.parse_line(running1);
+  auto repeated = sessions.current_session();
+  check(repeated && repeated->session_id == first->session_id,
+        "duplicate running keeps the same session");
   sessions.parse_line(stopped1);
   sessions.parse_line(running1);
-  auto first = sessions.take_acceleration_success();
-  check(first && first->game_id == "106" && first->session_id != 0,
-        "live running starts a uniquely identified session");
-  check(!sessions.take_acceleration_success(), "running event is consumed only once");
+  auto first_again = sessions.current_session();
+  check(first_again && first_again->session_id != first->session_id,
+        "reacceleration after stop creates another session");
   sessions.parse_line(running2);
-  auto second = sessions.take_acceleration_success();
-  check(second && first && second->session_id != first->session_id && second->game_id == "123",
+  auto second = sessions.current_session();
+  check(second && first_again && second->session_id != first_again->session_id &&
+            second->game_id == "123",
         "switching games while running creates another session");
   sessions.parse_line(stopped1);
   check(sessions.state().accelerating && sessions.state().game_id == "123",
@@ -96,7 +100,7 @@ int main() {
   sessions.parse_line(R"(ipc handle start-acc with [{"game_id":123}])");
   check(!sessions.current_session(), "new start invalidates old session even for the same game");
   sessions.parse_line(running2);
-  auto third = sessions.take_acceleration_success();
+  auto third = sessions.current_session();
   check(third && second && third->session_id != second->session_id,
         "same game reacceleration receives a new session id");
   sessions.parse_line(R"(notify [accelerating-status-change] {"id":"123","status":"normal"})");
@@ -104,12 +108,27 @@ int main() {
         "stopped event confirms the specific session identity");
   sessions.parse_line(running2);
   sessions.reset();
-  check(!sessions.take_acceleration_success() && !sessions.current_session(),
-        "log source reset discards unconsumed event and invalidates session");
+  check(!sessions.current_session(), "log source reset invalidates session");
   sessions.parse_line(running2);
-  auto fourth = sessions.take_acceleration_success();
+  auto fourth = sessions.current_session();
   check(fourth && third && fourth->session_id > third->session_id,
         "log rotation cannot reuse an earlier session id");
+
+  SessionContext pubg{7, "106", {"tslgame.exe", "tslgame_be.exe"}};
+  check(session_matches_process(pubg, "TslGame.exe"),
+        "session matches game process name case-insensitively");
+  check(session_matches_process(pubg, "tslgame_be.exe"),
+        "session matches any accelerated game process");
+  check(!session_matches_process(pubg, "other.exe"),
+        "session does not match a different game");
+  check(!session_matches_process(pubg, ""),
+        "empty process name never matches a session");
+  check(decide_stop_session(std::nullopt, "TslGame.exe") == StopSessionDecision::Skip,
+        "no active session skips stop node safely");
+  check(decide_stop_session(pubg, "TslGame.exe") == StopSessionDecision::Stop,
+        "matching active session is stopped");
+  check(decide_stop_session(pubg, "other.exe") == StopSessionDecision::OtherGame,
+        "active session for another game is never stopped");
 
   ExitObservation exit;
   check(!exit.observe(false, 0, 5000) && !exit.observe(false, 10000, 5000),

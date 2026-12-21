@@ -8,7 +8,8 @@
 // - 同一流水线执行中再次触发没有被忽略（不同流水线可以并行）；
 // - 快照每次进入都重拍、恢复后不清空，会把用户原状态覆盖成首次进入时的值；
 // - 未知 node type 被静默当成 delay，坏字段让 nlohmann::value 抛异常，整份配置丢失；
-// - 旧固定联动迁移漏掉声音锁、雷神停止和退出恢复等待语义，升级后行为悄悄变了。
+// - 旧固定联动迁移漏掉声音锁、雷神停止和退出恢复等待语义，升级后行为悄悄变了；
+// - 软件退出流程不能添加「停止雷神加速」，或旧雷神成功流程迁移后仍残留已移除的触发/节点。
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -58,19 +59,37 @@ void test_validation_duplicates_and_node_parameters() {
   CHECK(!automation_pipeline::validate(p).ok, "rejects start program without program id");
   p.nodes = {{"n", NodeKind::StartProgram, 0, "game"}};
   CHECK(automation_pipeline::validate(p).ok, "accepts start program with program id");
-  p.nodes = {{"n", NodeKind::StartGame, 0, ""}};
-  CHECK(!automation_pipeline::validate(p).ok, "rejects start game without program id");
 
+  // 回归：软件退出后停止雷神加速曾因「需要雷神加速成功触发器」被拒绝。
+  p.trigger.kind = TriggerKind::ProcessExit;
+  p.trigger.program_id = "game";
+  p.nodes = {{"stop", NodeKind::StopLeigod, 0}};
+  CHECK(automation_pipeline::validate(p).ok,
+        "process exit trigger accepts stop leigod node");
+  p.nodes = {{"stop", NodeKind::StopLeigod, 0, "unexpected"}};
+  CHECK(!automation_pipeline::validate(p).ok, "rejects program id on leigod stop node");
+  p.nodes = {{"stop", NodeKind::StopLeigod, 0}};
+  p.trigger.kind = TriggerKind::Manual;
+  p.trigger.program_id.clear();
+  CHECK(!automation_pipeline::validate(p).ok,
+        "manual trigger rejects stop leigod without target software");
+
+  p.trigger.kind = TriggerKind::ProcessStart;
+  p.trigger.program_id = "game";
   p.nodes = {{"n", NodeKind::WaitGameExit, -1}};
-  p.trigger.kind = TriggerKind::LeigodSuccess;
   CHECK(!automation_pipeline::validate(p).ok, "rejects negative wait game exit timeout");
   p.nodes = {{"n", NodeKind::WaitGameExit, 5000}};
   CHECK(automation_pipeline::validate(p).ok, "accepts wait game exit timeout");
+  p.nodes = {{"stop", NodeKind::StopLeigod, 0}};
+  CHECK(automation_pipeline::validate(p).ok,
+        "process start trigger accepts stop leigod node");
+  p.trigger.kind = TriggerKind::ProcessExit;
+  p.nodes = {{"n", NodeKind::WaitGameExit, 5000}};
+  CHECK(!automation_pipeline::validate(p).ok,
+        "process exit trigger rejects wait game exit node");
 
   p.nodes = {{"n", NodeKind::RestoreSnapshot, 5}};
   CHECK(!automation_pipeline::validate(p).ok, "rejects value on parameterless restore node");
-  p.nodes = {{"n", NodeKind::StopLeigod, 0, "unexpected"}};
-  CHECK(!automation_pipeline::validate(p).ok, "rejects program id on leigod stop node");
 
   p.nodes = {{"n", NodeKind::Delay, 10}};
   p.trigger.kind = TriggerKind::Unknown;
@@ -100,9 +119,14 @@ void test_validation_enabled_program_references() {
   CHECK(automation_pipeline::validate(p, std::vector<std::string>{"game"}).ok,
         "accepts node referencing enabled program");
 
-  p.nodes = {{"start", NodeKind::StartGame, 0, "missing"}};
-  CHECK(!automation_pipeline::validate(p, std::vector<std::string>{"game"}).ok,
-        "rejects start game referencing missing program");
+  Pipeline exit = base_pipeline();
+  exit.trigger.kind = TriggerKind::ProcessExit;
+  exit.trigger.program_id = "game";
+  exit.nodes = {{"stop", NodeKind::StopLeigod, 0}};
+  CHECK(automation_pipeline::validate(exit, std::vector<std::string>{"game"}).ok,
+        "accepts process exit stop-leigod flow for enabled program");
+  CHECK(!automation_pipeline::validate(exit, std::vector<std::string>{}).ok,
+        "rejects process exit stop-leigod flow for missing program");
 }
 
 void test_process_edges_and_run_state() {
@@ -192,7 +216,8 @@ void test_round_trip_and_settings() {
   p.trigger.fire_if_already_running = true;
   p.nodes.push_back({"delay", NodeKind::Delay, 1500});
   p.nodes.push_back({"bright", NodeKind::SetBrightness, 55, "", false});
-  p.nodes.push_back({"start", NodeKind::StartGame, 0, "game", true});
+  p.nodes.push_back({"start", NodeKind::StartProgram, 0, "game", true});
+  p.nodes.push_back({"wait", NodeKind::WaitGameExit, 5000, "", true});
   store.pipelines.push_back(p);
 
   nlohmann::json settings;
@@ -204,12 +229,15 @@ void test_round_trip_and_settings() {
   CHECK(restored.pipelines[0].trigger.fire_if_already_running, "round trips fire if already running");
   CHECK(!restored.pipelines[0].enabled && restored.pipelines[0].migration_error == "legacy note",
         "round trips enabled flag and migration error");
-  CHECK(restored.pipelines[0].nodes.size() == 3, "round trips all nodes");
+  CHECK(restored.pipelines[0].nodes.size() == 4, "round trips all nodes");
   CHECK(restored.pipelines[0].nodes[0].value == 1500, "round trips node parameter");
   CHECK(restored.pipelines[0].nodes[1].kind == NodeKind::SetBrightness &&
             !restored.pipelines[0].nodes[1].enabled,
         "round trips node kind and enabled flag");
   CHECK(restored.pipelines[0].nodes[2].program_id == "game", "round trips node program id");
+  CHECK(restored.pipelines[0].nodes[3].kind == NodeKind::WaitGameExit &&
+            restored.pipelines[0].nodes[3].value == 5000,
+        "round trips wait game exit node");
 }
 
 void test_malformed_json_does_not_throw() {
@@ -344,7 +372,8 @@ void test_legacy_migration_full_semantics() {
   CHECK(has_node(p, NodeKind::SetVolume, 70), "migration carries volume value");
   CHECK(has_node(p, NodeKind::SetBrightness, 65), "migration carries brightness value");
   CHECK(has_node(p, NodeKind::SoundLock, 1), "migration carries sound lock switch");
-  CHECK(!has_node(p, NodeKind::StartGame, 0, "game"), "process start trigger does not relaunch target");
+  CHECK(!has_node(p, NodeKind::StartProgram, 0, "game"),
+        "process start trigger does not relaunch target");
   CHECK(has_node(p, NodeKind::WaitGameExit, 0), "migration contains wait game exit node");
   CHECK(!has_node(p, NodeKind::StopLeigod, 0), "ordinary trigger does not stop leigod");
   CHECK(has_node(p, NodeKind::Delay, 30000), "migration carries restore grace delay in ms");
@@ -367,12 +396,13 @@ void test_legacy_migration_toggles_and_errors() {
     }
   })json");
   auto off = automation_pipeline::read_settings(toggles_off);
-  CHECK(off.pipelines.size() == 1 && off.pipelines[0].trigger.kind == TriggerKind::LeigodSuccess,
-        "migrates leigod success trigger kind");
+  CHECK(off.pipelines.size() == 1 && off.pipelines[0].trigger.kind == TriggerKind::ProcessStart &&
+            off.pipelines[0].trigger.program_id == "game" && !off.pipelines[0].enabled,
+        "migrates removed leigod success trigger to process start");
   CHECK(!has_node(off.pipelines[0], NodeKind::SetVolume, 80) &&
             !has_node(off.pipelines[0], NodeKind::SetBrightness, 70) &&
             !has_node(off.pipelines[0], NodeKind::SoundLock, 1) &&
-            !has_node(off.pipelines[0], NodeKind::StartGame, 0, "game") &&
+            !has_node(off.pipelines[0], NodeKind::StartProgram, 0, "game") &&
             !has_node(off.pipelines[0], NodeKind::StopLeigod, 0),
         "disabled legacy toggles do not create corresponding nodes");
 
@@ -434,6 +464,83 @@ void test_legacy_migration_toggles_and_errors() {
   CHECK(!threw, "legacy profile wrong-typed fields never throw");
 }
 
+void test_legacy_leigod_migration_without_success_trigger() {
+  nlohmann::json settings = nlohmann::json::parse(R"json({
+    "programControl": {
+      "profiles": [{
+        "id": "game", "name": "Game", "enabled": true,
+        "automationEnabled": true, "automationFlowName": "PUBG",
+        "automationTrigger": "leigod_success",
+        "automationApplyVolume": true, "automationVolume": 70,
+        "automationApplyBrightness": true, "automationBrightness": 65,
+        "automationApplySoundLock": false,
+        "automationStartTarget": true,
+        "automationStopLeigod": true,
+        "automationGraceSec": 30
+      }]
+    }
+  })json");
+  auto result = automation_pipeline::read_settings(settings);
+  CHECK(result.pipelines.size() == 1, "migrates legacy leigod flow");
+  const auto& p = result.pipelines[0];
+  CHECK(p.trigger.kind == TriggerKind::ProcessStart && p.trigger.program_id == "game",
+        "legacy leigod trigger becomes software start trigger");
+  CHECK(!p.enabled && !p.migration_error.empty(),
+        "legacy leigod migration requires review before enabling");
+  CHECK(!has_node(p, NodeKind::StartProgram, 0, "game"),
+        "legacy leigod migration no longer auto-launches the game");
+  CHECK(has_node(p, NodeKind::WaitGameExit, 0) && has_node(p, NodeKind::StopLeigod, 0),
+        "legacy leigod migration keeps wait-exit and stop-leigod actions");
+  CHECK(automation_pipeline::validate(p, std::vector<std::string>{"game"}).ok,
+        "migrated leigod flow is executable after review");
+}
+
+void test_stored_leigod_pipeline_migrates() {
+  const nlohmann::json legacy = nlohmann::json::parse(R"json({
+    "pipelines": [{
+      "id": "p1", "name": "PUBG", "enabled": true,
+      "trigger": {"type": "leigod_success", "programId": "game"},
+      "nodes": [
+        {"id": "start", "type": "start_game", "programId": "game", "value": 0, "enabled": true},
+        {"id": "volume", "type": "set_volume", "value": 60, "programId": "", "enabled": true},
+        {"id": "wait", "type": "wait_game_exit", "value": 0, "programId": "", "enabled": true},
+        {"id": "stop", "type": "stop_leigod", "value": 0, "programId": "", "enabled": true}
+      ]
+    }]
+  })json");
+  auto migrated = automation_pipeline::from_json(legacy);
+  CHECK(migrated.pipelines.size() == 1, "keeps stored legacy pipeline");
+  const auto& p = migrated.pipelines[0];
+  CHECK(p.trigger.kind == TriggerKind::ProcessStart && p.trigger.program_id == "game",
+        "stored leigod success trigger becomes software start");
+  CHECK(!p.enabled && !p.migration_error.empty(),
+        "stored leigod pipeline is disabled until user confirms");
+  CHECK(!has_node(p, NodeKind::StartProgram, 0, "game") &&
+            has_node(p, NodeKind::SetVolume, 60) &&
+            has_node(p, NodeKind::WaitGameExit, 0) && has_node(p, NodeKind::StopLeigod, 0),
+        "stored migration drops start-game node and keeps the remaining actions");
+  CHECK(automation_pipeline::validate(p, std::vector<std::string>{"game"}).ok,
+        "stored migrated pipeline validates after review");
+
+  const nlohmann::json no_target = nlohmann::json::parse(R"json({
+    "pipelines": [{
+      "id": "p2", "name": "Old", "enabled": true,
+      "trigger": {"type": "leigod_success", "programId": ""},
+      "nodes": [
+        {"id": "start", "type": "start_game", "programId": "game", "value": 0, "enabled": true},
+        {"id": "stop", "type": "stop_leigod", "value": 0, "programId": "", "enabled": true}
+      ]
+    }]
+  })json");
+  auto invalid = automation_pipeline::from_json(no_target);
+  CHECK(invalid.pipelines.size() == 1 &&
+            invalid.pipelines[0].trigger.kind == TriggerKind::Unknown &&
+            !automation_pipeline::validate(invalid.pipelines[0]).ok,
+        "legacy leigod trigger without target software requires choosing a trigger");
+  CHECK(has_node(invalid.pipelines[0], NodeKind::StopLeigod, 0),
+        "legacy leigod pipeline keeps stop node for the user to reuse");
+}
+
 }  // namespace
 
 int main() {
@@ -446,5 +553,7 @@ int main() {
   test_malformed_json_does_not_throw();
   test_legacy_migration_full_semantics();
   test_legacy_migration_toggles_and_errors();
+  test_legacy_leigod_migration_without_success_trigger();
+  test_stored_leigod_pipeline_migrates();
   return g_fail ? 1 : 0;
 }

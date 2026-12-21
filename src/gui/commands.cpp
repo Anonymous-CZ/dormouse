@@ -1058,13 +1058,14 @@ std::string pipeline_validation_error(const automation_pipeline::ValidationResul
   if (message == "wait game exit timeout is out of range") return "退出超时必须在 0~86400 秒之间";
   if (message == "node value is out of range") return "百分比必须在 0~100 之间";
   if (message == "sound lock only accepts 0 or 1") return "声音锁只接受 0（关闭）或 1（开启）";
+  if (message == "停止雷神加速需要软件启动或软件退出触发器" ||
+      message == "等待软件退出需要软件启动触发器") return message;
   return "配置无效：" + message;
 }
 
 // 使用系统菜单列出当前已授权的软件，菜单 ID 只在这次选择调用内有效。
-void pick_pipeline_program(UiState& st, HWND hwnd, std::string& target, bool optional) {
+void pick_pipeline_program(UiState& st, HWND hwnd, std::string& target) {
   std::vector<std::pair<std::string, std::string>> choices;
-  if (optional) choices.emplace_back("", "不限软件");
   {
     std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
     for (const auto& profile : st.programs.store.profiles) {
@@ -1212,7 +1213,7 @@ void on_pipeline_command(Cmd id, UiState& st, HWND hwnd) {
       edit_fields::set_text("pipeline_node_value", seconds ? pipeline_seconds_text(node.value) : std::to_string(node.value));
       page.pipeline_error.clear();
     } else if (id == CMD_PIPELINE_NODE_PROGRAM) {
-      pick_pipeline_program(st, hwnd, node.program_id, false);
+      pick_pipeline_program(st, hwnd, node.program_id);
     } else if (id == CMD_PIPELINE_NODE_ENABLED) {
       node.enabled = !node.enabled;
     } else if (id == CMD_PIPELINE_NODE_SAVE) {
@@ -1265,7 +1266,7 @@ void on_pipeline_command(Cmd id, UiState& st, HWND hwnd) {
     if (draft.trigger.kind != TriggerKind::ProcessStart) draft.trigger.fire_if_already_running = false;
     page.pipeline_error.clear();
   } else if (id == CMD_PIPELINE_TRIGGER_PROGRAM) {
-    pick_pipeline_program(st, hwnd, draft.trigger.program_id, draft.trigger.kind == TriggerKind::LeigodSuccess);
+    pick_pipeline_program(st, hwnd, draft.trigger.program_id);
   } else if (id == CMD_PIPELINE_FIRE_RUNNING) {
     draft.trigger.fire_if_already_running = !draft.trigger.fire_if_already_running;
   } else if (id == CMD_PIPELINE_NODE_NEW) {

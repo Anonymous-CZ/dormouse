@@ -1,5 +1,7 @@
 # 软件联动流水线 Implementation Plan
 
+> 注：3.40.x 已移除「雷神加速成功」触发与「启动游戏」节点，当前语义见设计规格 `docs/superpowers/specs/2026-12-21-software-pipelines-design.md`；本文件是首版实现的历史计划。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task.
 
 **Goal:** 将固定软件联动改为多流水线、有序节点、手动和自动触发的可执行功能。

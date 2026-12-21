@@ -8,7 +8,7 @@
 
 namespace automation_pipeline {
 
-enum class TriggerKind { Manual, ProcessStart, ProcessExit, LeigodSuccess, Unknown };
+enum class TriggerKind { Manual, ProcessStart, ProcessExit, Unknown };
 enum class NodeKind {
   Delay,
   StartProgram,
@@ -18,7 +18,6 @@ enum class NodeKind {
   SoundLock,
   SoundLockLimit,
   RestoreSnapshot,
-  StartGame,
   WaitGameExit,
   StopLeigod,
   Unknown
@@ -66,8 +65,7 @@ inline bool known_trigger(TriggerKind kind) { return kind != TriggerKind::Unknow
 inline bool known_node(NodeKind kind) { return kind != NodeKind::Unknown; }
 
 inline bool trigger_accepts_program_id(TriggerKind kind) {
-  return kind == TriggerKind::ProcessStart || kind == TriggerKind::ProcessExit ||
-         kind == TriggerKind::LeigodSuccess;
+  return kind == TriggerKind::ProcessStart || kind == TriggerKind::ProcessExit;
 }
 
 inline bool trigger_requires_program_id(TriggerKind kind) {
@@ -75,8 +73,7 @@ inline bool trigger_requires_program_id(TriggerKind kind) {
 }
 
 inline bool node_accepts_program_id(NodeKind kind) {
-  return kind == NodeKind::StartProgram || kind == NodeKind::StopProgram ||
-         kind == NodeKind::StartGame;
+  return kind == NodeKind::StartProgram || kind == NodeKind::StopProgram;
 }
 
 inline bool node_accepts_value(NodeKind kind) {
@@ -107,13 +104,14 @@ inline ValidationResult validate_impl(const Pipeline& p,
     if (contains_id(seen_ids, n.id)) return {false, "duplicate node id"};
     seen_ids.push_back(n.id);
     if (!known_node(n.kind)) return {false, "unknown node type"};
-    if ((n.kind == NodeKind::StartGame || n.kind == NodeKind::StopLeigod) &&
-        p.trigger.kind != TriggerKind::LeigodSuccess) {
-      return {false, "雷神专用节点需要雷神加速成功触发器"};
+    // 「停止雷神加速」不再绑定「雷神加速成功」触发：它按触发软件匹配当前加速会话，
+    // 软件退出流程可以直接停止该软件的加速，软件启动后等待退出也可以接这个节点。
+    if (n.kind == NodeKind::StopLeigod && p.trigger.kind != TriggerKind::ProcessStart &&
+        p.trigger.kind != TriggerKind::ProcessExit) {
+      return {false, "停止雷神加速需要软件启动或软件退出触发器"};
     }
-    if (n.kind == NodeKind::WaitGameExit && p.trigger.kind != TriggerKind::LeigodSuccess &&
-        p.trigger.kind != TriggerKind::ProcessStart) {
-      return {false, "等待游戏退出需要软件启动或雷神加速成功触发器"};
+    if (n.kind == NodeKind::WaitGameExit && p.trigger.kind != TriggerKind::ProcessStart) {
+      return {false, "等待软件退出需要软件启动触发器"};
     }
 
     if (node_accepts_program_id(n.kind)) {
@@ -151,7 +149,6 @@ inline ValidationResult validate_impl(const Pipeline& p,
         break;
       case NodeKind::StartProgram:
       case NodeKind::StopProgram:
-      case NodeKind::StartGame:
       case NodeKind::RestoreSnapshot:
       case NodeKind::StopLeigod:
       case NodeKind::Unknown:

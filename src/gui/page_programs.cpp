@@ -17,7 +17,6 @@ const char* trigger_label(TriggerKind kind) {
     case TriggerKind::Manual: return "手动运行";
     case TriggerKind::ProcessStart: return "软件启动";
     case TriggerKind::ProcessExit: return "软件退出";
-    case TriggerKind::LeigodSuccess: return "雷神加速成功";
     default: return "未知触发条件";
   }
 }
@@ -32,15 +31,14 @@ const char* node_label(NodeKind kind) {
     case NodeKind::SoundLock: return "声音锁开关";
     case NodeKind::SoundLockLimit: return "声音锁限制强度";
     case NodeKind::RestoreSnapshot: return "恢复之前状态";
-    case NodeKind::StartGame: return "启动游戏";
-    case NodeKind::WaitGameExit: return "等待目标退出";
+    case NodeKind::WaitGameExit: return "等待软件退出";
     case NodeKind::StopLeigod: return "停止雷神加速";
     default: return "未知节点";
   }
 }
 
-std::string program_name(FrameContext& fc, const std::string& id, bool optional = false) {
-  if (id.empty()) return optional ? "不限软件" : "未选择软件";
+std::string program_name(FrameContext& fc, const std::string& id) {
+  if (id.empty()) return "未选择软件";
   for (const auto& profile : fc.program_profiles()) {
     if (profile.id == id) return profile.name + (profile.enabled ? "" : "（已停用）");
   }
@@ -105,6 +103,9 @@ float draw_node_editor(FrameContext& fc, UiState& st, const Layout& layout, floa
     else if (node.kind == NodeKind::SoundLockLimit) unit = "百分比（10~100）";
     draw_text(gfx, unit, x, y + 218, 1, palette.text_secondary);
     edit_fields::draw_frame(fc, "pipeline_node_value", RectF(x + 174, y + 210, 120, 30));
+  } else if (node.kind == NodeKind::StopLeigod) {
+    draw_text(gfx, ellipsize("按触发软件匹配并停止其雷神加速；未在加速时跳过", 1, w),
+              x, y + 218, 1, palette.text_secondary);
   }
   pipeline_button(fc, node.enabled ? "节点已启用" : "节点已停用", node.enabled ? BtnStyle::Accent : BtnStyle::Subtle,
                   RectF(x, y + 252, 112, 28), CMD_PIPELINE_NODE_ENABLED, true, "停用节点执行时将跳过");
@@ -131,7 +132,7 @@ float draw_pipeline_editor(FrameContext& fc, UiState& st, const Layout& layout, 
   draw_text(gfx, "名称", x, y + 58, 1, palette.text_secondary);
   edit_fields::draw_frame(fc, "pipeline_name", RectF(x + 64, y + 51, w - 64, 30));
   draw_text(gfx, "触发条件", x, y + 92, 1, palette.text_secondary);
-  const float cell_w = (w - 18) / 4;
+  const float cell_w = (w - 12) / 3;
   for (int i = 0; i < static_cast<int>(TriggerKind::Unknown); ++i) {
     const auto kind = static_cast<TriggerKind>(i);
     draw_toggle_cell(fc, RectF(x + i * (cell_w + 6), y + 114, cell_w, 28),
@@ -139,7 +140,7 @@ float draw_pipeline_editor(FrameContext& fc, UiState& st, const Layout& layout, 
   }
   if (automation_pipeline::detail::trigger_accepts_program_id(draft.trigger.kind)) {
     draw_text(gfx, "触发软件", x, y + 158, 1, palette.text_secondary);
-    pipeline_button(fc, ellipsize(program_name(fc, draft.trigger.program_id, draft.trigger.kind == TriggerKind::LeigodSuccess), 1, w - 100),
+    pipeline_button(fc, ellipsize(program_name(fc, draft.trigger.program_id), 1, w - 100),
                     BtnStyle::Standard, RectF(x + 78, y + 150, w - 78, 30), CMD_PIPELINE_TRIGGER_PROGRAM, true,
                     "选择已启用的软件配置");
   }

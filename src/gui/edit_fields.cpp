@@ -341,7 +341,7 @@ void create(HWND parent, UiState& st) {
       {"program_window_title", &st.programs_page.window_title,
        "可留空，填了则按窗口标题精确匹配"},
       {"program_graceful_timeout", &st.programs_page.graceful_timeout, "1~30，默认 30"},
-      {"pipeline_name", &st.programs_page.pipeline_draft.name, "例如：雷神启动游戏"},
+      {"pipeline_name", &st.programs_page.pipeline_draft.name, "例如：游戏启动后调整音量"},
       {"pipeline_node_value", &st.programs_page.node_value, nullptr},
       // 截图页（3.23.0）：保存目录与「让出热键的程序」。目录留空 = 系统「图片」目录，
       // 程序名以 `|` 分隔 —— 两条约定都写在页面下方的小字里（提示语放不进这么长的文案）。

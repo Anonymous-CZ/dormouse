@@ -54,9 +54,15 @@ int main() {
   Result result;
   CHECK(wait_result(hwnd, msg, "fast", result), "fast pipeline posts completion message");
   CHECK(result.outcome.status == RunStatus::Succeeded && running("slow"), "parallel completion");
+  program_store::Store adapter_programs;
+  program_store::ProgramProfile adapter_profile;
+  adapter_profile.id = "game";
+  adapter_profile.enabled = true;
+  adapter_programs.profiles.push_back(adapter_profile);
   auto adapter_pipeline = pipeline("adapter", NodeKind::StopLeigod);
-  adapter_pipeline.trigger.kind = TriggerKind::LeigodSuccess;
-  CHECK(trigger(adapter_pipeline, {}).accept == Accept::Queued,
+  adapter_pipeline.trigger.kind = TriggerKind::ProcessStart;
+  adapter_pipeline.trigger.program_id = "game";
+  CHECK(trigger(adapter_pipeline, adapter_programs).accept == Accept::Queued,
         "adapter node queued");
   CHECK(wait_result(hwnd, msg, "adapter", result), "unsupported adapter reports result");
   CHECK(result.outcome.status == RunStatus::Failed && result.outcome.node_id == "node",

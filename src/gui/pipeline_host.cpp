@@ -131,8 +131,6 @@ void worker(Pipeline pipeline, program_store::Store programs, LeigodAdapter leig
           node_outcome = execute_program(node, programs, *program);
         }
       } else {
-        // 雷神启动游戏本质也是软件启停，与普通 StartProgram 共用操作锁。
-        if (node.kind == NodeKind::StartGame) program_turn.lock();
         refresh_programs(programs);
         node_outcome = leigod ? leigod(node, programs, program, g_abort) : NodeOutcome{false, "雷神适配器未配置"};
       }

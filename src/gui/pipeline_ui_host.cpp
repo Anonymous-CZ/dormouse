@@ -3,8 +3,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cctype>
-#include <filesystem>
 #include <future>
 #include <set>
 
@@ -35,28 +33,6 @@ std::vector<ProcessObservation> sample_processes(std::vector<program_store::Prog
   return observations;
 }
 
-std::string lower_ascii(std::string value) {
-  std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
-    return static_cast<char>(std::tolower(c));
-  });
-  return value;
-}
-
-bool matches_leigod(const automation_pipeline::Pipeline& pipeline,
-                    const leigod_host::SessionContext& session,
-                    const program_store::Store& programs) {
-  if (pipeline.trigger.program_id.empty()) return true;
-  const auto profile = std::find_if(programs.profiles.begin(), programs.profiles.end(), [&](const auto& p) {
-    return p.enabled && p.id == pipeline.trigger.program_id;
-  });
-  if (profile == programs.profiles.end()) return false;
-  const std::string name = lower_ascii(profile->process_name.empty()
-      ? std::filesystem::path(profile->executable_path).filename().u8string() : profile->process_name);
-  return std::any_of(session.game_processes.begin(), session.game_processes.end(), [&](const auto& process) {
-    return lower_ascii(process) == name;
-  });
-}
-
 void note_trigger_result(UiState& st, const std::string& id, const TriggerResult& result) {
   auto& summary = st.pipelines.runs[id];
   if (result.accept == Accept::Queued) {
@@ -79,11 +55,10 @@ program_store::Store snapshot_programs(UiState& st) {
   return st.programs.store;
 }
 
-bool trigger_one(UiState& st, const automation_pipeline::Pipeline& pipeline,
-                 std::optional<leigod_host::SessionContext> session = std::nullopt) {
+bool trigger_one(UiState& st, const automation_pipeline::Pipeline& pipeline) {
   const auto programs = snapshot_programs(st);
   const TriggerResult result = trigger(pipeline, programs,
-      leigod_host::make_adapter(std::move(session), pipeline.trigger.program_id));
+      leigod_host::make_adapter(pipeline.trigger.program_id));
   note_trigger_result(st, pipeline.id, result);
   return result.accept == Accept::Queued;
 }
@@ -162,7 +137,6 @@ void apply_result(UiState& st, const Result& result) {
 }
 
 void tick(UiState& st) {
-  const auto leigod_success = leigod_host::take_acceleration_success();
   std::vector<ProcessObservation> observations;
   if (g_samples.valid() && g_samples.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
     try { observations = g_samples.get(); } catch (...) { /* 本次探测失败，保留上一拍状态。 */ }
@@ -176,12 +150,6 @@ void tick(UiState& st) {
       continue;
     }
     const auto kind = pipeline.trigger.kind;
-    if (kind == automation_pipeline::TriggerKind::LeigodSuccess) {
-      if (leigod_success && matches_leigod(pipeline, *leigod_success, programs)) {
-        trigger_one(st, pipeline, leigod_success);
-      }
-      continue;
-    }
     if (kind != automation_pipeline::TriggerKind::ProcessStart &&
         kind != automation_pipeline::TriggerKind::ProcessExit) {
       continue;
@@ -227,17 +195,8 @@ TriggerResult trigger_pipeline(UiState& st, const std::string& pipeline_id) {
     return result;
   }
   auto programs = snapshot_programs(st);
-  std::optional<leigod_host::SessionContext> session;
-  if (it->trigger.kind == automation_pipeline::TriggerKind::LeigodSuccess) {
-    session = leigod_host::current_session();
-    if (!session || !matches_leigod(*it, *session, programs)) {
-      TriggerResult result{Accept::Invalid, "没有匹配的雷神加速会话", 0};
-      note_trigger_result(st, pipeline_id, result);
-      return result;
-    }
-  }
   TriggerResult result = trigger(*it, programs,
-      leigod_host::make_adapter(std::move(session), it->trigger.program_id));
+      leigod_host::make_adapter(it->trigger.program_id));
   note_trigger_result(st, pipeline_id, result);
   return result;
 }

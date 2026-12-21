@@ -130,6 +130,30 @@ inline void add_processes(const nlohmann::json& value, std::vector<std::string>&
 
 }  // namespace detail
 
+// 「停止雷神加速」按触发软件匹配当前加速会话：雷神日志里的进程名已转小写，
+// 软件配置里可能是任意大小写，比较前统一转小写；空进程名不匹配任何会话，
+// 避免用户没填进程名时误停别的游戏。
+inline bool session_matches_process(const SessionContext& session,
+                                    const std::string& process_name) {
+  const std::string expected = detail::lower(process_name);
+  if (expected.empty()) return false;
+  for (const auto& process : session.game_processes) {
+    if (detail::lower(process) == expected) return true;
+  }
+  return false;
+}
+
+enum class StopSessionDecision { Skip, Stop, OtherGame };
+
+// 「停止雷神加速」的决策：没有当前加速会话（已停止或从未开始）时安全跳过，
+// 让后续音量/亮度节点继续执行；有会话但不是目标软件时拒绝，避免误停别的游戏。
+inline StopSessionDecision decide_stop_session(const std::optional<SessionContext>& active,
+                                               const std::string& process_name) {
+  if (!active) return StopSessionDecision::Skip;
+  return session_matches_process(*active, process_name) ? StopSessionDecision::Stop
+                                                        : StopSessionDecision::OtherGame;
+}
+
 class Parser {
  public:
   explicit Parser(uint64_t generation = 0) : generation_(generation) {}
@@ -142,24 +166,14 @@ class Parser {
     return SessionContext{state_.session_id, state_.game_id, state_.game_processes};
   }
 
-  std::optional<SessionContext> take_acceleration_success() {
-    if (!pending_success_) return std::nullopt;
-    pending_success_ = false;
-    return current_session();
-  }
-
   void reset() {
     state_ = {};
     orphan_launch_.clear();
-    pending_success_ = false;
   }
 
-  Event parse_line(const std::string& line, bool historical = false) {
+  Event parse_line(const std::string& line) {
     if (line.find("accelerating-status-change") != std::string::npos) {
-      const auto event = parse_status(line);
-      if (event == Event::AccelerationRunning) pending_success_ = !historical;
-      if (!state_.accelerating) pending_success_ = false;
-      return event;
+      return parse_status(line);
     }
     if (line.find("ipc handle start-acc") != std::string::npos) {
       return parse_start(line);
@@ -180,7 +194,6 @@ class Parser {
     const std::string game_id = detail::string_value(payload, "game_id");
     if (game_id.empty()) return Event::None;
     state_ = {};
-    pending_success_ = false;
     state_.game_id = game_id;
     state_.game_name = detail::string_value(payload, "game_name");
     state_.line_name = detail::string_value(payload, "show_name");
@@ -209,7 +222,6 @@ class Parser {
       if (status != "running") return Event::None;
       state_ = {};
       state_.game_id = game_id;
-      pending_success_ = false;
     }
     const std::string game_name = detail::string_value(option, "game_name");
     if (!game_name.empty()) state_.game_name = game_name;
@@ -286,7 +298,6 @@ class Parser {
   std::string orphan_launch_;
   uint64_t generation_ = 0;
   uint64_t last_stopped_session_id_ = 0;
-  bool pending_success_ = false;
 };
 
 }  // namespace leigod_automation

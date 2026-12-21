@@ -29,8 +29,6 @@ std::condition_variable g_cv;
 std::thread g_worker;
 bool g_stop = false;
 std::optional<SessionContext> g_session;
-bool g_pending_success = false;
-uint64_t g_event_ready_at = 0;
 uint64_t g_last_poll_ms = 0;
 uint64_t g_generation = 0;
 uint64_t g_last_stopped_session = 0;
@@ -42,7 +40,6 @@ constexpr int kPathScanMs = 5000;
 constexpr int kInitialTailBytes = 512 * 1024;
 constexpr int kMaxReadBytes = 2 * 1024 * 1024;
 constexpr int kGameExitGraceMs = 5000;
-constexpr int kMetadataGraceMs = 1500;
 constexpr int kMaxSessionAgeMs = 2500;
 constexpr int kStopConfirmationMs = 10000;
 
@@ -179,7 +176,7 @@ ReadResult read_new_lines(const std::filesystem::path& path, LogTail& tail,
     } else {
       std::string line = text.substr(start, end - start);
       if (!line.empty() && line.back() == '\r') line.pop_back();
-      parser.parse_line(line, historical);
+      parser.parse_line(line);
     }
     start = end + 1;
   }
@@ -226,6 +223,16 @@ bool current_unlocked(const SessionContext& session) {
   return !g_stop && g_session && g_last_poll_ms != 0 &&
          GetTickCount64() - g_last_poll_ms <= kMaxSessionAgeMs &&
          leigod_automation::same_session(*g_session, session);
+}
+
+std::optional<SessionContext> current_session() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return g_session && current_unlocked(*g_session) ? g_session : std::nullopt;
+}
+
+bool is_current_session(const SessionContext& session) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return current_unlocked(session);
 }
 
 bool read_ws_url(const std::wstring& install_dir, std::wstring& url) {
@@ -384,6 +391,7 @@ void worker_main() {
     }
 
     const uint64_t now = GetTickCount64();
+    bool source_changed = false;
     if (last_path_scan_ms == 0 || now - last_path_scan_ms >= (log_path.empty() ? kPollMs : kPathScanMs)) {
       last_path_scan_ms = now;
       DWORD next_pid = 0;
@@ -395,66 +403,48 @@ void worker_main() {
         log_path = next_path;
         if (path_changed) tail = {};
         parser.reset();
+        source_changed = true;
       }
     }
     const auto result = log_path.empty() ? ReadResult::Failed : read_new_lines(log_path, tail, parser, started_at);
     // 文件暂时被锁定时保留偏移，下次从原位置继续读。会话对外暂时失效，不能发停止请求。
     std::lock_guard<std::mutex> lock(g_mutex);
+    // 日志源变了（雷神关闭 / 跨日轮转）：旧会话立即作废，不能拿过期状态当成仍在加速。
+    if (source_changed) {
+      g_session.reset();
+      g_last_poll_ms = 0;
+    }
     g_generation = parser.generation();
     g_last_stopped_session = parser.last_stopped_session_id();
     if (result != ReadResult::CaughtUp) {
       g_last_poll_ms = 0;
-      // 保留尚未消费的成功事件，短暂读取失败只让会话暂时不可用。
+      // 短暂读取失败只让会话暂时不可用，下次从原位置继续读。
       continue;
     }
     const auto next_session = parser.current_session();
-    if (!g_session || !next_session || !leigod_automation::same_session(*g_session, *next_session)) {
-      g_pending_success = false;
-    }
     g_session = next_session;
     g_install_dir = install_dir;
     g_last_poll_ms = GetTickCount64();
-    if (parser.take_acceleration_success()) {
-      g_pending_success = true;
-      g_event_ready_at = g_last_poll_ms + kMetadataGraceMs;
-    }
   }
 }
 
 using automation_pipeline::NodeOutcome;
 
-NodeOutcome wait_game_exit(const std::optional<SessionContext>& session,
-                           const program_store::ProgramProfile* profile,
+NodeOutcome wait_game_exit(const program_store::ProgramProfile& profile,
                            int timeout_ms, const std::atomic<bool>& abort) {
-  std::vector<std::string> names;
-  if (profile) {
-    const auto process = profile_process(*profile);
-    if (!process.empty()) names.push_back(process);
-  }
+  const std::string name = profile_process(profile);
+  if (name.empty()) return {false, "缺少软件进程信息，请在软件配置中填写进程名"};
   leigod_automation::ExitObservation observation;
   const uint64_t started = GetTickCount64();
   for (;;) {
     if (abort.load()) return {false, "执行已中断"};
-    if (session) {
-      const auto current = current_session();
-      if (!current || !leigod_automation::same_session(*session, *current)) {
-        return {false, "雷神加速会话已改变"};
-      }
-      if ((!profile || profile->process_name.empty()) && !current->game_processes.empty() &&
-          names != current->game_processes) {
-        names = current->game_processes;
-        // 迟到的游戏进程信息可能把启动器换成真正的游戏进程，需要重新观察目标运行。
-        observation = {};
-      }
-    }
-    if (names.empty()) return {false, "缺少游戏进程信息，请配置目标软件的进程名"};
-    const auto alive = process_exists(names);
+    const auto alive = process_exists({name});
     const uint64_t now = GetTickCount64();
-    if (observation.observe(alive, now, session ? kGameExitGraceMs : 0)) {
-      return {true, "已确认游戏进程退出"};
+    if (observation.observe(alive, now, kGameExitGraceMs)) {
+      return {true, "已确认软件进程退出"};
     }
     if (timeout_ms > 0 && now - started >= static_cast<uint64_t>(timeout_ms)) {
-      return {false, "等待游戏退出超时"};
+      return {false, "等待软件退出超时"};
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
   }
@@ -508,70 +498,54 @@ void start() {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_worker.joinable()) return;
   g_stop = false;
-  g_pending_success = false;
   g_session.reset();
   g_worker = std::thread(worker_main);
   debug_log::append(L"leigod.log", "watcher started");
 }
 
-std::optional<SessionContext> take_acceleration_success() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_pending_success || !g_session || !current_unlocked(*g_session)) return std::nullopt;
-  if (g_session->game_processes.empty() && GetTickCount64() < g_event_ready_at) return std::nullopt;
-  g_pending_success = false;
-  return g_session;
-}
-
-std::optional<SessionContext> current_session() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  return g_session && current_unlocked(*g_session) ? g_session : std::nullopt;
-}
-
-bool is_current_session(const SessionContext& session) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  return current_unlocked(session);
-}
-
-pipeline_host::LeigodAdapter make_adapter(std::optional<SessionContext> session,
-                                          std::string trigger_program_id) {
-  return [session = std::move(session), target_id = std::move(trigger_program_id)](
+pipeline_host::LeigodAdapter make_adapter(std::string trigger_program_id) {
+  return [target_id = std::move(trigger_program_id)](
                                           const automation_pipeline::Node& node,
                                           const program_store::Store& programs,
-                                          std::optional<program_runner::Result>& program,
+                                          std::optional<program_runner::Result>&,
                                           const std::atomic<bool>& abort) mutable -> NodeOutcome {
     using automation_pipeline::NodeKind;
     if (abort.load()) return {false, "执行已中断"};
+    const auto* profile = find_profile(programs, target_id);
+    if (!profile) return {false, "目标软件未启用或不存在"};
     if (node.kind == NodeKind::WaitGameExit) {
-      const auto* profile = find_profile(programs, target_id);
-      if (!target_id.empty() && !profile) return {false, "目标软件未启用或不存在"};
-      if (!session && !profile) return {false, "缺少等待退出的目标软件"};
-      return wait_game_exit(session, profile, node.value, abort);
+      return wait_game_exit(*profile, node.value, abort);
     }
-    if (!session) return {false, "此雷神节点需要实时加速会话"};
     if (node.kind == NodeKind::StopLeigod) {
-      if (!target_id.empty() && !find_profile(programs, target_id)) {
-        return {false, "目标软件未启用或不存在"};
+      const std::string process_name = profile_process(*profile);
+      const uint64_t started = GetTickCount64();
+      for (;;) {
+        if (abort.load()) return {false, "执行已中断"};
+        const auto active = current_session();
+        if (active) {
+          const auto decision = leigod_automation::decide_stop_session(active, process_name);
+          if (decision == leigod_automation::StopSessionDecision::OtherGame) {
+            return {false, "当前雷神加速的不是目标软件"};
+          }
+          if (decision == leigod_automation::StopSessionDecision::Stop) {
+            return stop_session(*active, abort);
+          }
+        }
+        bool stale = false;
+        {
+          std::lock_guard<std::mutex> lock(g_mutex);
+          stale = g_session.has_value();
+        }
+        // 已经停止（或从未开始）：视为完成，后续音量/亮度节点继续执行。
+        if (!stale) return {true, "雷神当前未在加速该软件"};
+        // 日志短暂读不到时不能假装已经停止，给监视器几秒钟恢复读取。
+        if (GetTickCount64() - started >= 3000) {
+          return {false, "雷神加速状态暂时不可用，请稍后重试"};
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
-      return stop_session(*session, abort);
     }
-    if (node.kind != NodeKind::StartGame) return {false, "不支持的雷神节点"};
-    if (!is_current_session(*session)) return {false, "雷神加速会话已改变"};
-    const auto* profile = find_profile(programs, node.program_id);
-    if (!profile || profile->executable_path.empty()) return {false, "目标游戏未启用或不存在"};
-    // 日志中的 launch_path 仅用于诊断，不作为可执行命令。启动参数完全来自用户保存的配置。
-    program_control::WindowsProcessApi api;
-    if (!api.find_matching(*profile).empty()) {
-      target_id = profile->id;
-      return {true, "目标游戏已运行"};
-    }
-    if (abort.load() || !is_current_session(*session)) return {false, "执行已中断或雷神会话已改变"};
-    const auto result = api.launch(*profile);
-    program.emplace();
-    program->kind = program_runner::Kind::Start;
-    program->program_id = profile->id;
-    program->launch = result;
-    if (result.ok) target_id = profile->id;
-    return {result.ok, result.message};
+    return {false, "不支持的雷神节点"};
   };
 }
 
@@ -585,7 +559,6 @@ void stop() {
   g_worker.join();
   std::lock_guard<std::mutex> lock(g_mutex);
   g_session.reset();
-  g_pending_success = false;
   g_stop = false;
   debug_log::append(L"leigod.log", "watcher stopped");
 }
