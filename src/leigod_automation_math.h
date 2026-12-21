@@ -155,6 +155,13 @@ inline StopSessionDecision decide_stop_session(const std::optional<SessionContex
                                                         : StopSessionDecision::OtherGame;
 }
 
+// 客户端「停止加速」按钮同款本地 SDK 报文：game_id=-1 表示停止全部加速。
+// 不要改成当前会话的 game_id 再配 "_reason":"other"：SDK 会回 code 200 却不结束会话
+// （2026-12-21 实机日志已复现），最终必须以主日志的 normal 事件确认停止。
+inline const char* stop_all_payload() {
+  return R"({"method":100007,"param":{"game_id":-1,"_reason":"other","reason":{"code":555,"message":"other"}},"id":1})";
+}
+
 inline bool is_main_log_file(const std::filesystem::path& path) {
   const std::wstring name = path.filename().wstring();
   return name.size() > 9 && name.compare(0, 5, L"main-") == 0 &&

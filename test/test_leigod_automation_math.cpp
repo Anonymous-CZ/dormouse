@@ -132,6 +132,11 @@ int main() {
         "matching active session is stopped");
   check(decide_stop_session(pubg, "other.exe") == StopSessionDecision::OtherGame,
         "active session for another game is never stopped");
+  const std::string payload = stop_all_payload();
+  check(payload.find("\"method\":100007") != std::string::npos &&
+            payload.find("\"game_id\":-1") != std::string::npos &&
+            payload.find("\"_reason\":\"other\"") != std::string::npos,
+        "stop payload matches the client stop-all command");
 
   namespace fs = std::filesystem;
   const fs::path log_dir =

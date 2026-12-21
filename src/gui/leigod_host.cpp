@@ -270,16 +270,8 @@ bool read_ws_url(const std::wstring& install_dir, std::wstring& url) {
   return true;
 }
 
-bool stop_acceleration(const std::wstring& install_dir, const std::string& game_id,
+bool stop_acceleration(const std::wstring& install_dir,
                        const std::function<bool()>& still_current) {
-  int game = 0;
-  try {
-    size_t consumed = 0;
-    game = std::stoi(game_id, &consumed);
-    if (consumed != game_id.size() || game <= 0) return false;
-  } catch (...) {
-    return false;
-  }
   std::wstring url;
   if (!read_ws_url(install_dir, url)) return false;
 
@@ -362,11 +354,13 @@ bool stop_acceleration(const std::wstring& install_dir, const std::string& game_
   };
   bool ok = still_current() && send_json(R"({"method":100020,"param":{},"id":1})") && receive_one();
   ok = ok && still_current() && send_json(R"({"method":100033,"param":{},"id":1})") && receive_one();
-  const std::string stop = std::string(R"({"method":100007,"param":{"game_id":)") +
-                            std::to_string(game) +
-                            R"(,"_reason":"other","reason":{"code":555,"message":"other"}},"id":1})";
+  // 客户端「停止加速」按钮同款报文：game_id=-1 表示停止全部加速。
+  // 不能拿当前会话 game_id 配 "_reason":"other"：SDK 会回 code 200 却什么都不做
+  // （2026-12-21 实机日志：game_id=106 的请求返回成功但主日志没有 stop-acc）。
+  // 调用方已按触发软件确认过当前会话，still_current 在发送前再次确认会话未变。
+  const std::string stop = leigod_automation::stop_all_payload();
   // 握手可能耗时，会话可能在此期间改变。发出 100007 前重新确认会话。
-  // SDK 的响应格式未记录，发送成功仅代表已提交请求，最终结果由同一会话 normal 日志确认。
+  // 最终是否停止由同一会话 normal 日志确认，不能只看 SDK 的 200 响应。
   ok = ok && still_current() && send_json(stop);
   if (ok) (void)receive_one();
   WinHttpWebSocketClose(websocket, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
@@ -480,7 +474,7 @@ NodeOutcome stop_session(const SessionContext& session, const std::atomic<bool>&
     install_dir = g_install_dir;
   }
   StopClaim claim{session.session_id};
-  const bool sent = stop_acceleration(install_dir, session.game_id, [&] {
+  const bool sent = stop_acceleration(install_dir, [&] {
     return !abort.load() && is_current_session(session);
   });
   if (!sent) {
