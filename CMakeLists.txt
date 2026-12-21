@@ -42,6 +42,7 @@ set(DORMOUSE_SOURCES
   src/main.cpp
   # 定时亮度计划（3.22.0）：纯逻辑存储（JSON / 下一次到点 / 触发记账）
   src/bright_schedule_store.cpp
+  src/automation_pipeline_store.cpp
   src/cloud_poll_config.cpp
   src/config_store.cpp
   src/crypto.cpp
@@ -74,6 +75,9 @@ set(DORMOUSE_SOURCES
   src/screenshot/annot.cpp
   src/screenshot/image_io.cpp
   # Win32 GUI
+  src/gui/automation_effects.cpp
+  src/gui/pipeline_host.cpp
+  src/gui/pipeline_ui_host.cpp
   src/gui/bright_schedule_host.cpp
   src/gui/commands.cpp
   src/gui/display_host.cpp
@@ -442,6 +446,45 @@ add_executable(test_program_control
   test/test_program_control.cpp
   src/program_control.cpp
 )
+
+add_executable(test_automation_pipeline_store
+  test/test_automation_pipeline_store.cpp
+  src/automation_pipeline_store.cpp
+)
+add_executable(test_pipeline_execution test/test_pipeline_execution.cpp)
+target_include_directories(test_pipeline_execution PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_pipeline_execution PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(test_pipeline_execution PRIVATE -O2 -Wall -static)
+endif()
+add_executable(test_pipeline_host
+  test/test_pipeline_host.cpp
+  src/gui/pipeline_host.cpp
+  src/gui/automation_effects.cpp
+  src/program_control.cpp
+  src/display.cpp
+  src/volume.cpp
+  src/sound_lock.cpp
+)
+target_include_directories(test_pipeline_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+target_link_libraries(test_pipeline_host PRIVATE user32 shell32 ole32 oleaut32 mmdevapi dxva2 wbemuuid advapi32)
+if(MSVC)
+  target_compile_options(test_pipeline_host PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_pipeline_host PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+else()
+  target_compile_options(test_pipeline_host PRIVATE -O2 -Wall -static)
+endif()
+target_include_directories(test_automation_pipeline_store PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+)
+if(MSVC)
+  target_compile_options(test_automation_pipeline_store PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_automation_pipeline_store PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_automation_pipeline_store PRIVATE -O2 -Wall -static)
+endif()
 target_include_directories(test_program_control PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
@@ -1373,6 +1416,9 @@ if(BUILD_TESTING)
   add_test(NAME test_hotkey_math COMMAND test_hotkey_math)
   add_test(NAME test_process_integrity COMMAND test_process_integrity)
   add_test(NAME test_program_store COMMAND test_program_store)
+  add_test(NAME test_automation_pipeline_store COMMAND test_automation_pipeline_store)
+  add_test(NAME test_pipeline_execution COMMAND test_pipeline_execution)
+  add_test(NAME test_pipeline_host COMMAND test_pipeline_host)
   add_test(NAME test_plan_store COMMAND test_plan_store)
   add_test(NAME test_bright_schedule_store COMMAND test_bright_schedule_store)
   add_test(NAME test_program_control COMMAND test_program_control)

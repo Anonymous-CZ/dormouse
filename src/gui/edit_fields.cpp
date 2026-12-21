@@ -341,10 +341,8 @@ void create(HWND parent, UiState& st) {
       {"program_window_title", &st.programs_page.window_title,
        "可留空，填了则按窗口标题精确匹配"},
       {"program_graceful_timeout", &st.programs_page.graceful_timeout, "1~30，默认 30"},
-      {"program_flow_name", &st.programs_page.flow_name, "例如：雷神启动游戏"},
-      {"program_flow_volume", &st.programs_page.automation_volume, "0~100，默认 80"},
-      {"program_flow_brightness", &st.programs_page.automation_brightness, "0~100，默认 70"},
-      {"program_flow_delay", &st.programs_page.automation_grace, "秒，默认 120"},
+      {"pipeline_name", &st.programs_page.pipeline_draft.name, "例如：雷神启动游戏"},
+      {"pipeline_node_value", &st.programs_page.node_value, nullptr},
       // 截图页（3.23.0）：保存目录与「让出热键的程序」。目录留空 = 系统「图片」目录，
       // 程序名以 `|` 分隔 —— 两条约定都写在页面下方的小字里（提示语放不进这么长的文案）。
       {"screenshot_save_dir", &st.screenshot.save_dir, "留空 = 系统「图片」目录"},
@@ -578,19 +576,20 @@ void update_visibility(const UiState& st) {
   // 会让它停在最后一次摆放的坐标上，切回首页仍看得见。
   set_visible("screenshot_save_dir", st.page == Page::Screenshot);
   set_visible("screenshot_block_apps", st.page == Page::Screenshot);
-   const bool programs_form = (st.page == Page::Programs && st.programs_page.form_open);
-   const bool flow_form = (st.page == Page::Programs && st.programs_page.flow_open);
+  const bool programs_page = st.page == Page::Programs;
+  const auto& programs = st.programs_page;
+  const bool programs_form = programs_page && !programs.pipelines_workspace && programs.form_open;
+  const bool pipeline_form = programs_page && programs.pipelines_workspace && programs.pipeline_form_open;
   set_visible("program_name", programs_form);
   set_visible("program_executable_path", programs_form);
   set_visible("program_arguments", programs_form);
   set_visible("program_working_directory", programs_form);
   set_visible("program_process_name", programs_form);
   set_visible("program_window_title", programs_form);
-   set_visible("program_graceful_timeout", programs_form);
-   set_visible("program_flow_name", flow_form);
-   set_visible("program_flow_volume", programs_form || flow_form);
-   set_visible("program_flow_brightness", programs_form || flow_form);
-   set_visible("program_flow_delay", programs_form || flow_form);
+  set_visible("program_graceful_timeout", programs_form);
+  set_visible("pipeline_name", pipeline_form && !programs.node_form_open);
+  set_visible("pipeline_node_value", pipeline_form && programs.node_form_open &&
+              automation_pipeline::detail::node_accepts_value(programs.node_draft.kind));
 }
 
 void focus_by_index(int index) {

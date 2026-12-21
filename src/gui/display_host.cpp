@@ -289,47 +289,15 @@ Snapshot do_restore_brightness(const std::vector<std::pair<int, int>>& levels) {
 
 Snapshot do_apply_automation(const AutomationApply& request) {
   Snapshot s = make_base(ReqKind::ApplyAutomation);
-  bool ok = true;
-  std::string error;
-
-  if (request.volume >= 0) {
-    const bool volume_ok = volume::set_master_volume(request.volume);
-    ok = volume_ok && ok;
-    if (!volume_ok && error.empty()) error = "联动音量设置失败（无可用音频设备）";
-  }
-  if (request.set_muted) {
-    const bool mute_ok = volume::set_master_mute(request.muted);
-    ok = mute_ok && ok;
-    if (!mute_ok && error.empty()) error = "联动静音状态设置失败（无可用音频设备）";
-  }
-
-  if (request.brightness >= 0) {
-    s.monitors = display::set_brightness(request.brightness, -1);
-    s.has_monitors = true;
-    const bool brightness_ok = display::any_brightness_supported(s.monitors);
-    ok = brightness_ok && ok;
-    if (!brightness_ok && error.empty()) error = "联动亮度设置失败（当前显示器不支持）";
-  } else if (!request.restore_brightness.empty()) {
-    s.has_monitors = true;
-    s.monitors_partial = true;
-    for (const auto& entry : request.restore_brightness) {
-      const auto written = display::set_brightness(entry.second, entry.first);
-      s.monitors.insert(s.monitors.end(), written.begin(), written.end());
-    }
-    const bool brightness_ok = display::any_brightness_supported(s.monitors);
-    ok = brightness_ok && ok;
-    if (!brightness_ok && error.empty()) error = "联动亮度恢复失败（当前显示器不支持）";
-  }
-
-  int cur = 0;
-  bool muted = false;
-  if (volume::get_master_volume(cur, muted)) {
-    s.volume_ok = true;
-    s.volume = cur;
-    s.muted = muted;
-  }
-  s.ok = ok;
-  if (!ok) s.error = error.empty() ? "联动设置失败" : error;
+  auto result = automation_effects::apply(request);
+  s.ok = result.ok;
+  s.error = std::move(result.error);
+  s.volume_ok = result.volume_ok;
+  s.volume = result.volume;
+  s.muted = result.muted;
+  s.has_monitors = result.has_monitors;
+  s.monitors_partial = result.monitors_partial;
+  s.monitors = std::move(result.monitors);
   return s;
 }
 

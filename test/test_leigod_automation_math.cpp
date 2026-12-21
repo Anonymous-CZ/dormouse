@@ -68,5 +68,56 @@ int main() {
 
   check(parser.parse_line("unrelated line without a JSON payload") == Event::None,
         "unrelated lines are ignored");
+
+  const std::string running1 = R"(notify [accelerating-status-change] {"id":"106","status":"running"})";
+  const std::string stopped1 = R"(notify [accelerating-status-change] {"id":"106","status":"normal"})";
+  const std::string running2 = R"(notify [accelerating-status-change] {"id":"123","status":"running"})";
+  Parser sessions;
+  sessions.parse_line(running1, true);
+  check(!sessions.take_acceleration_success(), "historical tail cannot trigger the pipeline");
+  sessions.parse_line(running1);
+  check(!sessions.take_acceleration_success(), "duplicate running after historical replay is quiet");
+  sessions.parse_line(stopped1);
+  sessions.parse_line(running1);
+  auto first = sessions.take_acceleration_success();
+  check(first && first->game_id == "106" && first->session_id != 0,
+        "live running starts a uniquely identified session");
+  check(!sessions.take_acceleration_success(), "running event is consumed only once");
+  sessions.parse_line(running2);
+  auto second = sessions.take_acceleration_success();
+  check(second && first && second->session_id != first->session_id && second->game_id == "123",
+        "switching games while running creates another session");
+  sessions.parse_line(stopped1);
+  check(sessions.state().accelerating && sessions.state().game_id == "123",
+        "late stopped notification for an old game cannot invalidate a newer one");
+  sessions.parse_line(R"(ipc handle launch-local-game with [{"game_id":106,"game_process":"wrong.exe"}])");
+  check(sessions.state().game_processes.empty() && sessions.state().game_id == "123",
+        "late launch information does not contaminate current session");
+  sessions.parse_line(R"(ipc handle start-acc with [{"game_id":123}])");
+  check(!sessions.current_session(), "new start invalidates old session even for the same game");
+  sessions.parse_line(running2);
+  auto third = sessions.take_acceleration_success();
+  check(third && second && third->session_id != second->session_id,
+        "same game reacceleration receives a new session id");
+  sessions.parse_line(R"(notify [accelerating-status-change] {"id":"123","status":"normal"})");
+  check(third && sessions.last_stopped_session_id() == third->session_id,
+        "stopped event confirms the specific session identity");
+  sessions.parse_line(running2);
+  sessions.reset();
+  check(!sessions.take_acceleration_success() && !sessions.current_session(),
+        "log source reset discards unconsumed event and invalidates session");
+  sessions.parse_line(running2);
+  auto fourth = sessions.take_acceleration_success();
+  check(fourth && third && fourth->session_id > third->session_id,
+        "log rotation cannot reuse an earlier session id");
+
+  ExitObservation exit;
+  check(!exit.observe(false, 0, 5000) && !exit.observe(false, 10000, 5000),
+        "absence before a game appears must never count as exit");
+  check(!exit.observe(true, 12000, 5000) && !exit.observe(false, 13000, 5000),
+        "after appearance wait through launcher transitions");
+  check(!exit.observe(std::nullopt, 18000, 5000), "enumeration failure does not prove exit");
+  check(!exit.observe(false, 19000, 5000) && exit.observe(false, 24000, 5000),
+        "confirmed continuous absence after appearance counts as exit");
   return failures == 0 ? 0 : 1;
 }

@@ -116,7 +116,20 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
 
 void draw_page_wake(FrameContext& fc);
 
-void draw_page_programs(FrameContext& fc, UiState& st);
+// 软件配置和软件联动工作区共享页面滚动坐标，返回内容底部。
+float draw_page_programs(FrameContext& fc, UiState& st, const Layout& page_layout);
+
+// 时间节点模型使用毫秒，界面使用秒。最多显示三位小数，无损回显既有毫秒配置。
+inline std::string pipeline_seconds_text(int milliseconds) {
+  std::string text = std::to_string(milliseconds / 1000);
+  const int remainder = milliseconds % 1000;
+  if (remainder > 0) {
+    std::string fraction = std::to_string(1000 + remainder).substr(1);
+    while (fraction.back() == '0') fraction.pop_back();
+    text += "." + fraction;
+  }
+  return text;
+}
 
 // 设置页。page_layout 必须是「已减去滚动偏移」的布局副本（本函数不会改写调用方的布局）。
 // 返回内容底部（同一个滚动坐标系），供 on_paint 计算滚动范围。

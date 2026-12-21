@@ -151,6 +151,9 @@ constexpr UINT kMsgInputLockStatus = WM_APP + 12;
 // 处理它时窗口早已销毁、前台已归位，首帧才是用户真正想拼的那一屏。
 constexpr UINT kMsgScrollStart = WM_APP + 14;
 
+// 软件联动流水线：后台执行器投递，结果经 pipeline_host::take 取走。
+constexpr UINT kMsgPipelineResult = WM_APP + 15;
+
 // ───────────────────────── 页面 ─────────────────────────
 
 enum class Page {
@@ -281,19 +284,23 @@ enum Cmd {
   CMD_PROGRAM_TOGGLE_HIBERNATE = 90,
   CMD_PROGRAM_TOGGLE_SLEEP = 91,
   CMD_PROGRAM_SELECT = 92,
-  CMD_PROGRAM_FLOW = 93,
-  CMD_PROGRAM_FLOW_SAVE = 96,
-  CMD_PROGRAM_FLOW_TRIGGER_PROCESS = 97,
-  CMD_PROGRAM_FLOW_TRIGGER_LEIGOD = 98,
-  CMD_PROGRAM_FLOW_TOGGLE_VOLUME = 99,
-  CMD_PROGRAM_FLOW_TOGGLE_BRIGHTNESS = 101,
-  CMD_PROGRAM_FLOW_TOGGLE_SOUND = 102,
-  CMD_PROGRAM_FLOW_TOGGLE_START = 103,
-  CMD_PROGRAM_FLOW_TOGGLE_STOP_LEIGOD = 104,
-  CMD_PROGRAM_FLOW_TARGET_NEXT = 105,
-  // 94..96 保留给旧配置兼容，不再作为编辑页开关。
-  CMD_PROGRAM_TOGGLE_AUTOMATION = 94,
-  CMD_PROGRAM_TOGGLE_AUTOMATION_SOUND = 95,
+  // 软件联动工作区单独编号，避开唤醒页每周选择器的 100..108。
+  CMD_PROGRAMS_CONFIG = 31000,
+  CMD_PROGRAMS_PIPELINES,
+  CMD_PIPELINE_NEW,
+  CMD_PIPELINE_SAVE,
+  CMD_PIPELINE_CANCEL,
+  CMD_PIPELINE_TRIGGER_PROGRAM,
+  CMD_PIPELINE_FIRE_RUNNING,
+  CMD_PIPELINE_NODE_NEW,
+  CMD_PIPELINE_NODE_SAVE,
+  CMD_PIPELINE_NODE_CANCEL,
+  CMD_PIPELINE_NODE_PROGRAM,
+  CMD_PIPELINE_NODE_ENABLED,
+  CMD_PIPELINE_TRIGGER_FIRST = 31020,
+  CMD_PIPELINE_TRIGGER_LAST = 31023,
+  CMD_PIPELINE_NODE_KIND_FIRST = 31030,
+  CMD_PIPELINE_NODE_KIND_LAST = 31040,
 
 
   // 显示与音量页（独立区段 160+，与导航/其它页命令互不重叠）。
@@ -750,6 +757,35 @@ constexpr int kProgramRowSlotStart = 1;
 constexpr int kProgramRowSlotStop = 2;
 constexpr int kProgramRowSlotToggle = 3;
 constexpr int kProgramRowSlotDelete = 4;
+
+// 流水线和节点列表按本帧可见行编码。每行最多四个命令。
+constexpr int kPipelineRowCmdBase = 32000;
+constexpr int kPipelineNodeRowCmdBase = 33000;
+constexpr int kPipelineRowCmdStride = 4;
+constexpr int kPipelineRowEdit = 0;
+constexpr int kPipelineRowToggle = 1;
+constexpr int kPipelineRowDelete = 2;
+constexpr int kPipelineRowRun = 3;
+constexpr int kPipelineNodeRowEdit = 0;
+constexpr int kPipelineNodeRowUp = 1;
+constexpr int kPipelineNodeRowDown = 2;
+constexpr int kPipelineNodeRowDelete = 3;
+inline Cmd pipeline_row_cmd(int row, int slot) {
+  return static_cast<Cmd>(kPipelineRowCmdBase + row * kPipelineRowCmdStride + slot);
+}
+inline Cmd pipeline_node_row_cmd(int row, int slot) {
+  return static_cast<Cmd>(kPipelineNodeRowCmdBase + row * kPipelineRowCmdStride + slot);
+}
+inline bool is_pipeline_row_cmd(int id) {
+  return id >= kPipelineRowCmdBase && id < kPipelineRowCmdBase + kMaxVisibleRows * kPipelineRowCmdStride;
+}
+inline bool is_pipeline_node_row_cmd(int id) {
+  return id >= kPipelineNodeRowCmdBase && id < kPipelineNodeRowCmdBase + kMaxVisibleRows * kPipelineRowCmdStride;
+}
+inline bool is_pipeline_command(int id) {
+  return (id >= CMD_PROGRAMS_CONFIG && id <= CMD_PIPELINE_NODE_KIND_LAST) ||
+         is_pipeline_row_cmd(id) || is_pipeline_node_row_cmd(id);
+}
 
 // 计划中心「目标软件」选择弹层：一行一条已托管的软件（点一行即选中并关闭弹层）。
 // 复用原「关闭规则」行命令让出来的 14000 段（那段随该区块一起删除，号位回收）。

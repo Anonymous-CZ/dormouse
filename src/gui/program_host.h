@@ -72,9 +72,6 @@ void mark_schedules_changed(UiState& st);
 // 原先每条到期计划内部各落盘一次（读文件 + JSON 解析 + dump + 写文件），
 // 同一拍多条到期时磁盘 IO 翻 N 倍。
 void run_due_program_schedules(UiState& st);
-// 进程联动：在 UI 心跳中只做枚举与状态机，系统设置写入统一入 display_host 队列。
-void tick_automations(UiState& st);
-
 // 心跳用摘要（is_alive 系统调用在锁外逐个执行）。
 nlohmann::json program_control_summary(UiState& st);
 
@@ -105,6 +102,8 @@ struct AsyncOutcome {
   std::string mode;
 };
 AsyncOutcome apply_runner_result(UiState& st, const program_runner::Result& result);
+// 流水线的启停结果共用托管实例记账，但不清理软件控制页的独立在途请求。
+AsyncOutcome apply_pipeline_result(UiState& st, const program_runner::Result& result);
 
 // 兜底：解除超时未返回的在途标记，返回被解除的数量（正常路径不会命中）。
 int expire_pending(UiState& st);

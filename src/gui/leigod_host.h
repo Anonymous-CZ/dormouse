@@ -1,30 +1,30 @@
 // 雷神本地联动后台线程。
 //
-// 工作线程增量读取雷神客户端日志，只有看到 accelerating-status-change 的 running 状态
-// 才启动游戏。游戏进程实际退出后，线程再通过雷神 SDK 的本地 WebSocket 发送当前 game_id
-// 的停止命令。日志读取、进程枚举和 WebSocket 都不进入 UI 心跳。
+// 监视线程只增量读取日志并提供会话事件，专用流水线节点在其执行线程启动授权游戏、
+// 等待游戏退出或通过 SDK 本地 WebSocket 停止本次加速。UI 心跳只消费值对象。
 #pragma once
 
-#include <string>
-#include <vector>
+#include <optional>
+
+#include "gui/pipeline_host.h"
+#include "leigod_automation_math.h"
 
 namespace gui::leigod_host {
 
-struct FallbackProfile {
-  std::wstring executable_path;
-  std::wstring arguments;
-  std::wstring working_directory;
-  std::string process_name;
-  std::string trigger;
-  bool stop_leigod = false;
-};
+using SessionContext = leigod_automation::SessionContext;
 
 // 启动 / 停止雷神联动监视器。没有雷神客户端时线程只做低频探测，不影响其它功能。
 void start();
 void stop();
 
-// 同步已启用的游戏联动配置，供没有 launch_path 的雷神日志使用。
-// 调用方可以在 UI 线程更新，函数只复制数据，不执行系统调用。
-void set_fallback_profiles(std::vector<FallbackProfile> profiles);
+// 消费一次仍有效的实时 running 事件。进程元数据可能随后补充，读取 current_session
+// 时须再验证 session_id/game_id。历史日志仅建立初始状态，不触发流水线。
+std::optional<SessionContext> take_acceleration_success();
+std::optional<SessionContext> current_session();
+bool is_current_session(const SessionContext& session);
+
+// 配置和会话按值捕获，后台执行；普通进程流水线传 nullopt，只支持 WaitGameExit。
+pipeline_host::LeigodAdapter make_adapter(std::optional<SessionContext> session,
+                                          std::string trigger_program_id);
 
 }  // namespace gui::leigod_host

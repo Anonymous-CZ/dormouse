@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "bright_schedule_store.h"
+#include "automation_pipeline_store.h"
 #include "cloud_poll_config.h"
 #include "display.h"
 #include "gui/display_intent.h"
@@ -29,7 +30,6 @@
 #include "plan_center_math.h"  // PlanCenterState 的缓存行与行引用
 #include "power_remind.h"
 #include "program_control.h"
-#include "program_automation_math.h"
 #include "program_store.h"
 #include "sound_lock.h"
 #include "updater.h"
@@ -495,7 +495,22 @@ struct ProgramHostState {
   // 在锁内重算后无锁读取 —— 不在这里放「每帧加锁遍历」的写法：那会把 UI 帧与云端线程
   // 抢同一把 recursive_mutex，且纯属白做。
   std::atomic<int> active_schedule_count{0};
-  std::unordered_map<std::string, program_automation::State> automation_states;
+};
+
+// 软件联动流水线的界面状态（运行状态只在 UI 线程读写）。
+// store 是唯一配置副本，pipeline_host 的 worker 只拿到触发时的值快照。
+struct PipelineRunSummary {
+  uint64_t run_id = 0;
+  std::string status = "idle";   // idle / running / succeeded / failed / cancelled
+  std::string node_id;
+  std::string message;
+};
+
+struct PipelineUiState {
+  automation_pipeline::Store store;
+  // 每条流水线各自的上一拍进程采样（进程启动/退出边沿判定）。
+  std::unordered_map<std::string, automation_pipeline::ProcessSampleState> process_samples;
+  std::unordered_map<std::string, PipelineRunSummary> runs;
 };
 
 // 软件控制页的一次在途启停请求（异步执行期间按钮显示「启动中 / 关闭中」并禁用）。
@@ -510,16 +525,8 @@ struct ProgramPendingOp {
 };
 
 struct ProgramsPageState {
+  bool pipelines_workspace = false;
   bool form_open = false;
-  bool flow_open = false;
-  std::string flow_name = "流程 1";
-  std::string flow_target_id;
-  std::string flow_trigger = "process_start";
-  bool flow_apply_volume = true;
-  bool flow_apply_brightness = true;
-  bool flow_apply_sound_lock = true;
-  bool flow_start_target = true;
-  bool flow_stop_leigod = false;
   bool editing = false;
   std::string selected_id;
   std::string name;
@@ -533,11 +540,17 @@ struct ProgramsPageState {
   bool force_terminate = false;
   bool close_before_hibernate = false;
   bool close_before_sleep = false;
-  bool automation_enabled = false;
-  bool automation_sound_lock = true;
-  std::string automation_volume = "80";
-  std::string automation_brightness = "70";
-  std::string automation_grace = "120";
+  // 流水线及节点分别使用草稿，取消编辑不会改动已保存的配置。
+  bool pipeline_form_open = false;
+  automation_pipeline::Pipeline pipeline_draft;
+  bool node_form_open = false;
+  automation_pipeline::Node node_draft;
+  std::string node_value;
+  std::string pipeline_error;
+  // 本帧可见行到稳定 ID 的映射，滚动时也不会耗尽动态命令号段。
+  std::vector<std::string> visible_program_ids;
+  std::vector<std::string> visible_pipeline_ids;
+  std::vector<std::string> visible_node_ids;
   // 3.14.0：原先这里还有一组 rule_*（「关闭规则」区块的表单状态）。该区块整体并入
   // 计划中心后一并删除 —— 留着字段就等于留着「状态在、界面没了」的半截功能。
   std::string error;
@@ -795,6 +808,7 @@ struct UiState {
   SettingsState settings;
   ScreenshotPageState screenshot;
   ProgramHostState programs;
+  PipelineUiState pipelines;
   ProgramsPageState programs_page;
   DisplayPageState display;
   BrightScheduleUi bright_schedule;

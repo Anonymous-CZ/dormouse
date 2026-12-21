@@ -1206,7 +1206,8 @@ std::vector<MonitorInfo> list_monitor_info() {
   return out;
 }
 
-std::vector<MonitorBrightness> set_brightness(int level, int monitor_index) {
+static std::vector<MonitorBrightness> set_brightness_impl(int level, int monitor_index,
+                                                          const std::string* expected_name) {
   const auto monitors = enum_monitors();
   const auto wmi = wmi_list_brightness();
   const auto wmi_map = map_wmi_to_monitors(monitors, wmi);
@@ -1215,7 +1216,12 @@ std::vector<MonitorBrightness> set_brightness(int level, int monitor_index) {
 
   const int percent = std::clamp(level, 0, 100);
   std::vector<size_t> targets;
-  if (monitor_index >= 0 && static_cast<size_t>(monitor_index) < monitors.size()) {
+  if (expected_name) {
+    if (expected_name->empty()) return out;
+    for (size_t i = 0; i < monitors.size(); ++i) {
+      if (monitor_name(monitors[i]) == *expected_name) targets.push_back(i);
+    }
+  } else if (monitor_index >= 0 && static_cast<size_t>(monitor_index) < monitors.size()) {
     targets.push_back(static_cast<size_t>(monitor_index));
   } else {
     for (size_t i = 0; i < monitors.size(); ++i) targets.push_back(i);
@@ -1250,6 +1256,14 @@ std::vector<MonitorBrightness> set_brightness(int level, int monitor_index) {
     out.push_back(make_entry(static_cast<int>(i), monitors[i], "unsupported", -1, 100));
   }
   return out;
+}
+
+std::vector<MonitorBrightness> set_brightness(int level, int monitor_index) {
+  return set_brightness_impl(level, monitor_index, nullptr);
+}
+
+std::vector<MonitorBrightness> set_brightness_for_monitor(int level, const std::string& name) {
+  return set_brightness_impl(level, -1, &name);
 }
 
 PowerDiagnose diagnose_power() {

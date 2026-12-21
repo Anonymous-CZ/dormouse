@@ -24,6 +24,7 @@
 #include <windows.h>
 
 #include "display.h"
+#include "gui/automation_effects.h"
 #include "volume.h"
 #include "wake_policy.h"
 
@@ -67,13 +68,7 @@ enum class ReqKind {
 
 // 游戏联动的一次批量系统设置操作。所有字段在工作线程内按固定顺序执行，
 // 避免覆盖式操作槽让「音量 → 亮度 → 静音」只剩最后一项。
-struct AutomationApply {
-  int volume = -1;  // -1 = 不修改
-  bool set_muted = false;
-  bool muted = false;
-  int brightness = -1;  // >=0 = 把所有支持的屏设为该百分比
-  std::vector<std::pair<int, int>> restore_brightness;  // index → 百分比
-};
+using AutomationApply = automation_effects::ApplyRequest;
 
 // 一次执行的结果（值语义）。
 // 只有 Refresh / SetBrightness 会带 monitors；只有 Refresh / Diagnose 会带诊断字段。

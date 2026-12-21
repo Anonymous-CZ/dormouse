@@ -1,8 +1,6 @@
 // 已授权软件托管实现。
 #include "gui/program_host.h"
-#include "gui/display_host.h"
-#include "gui/leigod_host.h"
-#include "sound_lock.h"
+#include "gui/pipeline_host.h"
 
 #include <algorithm>
 
@@ -11,83 +9,6 @@
 #include "power.h"
 
 namespace gui::program_host {
-
-namespace {
-
-void request_automation_restore(UiState& st, const std::string& program_id) {
-  const auto it = st.programs.automation_states.find(program_id);
-  if (it == st.programs.automation_states.end() || !it->second.snapshot.valid) return;
-
-  display_host::AutomationApply request;
-  request.volume = it->second.snapshot.volume;
-  request.set_muted = true;
-  request.muted = it->second.snapshot.muted;
-  for (const auto& monitor : it->second.snapshot.brightness) {
-    if (monitor.index >= 0 && monitor.percent >= 0) {
-      request.restore_brightness.emplace_back(monitor.index, monitor.percent);
-    }
-  }
-  if (display_host::request_automation_apply(request) != 0) {
-    sound_lock::set_enabled(it->second.snapshot.sound_lock);
-    it->second.snapshot.valid = false;
-  }
-}
-
-}  // namespace
-
-void tick_automations(UiState& st) {
-  std::vector<leigod_host::FallbackProfile> fallback_profiles;
-  {
-    std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
-    for (const auto& profile : st.programs.store.profiles) {
-      if (!profile.enabled || !profile.automation_enabled) continue;
-      fallback_profiles.push_back({profile.executable_path, profile.arguments,
-                                   profile.working_directory, profile.process_name,
-                                   profile.automation_trigger, profile.automation_stop_leigod});
-    }
-  }
-  leigod_host::set_fallback_profiles(std::move(fallback_profiles));
-
-  std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
-  const auto now = now_ms();
-  for (const auto& profile : st.programs.store.profiles) {
-    if (!profile.enabled || !profile.automation_enabled) continue;
-    const bool alive = !st.programs.process_api.find_matching(profile).empty();
-    auto& state = st.programs.automation_states[profile.id];
-    program_automation::Snapshot current;
-    current.volume = st.display.volume;
-    current.muted = st.display.muted;
-    current.sound_lock = sound_lock::enabled();
-    for (const auto& monitor : st.display.monitors) {
-      const int percent = display::brightness_percent(monitor);
-      if (percent >= 0) {
-        current.brightness.push_back({monitor.index, percent});
-      }
-    }
-    const auto event = program_automation::tick(
-        state, alive, now, static_cast<int64_t>(profile.automation_grace_sec) * 1000, current);
-    if (event == program_automation::Event::Enter) {
-      display_host::AutomationApply request;
-      if (profile.automation_apply_volume) request.volume = profile.automation_volume;
-      if (profile.automation_apply_brightness) request.brightness = profile.automation_brightness;
-      display_host::request_automation_apply(request);
-      if (profile.automation_apply_sound_lock) sound_lock::set_enabled(true);
-    } else if (event == program_automation::Event::Restore && state.snapshot.valid) {
-      display_host::AutomationApply request;
-      request.volume = state.snapshot.volume;
-      request.set_muted = true;
-      request.muted = state.snapshot.muted;
-      for (const auto& monitor : state.snapshot.brightness) {
-        if (monitor.index >= 0 && monitor.percent >= 0) {
-          request.restore_brightness.emplace_back(monitor.index, monitor.percent);
-        }
-      }
-      display_host::request_automation_apply(request);
-      sound_lock::set_enabled(state.snapshot.sound_lock);
-      state.snapshot.valid = false;
-    }
-  }
-}
 
 namespace {
 
@@ -286,10 +207,14 @@ AsyncAccept request_stop(UiState& st, const std::string& program_id) {
 }
 
 AsyncOutcome apply_runner_result(UiState& st, const program_runner::Result& result) {
+  clear_pending(st, result.program_id);
+  return apply_pipeline_result(st, result);
+}
+
+AsyncOutcome apply_pipeline_result(UiState& st, const program_runner::Result& result) {
   AsyncOutcome outcome;
   outcome.is_start = result.kind == program_runner::Kind::Start;
   outcome.program_id = result.program_id;
-  clear_pending(st, result.program_id);
 
   if (outcome.is_start) {
     outcome.status = result.launch.ok ? "ok" : "launch_failed";
@@ -350,9 +275,6 @@ nlohmann::json update_program_profile(UiState& st, program_store::ProgramProfile
     if (it == st.programs.store.profiles.end()) {
       return {{"status", "not_found"}, {"program_id", profile.id}};
     }
-    if (it->automation_enabled && !profile.automation_enabled) {
-      request_automation_restore(st, profile.id);
-    }
     profile.config_revision = std::max(profile.config_revision, it->config_revision + 1);
     *it = std::move(profile);
   }
@@ -368,7 +290,6 @@ nlohmann::json delete_program_profile(UiState& st, const std::string& program_id
   if (running != st.programs.store.launches.end()) {
     return {{"status", "program_running"}, {"program_id", program_id}};
   }
-  request_automation_restore(st, program_id);
   const auto old_size = st.programs.store.profiles.size();
   st.programs.store.profiles.erase(
       std::remove_if(st.programs.store.profiles.begin(), st.programs.store.profiles.end(),
@@ -398,7 +319,6 @@ nlohmann::json toggle_program_profile(UiState& st, const std::string& program_id
       return {{"status", "not_found"}, {"program_id", program_id}};
     }
     const bool next_enabled = !it->enabled;
-    if (!next_enabled && it->automation_enabled) request_automation_restore(st, program_id);
     it->enabled = next_enabled;
   }
   persist(st);
@@ -726,6 +646,7 @@ nlohmann::json program_control_summary(UiState& st) {
 
 void persist(UiState& st) {
   std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
+  pipeline_host::sync_program_store(st.programs.store);
   auto settings = config_store::load_settings();
   program_store::write_settings(settings, st.programs.store);
   config_store::save_settings(settings);
