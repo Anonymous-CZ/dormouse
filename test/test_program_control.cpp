@@ -1,5 +1,7 @@
 #include <atomic>
+#include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
@@ -132,6 +134,25 @@ void test_abort_reports_aborted_without_terminating() {
   CHECK(api.terminated.empty(), "does not force terminate after an aborted wait");
 }
 
+// 回归：PUBG 配置里的窗口标题填成了进程描述「TslGame」，真实窗口标题并不是它，
+// 结果软件启动/退出监听永远匹配不到进程。进程是否在运行只看进程名/EXE 文件名，
+// 窗口标题只用于关闭软件时筛选窗口。
+void test_process_liveness_ignores_window_title() {
+  wchar_t module_path[MAX_PATH] = {0};
+  const DWORD length = GetModuleFileNameW(nullptr, module_path, MAX_PATH);
+  CHECK(length > 0 && length < MAX_PATH, "test module path is available");
+  program_store::ProgramProfile profile;
+  profile.id = "self";
+  profile.process_name = std::filesystem::path(module_path).filename().u8string();
+  profile.window_title = L"TslGame";
+  program_control::WindowsProcessApi api;
+  const auto processes = api.find_processes(profile);
+  CHECK(std::find(processes.begin(), processes.end(), GetCurrentProcessId()) != processes.end(),
+        "process liveness matching ignores a stale window title");
+  CHECK(api.find_matching(profile).empty(),
+        "window-title filtering still applies when locating close targets");
+}
+
 }  // namespace
 
 int main() {
@@ -141,6 +162,7 @@ int main() {
   test_wait_set_keeps_roots_and_windowed_only();
   test_windowless_root_is_still_awaited();
   test_abort_reports_aborted_without_terminating();
+  test_process_liveness_ignores_window_title();
   if (g_fail == 0) {
     std::printf("\nAll program control tests passed\n");
     return 0;

@@ -55,6 +55,11 @@ class WindowsProcessApi final : public ProcessApi {
  public:
   LaunchResult launch(const program_store::ProgramProfile& profile) override;
   std::vector<DWORD> child_tree(DWORD root_pid) override;
+  // 按进程名（或 EXE 文件名）匹配，用于判断软件是否在运行（启动/退出监听）。
+  // 不能要求窗口标题：标题会随游戏阶段变化，后台进程没有窗口，填错或过期的标题
+  // 曾让 PUBG 这类进程永远监听不到。
+  std::vector<DWORD> find_processes(const program_store::ProgramProfile& profile);
+  // 进程名 + 可选窗口标题，用于关闭软件时定位目标窗口。
   std::vector<DWORD> find_matching(const program_store::ProgramProfile& profile) override;
   std::vector<DWORD> windowed_pids(const std::vector<DWORD>& pids) override;
   void send_close_messages(const std::vector<DWORD>& pids) override;

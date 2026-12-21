@@ -28,7 +28,7 @@ std::vector<ProcessObservation> sample_processes(std::vector<program_store::Prog
   program_control::WindowsProcessApi api;
   for (const auto& profile : profiles) {
     observations.push_back({profile.id, profile.config_revision,
-                            !api.find_matching(profile).empty()});
+                            !api.find_processes(profile).empty()});
   }
   return observations;
 }

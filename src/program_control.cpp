@@ -145,6 +145,11 @@ std::vector<DWORD> WindowsProcessApi::find_matching(const program_store::Program
   return {matched.begin(), matched.end()};
 }
 
+std::vector<DWORD> WindowsProcessApi::find_processes(
+    const program_store::ProgramProfile& profile) {
+  return matching_roots(profile);
+}
+
 std::vector<DWORD> WindowsProcessApi::windowed_pids(const std::vector<DWORD>& pids) {
   std::set<DWORD> pid_set(pids.begin(), pids.end());
   const std::wstring no_title;

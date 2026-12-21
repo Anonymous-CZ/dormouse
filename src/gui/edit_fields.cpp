@@ -339,7 +339,7 @@ void create(HWND parent, UiState& st) {
       {"program_process_name", &st.programs_page.process_name,
        "例如：app.exe，用于识别与关闭进程"},
       {"program_window_title", &st.programs_page.window_title,
-       "可留空，填了则按窗口标题精确匹配"},
+       "可留空，仅关闭软件时按标题筛选"},
       {"program_graceful_timeout", &st.programs_page.graceful_timeout, "1~30，默认 30"},
       {"pipeline_name", &st.programs_page.pipeline_draft.name, "例如：游戏启动后调整音量"},
       {"pipeline_node_value", &st.programs_page.node_value, nullptr},
