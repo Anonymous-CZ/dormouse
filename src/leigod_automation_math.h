@@ -148,9 +148,12 @@ enum class StopSessionDecision { Skip, Stop, OtherGame };
 
 // 「停止雷神加速」的决策：没有当前加速会话（已停止或从未开始）时安全跳过，
 // 让后续音量/亮度节点继续执行；有会话但不是目标软件时拒绝，避免误停别的游戏。
+// 雷神在游戏已经运行后手动点「开始加速」时，日志里可能没有 launch-local-game
+// 的 game_process 列表；此时无法按进程名核对，按当前唯一加速会话处理。
 inline StopSessionDecision decide_stop_session(const std::optional<SessionContext>& active,
                                                const std::string& process_name) {
   if (!active) return StopSessionDecision::Skip;
+  if (active->game_processes.empty()) return StopSessionDecision::Stop;
   return session_matches_process(*active, process_name) ? StopSessionDecision::Stop
                                                         : StopSessionDecision::OtherGame;
 }

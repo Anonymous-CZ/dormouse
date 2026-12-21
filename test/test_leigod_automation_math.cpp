@@ -132,6 +132,9 @@ int main() {
         "matching active session is stopped");
   check(decide_stop_session(pubg, "other.exe") == StopSessionDecision::OtherGame,
         "active session for another game is never stopped");
+  SessionContext blind{8, "106", {}};
+  check(decide_stop_session(blind, "TslGame.exe") == StopSessionDecision::Stop,
+        "active session without process list is treated as the target game");
   const std::string payload = stop_all_payload();
   check(payload.find("\"method\":100007") != std::string::npos &&
             payload.find("\"game_id\":-1") != std::string::npos &&

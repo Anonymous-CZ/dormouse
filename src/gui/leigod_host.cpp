@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <condition_variable>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +16,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "leigod_automation_math.h"
@@ -149,6 +151,230 @@ std::string read_account_token(const std::wstring& install_dir) {
   const std::string text((std::istreambuf_iterator<char>(input)),
                          std::istreambuf_iterator<char>());
   return leigod_automation::extract_account_token(text);
+}
+
+// ── 雷神客户端窗口按钮 ───────────────────────────────────────────────────────
+// 当前雷神版本会忽略从第二条 WebSocket 连接发来的 100007（回 code 200 但不执行），
+// 真正可靠的是点客户端自己的按钮。相对坐标来自 leigod-guard 的实测位置：
+//   · 大按钮（加速中显示红色计时）中心 ≈ (0.2981, 0.5413)，点击即「停止加速」；
+//   · 右上角「暂停时长」中心 ≈ (0.8117, 0.0329)，弹窗「确定」≈ (0.42745, 0.68515)。
+// 点之前先确认按钮仍是红色（暂停后变成「开启时长」或未加速时是白色「开始加速」，
+// 这两种情况绝不点击，避免反向操作）。点完恢复光标、前台窗口和原本的窗口状态。
+struct LeigodUiSession {
+  HWND hwnd = nullptr;
+  RECT rect{};
+  bool was_visible = false;
+  bool was_iconic = false;
+  HWND previous_foreground = nullptr;
+  POINT previous_cursor{};
+};
+
+bool window_process_is_leigod(HWND hwnd) {
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (!pid) return false;
+  const std::wstring image = process_image_path(pid);
+  if (image.empty()) return false;
+  return _wcsicmp(std::filesystem::path(image).filename().c_str(), L"leigod.exe") == 0;
+}
+
+BOOL CALLBACK enum_leigod_main_window(HWND hwnd, LPARAM raw) {
+  if (!window_process_is_leigod(hwnd)) return TRUE;
+  wchar_t cls[128] = {0};
+  if (GetClassNameW(hwnd, cls, 128) == 0 || _wcsicmp(cls, L"Chrome_WidgetWin_1") != 0) {
+    return TRUE;
+  }
+  RECT rect{};
+  if (!GetWindowRect(hwnd, &rect)) return TRUE;
+  const long long area = static_cast<long long>(rect.right - rect.left) *
+                         static_cast<long long>(rect.bottom - rect.top);
+  auto* best = reinterpret_cast<std::pair<HWND, long long>*>(raw);
+  if (area > best->second) {
+    best->first = hwnd;
+    best->second = area;
+  }
+  return TRUE;
+}
+
+HWND find_leigod_main_window() {
+  std::pair<HWND, long long> best{nullptr, 0};
+  EnumWindows(enum_leigod_main_window, reinterpret_cast<LPARAM>(&best));
+  return best.first;
+}
+
+BOOL CALLBACK enum_leigod_visible_window(HWND hwnd, LPARAM raw) {
+  if (!IsWindowVisible(hwnd) || !window_process_is_leigod(hwnd)) return TRUE;
+  RECT rect{};
+  if (!GetWindowRect(hwnd, &rect)) return TRUE;
+  if (rect.right - rect.left < 80 || rect.bottom - rect.top < 50) return TRUE;
+  reinterpret_cast<std::vector<HWND>*>(raw)->push_back(hwnd);
+  return TRUE;
+}
+
+std::vector<HWND> leigod_visible_windows() {
+  std::vector<HWND> windows;
+  EnumWindows(enum_leigod_visible_window, reinterpret_cast<LPARAM>(&windows));
+  return windows;
+}
+
+bool prepare_leigod_ui(LeigodUiSession& ui) {
+  ui.hwnd = find_leigod_main_window();
+  if (!ui.hwnd) return false;
+  ui.was_visible = IsWindowVisible(ui.hwnd) != FALSE;
+  ui.was_iconic = IsIconic(ui.hwnd) != FALSE;
+  if (!ui.was_visible) {
+    ShowWindow(ui.hwnd, SW_SHOW);
+    Sleep(300);
+  }
+  if (ui.was_iconic) {
+    ShowWindow(ui.hwnd, SW_RESTORE);
+    Sleep(300);
+  }
+  if (!IsWindowVisible(ui.hwnd) || IsIconic(ui.hwnd)) return false;
+  ui.previous_foreground = GetForegroundWindow();
+  GetCursorPos(&ui.previous_cursor);
+  BringWindowToTop(ui.hwnd);
+  SetForegroundWindow(ui.hwnd);
+  SwitchToThisWindow(ui.hwnd, TRUE);
+  Sleep(350);
+  if (!GetWindowRect(ui.hwnd, &ui.rect)) return false;
+  return ui.rect.right - ui.rect.left >= 400 && ui.rect.bottom - ui.rect.top >= 300;
+}
+
+void restore_leigod_ui(const LeigodUiSession& ui) {
+  SetCursorPos(ui.previous_cursor.x, ui.previous_cursor.y);
+  if (ui.previous_foreground && IsWindow(ui.previous_foreground)) {
+    SetForegroundWindow(ui.previous_foreground);
+    if (GetForegroundWindow() != ui.previous_foreground) {
+      SwitchToThisWindow(ui.previous_foreground, TRUE);
+    }
+  }
+  if (!ui.was_visible) {
+    ShowWindow(ui.hwnd, SW_HIDE);
+  } else if (ui.was_iconic) {
+    ShowWindow(ui.hwnd, SW_MINIMIZE);
+  }
+}
+
+// 在窗口的给定相对区域内找红色按钮（「暂停时长」或加速中的红色计时按钮），
+// 返回红色像素包围盒中心。找不到或面积太小就返回 false，绝不盲点。
+bool find_red_button_center(const RECT& rect, double x0, double y0, double x1, double y1,
+                            int& out_x, int& out_y) {
+  const int left = rect.left + static_cast<int>((rect.right - rect.left) * x0);
+  const int right = rect.left + static_cast<int>((rect.right - rect.left) * x1);
+  const int top = rect.top + static_cast<int>((rect.bottom - rect.top) * y0);
+  const int bottom = rect.top + static_cast<int>((rect.bottom - rect.top) * y1);
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    HDC dc = GetDC(nullptr);
+    if (!dc) return false;
+    int min_x = INT_MAX, min_y = INT_MAX, max_x = INT_MIN, max_y = INT_MIN;
+    int count = 0;
+    for (int y = top; y <= bottom; y += 4) {
+      for (int x = left; x <= right; x += 4) {
+        const COLORREF color = GetPixel(dc, x, y);
+        if (color == CLR_INVALID) continue;
+        const int r = GetRValue(color);
+        const int g = GetGValue(color);
+        const int b = GetBValue(color);
+        if (r > 90 && r - g > 30 && r - b > 30) {
+          ++count;
+          min_x = std::min(min_x, x);
+          max_x = std::max(max_x, x);
+          min_y = std::min(min_y, y);
+          max_y = std::max(max_y, y);
+        }
+      }
+    }
+    ReleaseDC(nullptr, dc);
+    if (count >= 30) {
+      out_x = (min_x + max_x) / 2;
+      out_y = (min_y + max_y) / 2;
+      return true;
+    }
+    Sleep(200);
+  }
+  return false;
+}
+
+int bright_pixel_ratio(const RECT& rect, double rx, double ry) {
+  const int cx = rect.left + static_cast<int>((rect.right - rect.left) * rx);
+  const int cy = rect.top + static_cast<int>((rect.bottom - rect.top) * ry);
+  HDC dc = GetDC(nullptr);
+  if (!dc) return 0;
+  int bright = 0;
+  int total = 0;
+  for (int dx = -20; dx <= 20; dx += 2) {
+    for (int dy = -10; dy <= 10; dy += 2) {
+      const COLORREF color = GetPixel(dc, cx + dx, cy + dy);
+      if (color == CLR_INVALID) continue;
+      if (GetRValue(color) > 170 && GetGValue(color) > 170 && GetBValue(color) > 170) ++bright;
+      ++total;
+    }
+  }
+  ReleaseDC(nullptr, dc);
+  return total ? bright * 100 / total : 0;
+}
+
+void click_screen_point(int x, int y) {
+  SetCursorPos(x, y);
+  Sleep(60);
+  INPUT inputs[2] = {};
+  inputs[0].type = INPUT_MOUSE;
+  inputs[0].mi.dwFlags = MOUSEEVENTF_LEFTDOWN;
+  inputs[1].type = INPUT_MOUSE;
+  inputs[1].mi.dwFlags = MOUSEEVENTF_LEFTUP;
+  SendInput(2, inputs, sizeof(INPUT));
+  Sleep(80);
+}
+
+bool click_leigod_stop_acceleration(const std::function<bool()>& still_current) {
+  LeigodUiSession ui;
+  if (!prepare_leigod_ui(ui)) return false;
+  bool clicked = false;
+  int cx = 0, cy = 0;
+  if (find_red_button_center(ui.rect, 0.15, 0.45, 0.65, 0.63, cx, cy) && still_current()) {
+    click_screen_point(cx, cy);
+    clicked = true;
+  }
+  Sleep(120);
+  restore_leigod_ui(ui);
+  return clicked;
+}
+
+bool click_leigod_pause_time(const std::function<bool()>& still_current) {
+  LeigodUiSession ui;
+  if (!prepare_leigod_ui(ui)) return false;
+  const std::vector<HWND> before = leigod_visible_windows();
+  bool clicked = false;
+  int px = 0, py = 0;
+  if (find_red_button_center(ui.rect, 0.70, 0.0, 0.95, 0.09, px, py) && still_current()) {
+    click_screen_point(px, py);
+    clicked = true;
+    bool dialog = false;
+    for (int attempt = 0; attempt < 20 && !dialog; ++attempt) {
+      Sleep(100);
+      const auto now = leigod_visible_windows();
+      for (HWND hwnd : now) {
+        if (hwnd == ui.hwnd) continue;
+        if (std::find(before.begin(), before.end(), hwnd) == before.end()) {
+          dialog = true;
+          break;
+        }
+      }
+      if (!dialog && attempt >= 3 && bright_pixel_ratio(ui.rect, 0.42745, 0.68515) >= 60) {
+        dialog = true;
+      }
+    }
+    if (dialog) {
+      Sleep(150);
+      const int cx = ui.rect.left + static_cast<int>((ui.rect.right - ui.rect.left) * 0.42745);
+      const int cy = ui.rect.top + static_cast<int>((ui.rect.bottom - ui.rect.top) * 0.68515);
+      click_screen_point(cx, cy);
+    }
+  }
+  Sleep(120);
+  restore_leigod_ui(ui);
+  return clicked;
 }
 
 struct HandleCloser {
@@ -672,10 +898,31 @@ NodeOutcome end_session(const SessionContext& session, const std::atomic<bool>& 
   }
   StopClaim claim{session.session_id};
   const auto still_current = [&] { return !abort.load() && is_current_session(session); };
-  const bool sent = time_pause
-      ? pause_session_acceleration(install_dir, session.game_id, still_current)
-      : stop_acceleration(install_dir, still_current);
-  if (!sent) {
+  // 优先点客户端自己的按钮（停止加速 / 暂停时长）：当前雷神版本会忽略第二条
+  // WebSocket 连接发来的 100007（回 200 但不执行）。窗口找不到或按钮不是红色时
+  // 才退回 SDK 报文，兼容旧版本或窗口被完全遮住的情况。
+  bool clicked = false;
+  if (time_pause) clicked = click_leigod_pause_time(still_current);
+  // 暂停按钮可能因为客户端界面已同步而变成「开启时长」；账号已经暂停时，
+  // 退而点击「停止加速」按钮同样能结束会话。
+  if (!clicked) clicked = click_leigod_stop_acceleration(still_current);
+  bool sdk_sent = false;
+  if (clicked) {
+    debug_log::append(L"leigod.log", std::string(time_pause ? "timePause via ui click game_id="
+                                                            : "stop via ui click game_id=") +
+                                         session.game_id);
+  } else {
+    sdk_sent = time_pause
+        ? pause_session_acceleration(install_dir, session.game_id, still_current)
+        : stop_acceleration(install_dir, still_current);
+  }
+  if (!clicked && !sdk_sent) {
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_last_stopped_session == session.session_id) {
+        return {true, time_pause ? "已暂停雷神时长并结束本次加速" : "已确认雷神停止本次加速"};
+      }
+    }
     debug_log::append(L"leigod.log",
                       std::string(time_pause ? "timePause request failed game_id="
                                              : "stop request failed game_id=") +
@@ -686,6 +933,12 @@ NodeOutcome end_session(const SessionContext& session, const std::atomic<bool>& 
   const uint64_t started = GetTickCount64();
   for (;;) {
     if (abort.load()) return {false, "执行已中断"};
+    // 点击后 2.5 秒仍未确认时，再补发一次 SDK 报文（旧版本可能只有 SDK 通道生效）。
+    if (clicked && !sdk_sent && GetTickCount64() - started >= 2500) {
+      sdk_sent = time_pause
+          ? pause_session_acceleration(install_dir, session.game_id, still_current)
+          : stop_acceleration(install_dir, still_current);
+    }
     {
       std::lock_guard<std::mutex> lock(g_mutex);
       if (g_last_stopped_session == session.session_id) {
