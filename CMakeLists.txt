@@ -470,7 +470,7 @@ target_include_directories(test_pipeline_host PRIVATE "${CMAKE_CURRENT_SOURCE_DI
 target_link_libraries(test_pipeline_host PRIVATE user32 shell32 ole32 oleaut32 mmdevapi dxva2 wbemuuid advapi32)
 if(MSVC)
   target_compile_options(test_pipeline_host PRIVATE /W4 /utf-8)
-  target_compile_definitions(test_pipeline_host PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+  target_compile_definitions(test_pipeline_host PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 else()
   target_compile_options(test_pipeline_host PRIVATE -O2 -Wall -static)
 endif()

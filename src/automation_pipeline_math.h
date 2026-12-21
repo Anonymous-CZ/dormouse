@@ -209,7 +209,7 @@ inline bool restore_snapshot(SnapshotState& state) {
   return true;
 }
 
-enum class RunStatus { Succeeded, Failed, Cancelled };
+enum class RunStatus { Running, Succeeded, Failed, Cancelled };
 struct NodeOutcome {
   bool ok = false;
   std::string message;

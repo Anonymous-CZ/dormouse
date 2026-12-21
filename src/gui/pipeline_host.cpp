@@ -68,7 +68,7 @@ NodeOutcome execute_program(const Node& node, program_store::Store& programs,
 void worker(Pipeline pipeline, program_store::Store programs, LeigodAdapter leigod, uint64_t run_id) {
   automation_effects::Snapshot snapshot;
   const auto outcome = execute_nodes(pipeline, [] { return g_abort.load(); }, [&](const Node& node) {
-    publish({EventKind::NodeStarted, pipeline.id, run_id, {RunStatus::Succeeded, node.id, ""}, {}, false});
+    publish({EventKind::NodeStarted, pipeline.id, run_id, {RunStatus::Running, node.id, ""}, {}, false});
     NodeOutcome node_outcome;
     std::optional<program_runner::Result> program;
     const bool system = automation_effects::is_system_node(node.kind);
