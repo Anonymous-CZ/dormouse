@@ -33,6 +33,7 @@ const char* node_label(NodeKind kind) {
     case NodeKind::RestoreSnapshot: return "恢复之前状态";
     case NodeKind::WaitGameExit: return "等待软件退出";
     case NodeKind::StopLeigod: return "停止雷神加速";
+    case NodeKind::PauseLeigod: return "暂停雷神时长";
     default: return "未知节点";
   }
 }
@@ -105,6 +106,9 @@ float draw_node_editor(FrameContext& fc, UiState& st, const Layout& layout, floa
     edit_fields::draw_frame(fc, "pipeline_node_value", RectF(x + 174, y + 210, 120, 30));
   } else if (node.kind == NodeKind::StopLeigod) {
     draw_text(gfx, ellipsize("按触发软件匹配并停止其雷神加速；未在加速时跳过", 1, w),
+              x, y + 218, 1, palette.text_secondary);
+  } else if (node.kind == NodeKind::PauseLeigod) {
+    draw_text(gfx, ellipsize("暂停雷神账号时长，并结束当前加速会话", 1, w),
               x, y + 218, 1, palette.text_secondary);
   }
   pipeline_button(fc, node.enabled ? "节点已启用" : "节点已停用", node.enabled ? BtnStyle::Accent : BtnStyle::Subtle,

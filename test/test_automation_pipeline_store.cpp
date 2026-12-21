@@ -73,6 +73,13 @@ void test_validation_duplicates_and_node_parameters() {
   p.trigger.program_id.clear();
   CHECK(!automation_pipeline::validate(p).ok,
         "manual trigger rejects stop leigod without target software");
+  p.nodes = {{"pause", NodeKind::PauseLeigod, 0}};
+  CHECK(!automation_pipeline::validate(p).ok,
+        "manual trigger rejects pause leigod time node");
+  p.trigger.kind = TriggerKind::ProcessExit;
+  p.trigger.program_id = "game";
+  CHECK(automation_pipeline::validate(p).ok,
+        "process exit trigger accepts pause leigod time node");
 
   p.trigger.kind = TriggerKind::ProcessStart;
   p.trigger.program_id = "game";
@@ -218,6 +225,7 @@ void test_round_trip_and_settings() {
   p.nodes.push_back({"bright", NodeKind::SetBrightness, 55, "", false});
   p.nodes.push_back({"start", NodeKind::StartProgram, 0, "game", true});
   p.nodes.push_back({"wait", NodeKind::WaitGameExit, 5000, "", true});
+  p.nodes.push_back({"pause", NodeKind::PauseLeigod, 0, "", true});
   store.pipelines.push_back(p);
 
   nlohmann::json settings;
@@ -229,7 +237,7 @@ void test_round_trip_and_settings() {
   CHECK(restored.pipelines[0].trigger.fire_if_already_running, "round trips fire if already running");
   CHECK(!restored.pipelines[0].enabled && restored.pipelines[0].migration_error == "legacy note",
         "round trips enabled flag and migration error");
-  CHECK(restored.pipelines[0].nodes.size() == 4, "round trips all nodes");
+  CHECK(restored.pipelines[0].nodes.size() == 5, "round trips all nodes");
   CHECK(restored.pipelines[0].nodes[0].value == 1500, "round trips node parameter");
   CHECK(restored.pipelines[0].nodes[1].kind == NodeKind::SetBrightness &&
             !restored.pipelines[0].nodes[1].enabled,
@@ -238,6 +246,8 @@ void test_round_trip_and_settings() {
   CHECK(restored.pipelines[0].nodes[3].kind == NodeKind::WaitGameExit &&
             restored.pipelines[0].nodes[3].value == 5000,
         "round trips wait game exit node");
+  CHECK(restored.pipelines[0].nodes[4].kind == NodeKind::PauseLeigod,
+        "round trips pause leigod time node");
 }
 
 void test_malformed_json_does_not_throw() {

@@ -137,6 +137,18 @@ int main() {
             payload.find("\"game_id\":-1") != std::string::npos &&
             payload.find("\"_reason\":\"other\"") != std::string::npos,
         "stop payload matches the client stop-all command");
+  const std::string pause_payload = time_pause_payload(106);
+  check(pause_payload.find("\"method\":100007") != std::string::npos &&
+            pause_payload.find("\"game_id\":106") != std::string::npos &&
+            pause_payload.find("\"_reason\":\"timePause\"") != std::string::npos &&
+            time_pause_payload(0).empty(),
+        "pause payload matches the client timePause command");
+  check(extract_account_token("x?foo=1&account_token=abc123_-XYZ&bar=2") == "abc123_-XYZ",
+        "extracts account token from the last logged request URL");
+  check(extract_account_token("account_token=abc123_-\nnext") == "abc123_-",
+        "account token extraction stops at non-token characters");
+  check(extract_account_token("no token here").empty(),
+        "missing account token yields empty");
 
   namespace fs = std::filesystem;
   const fs::path log_dir =

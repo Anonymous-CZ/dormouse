@@ -35,6 +35,7 @@ const char* node_name(NodeKind kind) {
     case NodeKind::RestoreSnapshot: return "restore_snapshot";
     case NodeKind::WaitGameExit: return "wait_game_exit";
     case NodeKind::StopLeigod: return "stop_leigod";
+    case NodeKind::PauseLeigod: return "pause_leigod";
     case NodeKind::Unknown: return "unknown";
     case NodeKind::Delay: break;
   }
@@ -52,6 +53,7 @@ NodeKind parse_node(const std::string& value) {
   if (value == "restore_snapshot") return NodeKind::RestoreSnapshot;
   if (value == "wait_game_exit") return NodeKind::WaitGameExit;
   if (value == "stop_leigod") return NodeKind::StopLeigod;
+  if (value == "pause_leigod") return NodeKind::PauseLeigod;
   return NodeKind::Unknown;  // 未知 type 不能静默当 delay
 }
 

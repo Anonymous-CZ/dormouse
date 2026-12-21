@@ -162,16 +162,31 @@ inline const char* stop_all_payload() {
   return R"({"method":100007,"param":{"game_id":-1,"_reason":"other","reason":{"code":555,"message":"other"}},"id":1})";
 }
 
-inline bool is_main_log_file(const std::filesystem::path& path) {
+// 客户端「暂停时长」按钮结束当前加速会话的 100007 报文（game_id 为当前会话）。
+inline std::string time_pause_payload(int game_id) {
+  if (game_id <= 0) return {};
+  return std::string(R"({"method":100007,"param":{"game_id":)") + std::to_string(game_id) +
+         R"(,"_reason":"timePause","reason":{"code":555,"message":"timePause"}},"id":1})";
+}
+
+inline bool is_log_file_with_prefix(const std::filesystem::path& path,
+                                    const std::wstring& prefix) {
   const std::wstring name = path.filename().wstring();
-  return name.size() > 9 && name.compare(0, 5, L"main-") == 0 &&
+  return name.size() > prefix.size() + 4 &&
+         name.compare(0, prefix.size(), prefix) == 0 &&
          name.compare(name.size() - 4, 4, L".log") == 0;
 }
 
-// 雷神主日志按客户端本次运行开始的那天命名（如 main-2026-12-18.log），
-// 并不是每天都会新建：客户端连续开几天时，今天的日期反而没有文件。
-// 取目录里最近写入的 main-*.log，避免只找“今天”的文件导致会话状态永远为空。
-inline std::filesystem::path latest_main_log_in(const std::filesystem::path& directory) {
+inline bool is_main_log_file(const std::filesystem::path& path) {
+  return is_log_file_with_prefix(path, L"main-");
+}
+
+inline bool is_http_log_file(const std::filesystem::path& path) {
+  return is_log_file_with_prefix(path, L"http-");
+}
+
+inline std::filesystem::path latest_log_in(const std::filesystem::path& directory,
+                                           const std::wstring& prefix) {
   std::error_code error;
   std::filesystem::path best;
   std::filesystem::file_time_type best_time{};
@@ -180,7 +195,7 @@ inline std::filesystem::path latest_main_log_in(const std::filesystem::path& dir
        !error && it != end; it.increment(error)) {
     std::error_code file_error;
     if (!it->is_regular_file(file_error) || file_error) continue;
-    if (!is_main_log_file(it->path())) continue;
+    if (!is_log_file_with_prefix(it->path(), prefix)) continue;
     const auto modified = it->last_write_time(file_error);
     if (file_error) continue;
     if (!found || modified > best_time) {
@@ -190,6 +205,33 @@ inline std::filesystem::path latest_main_log_in(const std::filesystem::path& dir
     }
   }
   return best;
+}
+
+// 雷神主日志按客户端本次运行开始的那天命名（如 main-2026-12-18.log），
+// 并不是每天都会新建：客户端连续开几天时，今天的日期反而没有文件。
+// 取目录里最近写入的 main-*.log，避免只找“今天”的文件导致会话状态永远为空。
+inline std::filesystem::path latest_main_log_in(const std::filesystem::path& directory) {
+  return latest_log_in(directory, L"main-");
+}
+
+// 账号登录令牌出现在客户端 http-*.log 的请求 URL 里；暂停时长接口需要它。
+inline std::filesystem::path latest_http_log_in(const std::filesystem::path& directory) {
+  return latest_log_in(directory, L"http-");
+}
+
+inline std::string extract_account_token(const std::string& text) {
+  static const std::string marker = "account_token=";
+  const size_t pos = text.rfind(marker);
+  if (pos == std::string::npos) return {};
+  const size_t begin = pos + marker.size();
+  size_t end = begin;
+  while (end < text.size()) {
+    const unsigned char c = static_cast<unsigned char>(text[end]);
+    if (!(std::isalnum(c) || c == '_' || c == '-')) break;
+    ++end;
+  }
+  if (end == begin || end - begin > 128) return {};
+  return text.substr(begin, end - begin);
 }
 
 class Parser {

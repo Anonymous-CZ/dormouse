@@ -118,6 +118,39 @@ std::filesystem::path latest_main_log(const std::wstring& install_dir) {
   return best;
 }
 
+std::filesystem::path latest_http_log(const std::wstring& install_dir) {
+  if (install_dir.empty()) return {};
+  std::filesystem::path best;
+  std::filesystem::file_time_type best_time{};
+  bool found = false;
+  for (const auto& directory : {std::filesystem::path(install_dir) / L"resources" / L"llogs",
+                                std::filesystem::path(install_dir) / L"llogs"}) {
+    const auto candidate = leigod_automation::latest_http_log_in(directory);
+    if (candidate.empty()) continue;
+    std::error_code error;
+    const auto modified = std::filesystem::last_write_time(candidate, error);
+    if (error) continue;
+    if (!found || modified > best_time) {
+      best = candidate;
+      best_time = modified;
+      found = true;
+    }
+  }
+  return best;
+}
+
+// 暂停时长接口需要客户端当前登录令牌。雷神客户端会把请求 URL 写进 http-*.log，
+// 令牌只在本机读取并直接提交给雷神官方接口，不写进任何诊断日志。
+std::string read_account_token(const std::wstring& install_dir) {
+  const auto path = latest_http_log(install_dir);
+  if (path.empty()) return {};
+  std::ifstream input(path, std::ios::binary);
+  if (!input) return {};
+  const std::string text((std::istreambuf_iterator<char>(input)),
+                         std::istreambuf_iterator<char>());
+  return leigod_automation::extract_account_token(text);
+}
+
 struct HandleCloser {
   void operator()(HANDLE handle) const { if (handle && handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
 };
@@ -241,6 +274,35 @@ bool is_current_session(const SessionContext& session) {
   return current_unlocked(session);
 }
 
+std::wstring install_directory() {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_install_dir.empty()) return g_install_dir;
+  }
+  return leigod_install_dir();
+}
+
+enum class SessionLookup { Found, None, Stale, Aborted };
+
+// 刚退出游戏时日志可能短暂读不到：给监视器几秒钟恢复，不能假装已经停止/没有加速。
+SessionLookup wait_for_session_status(const std::atomic<bool>& abort,
+                                      std::optional<SessionContext>& out) {
+  const uint64_t started = GetTickCount64();
+  for (;;) {
+    if (abort.load()) return SessionLookup::Aborted;
+    out = current_session();
+    if (out) return SessionLookup::Found;
+    bool stale = false;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      stale = g_session.has_value();
+    }
+    if (!stale) return SessionLookup::None;
+    if (GetTickCount64() - started >= 3000) return SessionLookup::Stale;
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+}
+
 bool read_ws_url(const std::wstring& install_dir, std::wstring& url) {
   std::vector<std::filesystem::path> candidates = {
       std::filesystem::path(install_dir) / L"resources" / L"leishenSdk" / L"baseurl.json",
@@ -270,8 +332,114 @@ bool read_ws_url(const std::wstring& install_dir, std::wstring& url) {
   return true;
 }
 
-bool stop_acceleration(const std::wstring& install_dir,
-                       const std::function<bool()>& still_current) {
+bool https_post_json(const wchar_t* host, const wchar_t* path, const std::string& body,
+                     std::string& response) {
+  response.clear();
+  HINTERNET session = WinHttpOpen(L"dormouse-leigod/" DORMOUSE_VERSION,
+                                  WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+                                  WINHTTP_NO_PROXY_BYPASS, 0);
+  if (!session) return false;
+  WinHttpSetTimeouts(session, 5000, 5000, 8000, 8000);
+  HINTERNET connect = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+  if (!connect) {
+    WinHttpCloseHandle(session);
+    return false;
+  }
+  HINTERNET request = WinHttpOpenRequest(connect, L"POST", path, nullptr, WINHTTP_NO_REFERER,
+                                         WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+  if (!request) {
+    WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    return false;
+  }
+  const std::wstring headers = L"Content-Type: application/json\r\nAccept: application/json\r\n";
+  bool ok = WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()),
+                               WINHTTP_NO_REQUEST_DATA, 0, static_cast<DWORD>(body.size()), 0) != FALSE;
+  DWORD written = 0;
+  if (ok && !body.empty()) {
+    ok = WinHttpWriteData(request, body.data(), static_cast<DWORD>(body.size()), &written) != FALSE &&
+         written == body.size();
+  }
+  ok = ok && WinHttpReceiveResponse(request, nullptr) != FALSE;
+  DWORD status = 0;
+  DWORD status_size = sizeof(status);
+  if (ok) {
+    ok = WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                             WINHTTP_NO_HEADER_INDEX) != FALSE &&
+         status >= 200 && status < 300;
+  }
+  while (ok) {
+    DWORD available = 0;
+    if (!WinHttpQueryDataAvailable(request, &available)) {
+      ok = false;
+      break;
+    }
+    if (available == 0) break;
+    if (available > 1024 * 1024 || response.size() + available > 1024 * 1024) {
+      ok = false;
+      break;
+    }
+    std::string chunk(available, '\0');
+    DWORD got = 0;
+    if (!WinHttpReadData(request, chunk.data(), available, &got) || got == 0) {
+      ok = false;
+      break;
+    }
+    response.append(chunk.data(), got);
+  }
+  WinHttpCloseHandle(request);
+  WinHttpCloseHandle(connect);
+  WinHttpCloseHandle(session);
+  return ok;
+}
+
+int json_int_field(const nlohmann::json& object, const char* key, int fallback) {
+  if (!object.is_object()) return fallback;
+  const auto it = object.find(key);
+  if (it == object.end() || !it->is_number_integer()) return fallback;
+  return it->get<int>();
+}
+
+// 调用雷神官方账号暂停接口（与 leigod-guard 的 /api/user/pause 相同）。
+// 已处于暂停状态时接口可能返回非 0，再查一次 user/info 的 pause_status_id 兜底。
+bool pause_account_time(const std::wstring& install_dir, std::string& error) {
+  const std::string token = read_account_token(install_dir);
+  if (token.empty()) {
+    error = "无法读取雷神账号登录状态，请先打开雷神客户端并确认已登录";
+    return false;
+  }
+  const std::string body = nlohmann::json{{"account_token", token}, {"lang", "zh_CN"}}.dump();
+  std::string response;
+  if (!https_post_json(L"webapi.leigod.com", L"/api/user/pause", body, response)) {
+    error = "雷神暂停时长请求失败，请检查网络";
+    return false;
+  }
+  const auto parsed = nlohmann::json::parse(response, nullptr, false);
+  if (json_int_field(parsed, "code", -1) == 0) return true;
+  std::string info_response;
+  if (https_post_json(L"webapi.leigod.com", L"/api/user/info", body, info_response)) {
+    const auto info = nlohmann::json::parse(info_response, nullptr, false);
+    if (json_int_field(info, "code", -1) == 0 && info.is_object() && info.contains("data") &&
+        json_int_field(info["data"], "pause_status_id", 0) == 1) {
+      return true;
+    }
+  }
+  std::string message;
+  if (parsed.is_object()) {
+    const auto it = parsed.find("msg");
+    if (it != parsed.end() && it->is_string()) message = it->get<std::string>();
+  }
+  error = message.empty() ? "雷神暂停时长失败" : "雷神暂停时长失败：" + message;
+  return false;
+}
+
+constexpr const char* kSdkHandshake1 = R"({"method":100020,"param":{},"id":1})";
+constexpr const char* kSdkHandshake2 = R"({"method":100033,"param":{},"id":1})";
+
+bool send_sdk_commands(const std::wstring& install_dir,
+                       const std::function<bool()>& still_current,
+                       const std::vector<std::string>& commands) {
   std::wstring url;
   if (!read_ws_url(install_dir, url)) return false;
 
@@ -352,22 +520,48 @@ bool stop_acceleration(const std::wstring& install_dir,
     return WinHttpWebSocketReceive(websocket, receive_buffer, sizeof(receive_buffer) - 1, &received,
                                    &buffer_type) == ERROR_SUCCESS;
   };
-  bool ok = still_current() && send_json(R"({"method":100020,"param":{},"id":1})") && receive_one();
-  ok = ok && still_current() && send_json(R"({"method":100033,"param":{},"id":1})") && receive_one();
-  // 客户端「停止加速」按钮同款报文：game_id=-1 表示停止全部加速。
-  // 不能拿当前会话 game_id 配 "_reason":"other"：SDK 会回 code 200 却什么都不做
-  // （2026-12-21 实机日志：game_id=106 的请求返回成功但主日志没有 stop-acc）。
-  // 调用方已按触发软件确认过当前会话，still_current 在发送前再次确认会话未变。
-  const std::string stop = leigod_automation::stop_all_payload();
-  // 握手可能耗时，会话可能在此期间改变。发出 100007 前重新确认会话。
-  // 最终是否停止由同一会话 normal 日志确认，不能只看 SDK 的 200 响应。
-  ok = ok && still_current() && send_json(stop);
-  if (ok) (void)receive_one();
+  bool ok = true;
+  for (const auto& command : commands) {
+    if (!still_current() || !send_json(command) || !receive_one()) {
+      ok = false;
+      break;
+    }
+  }
   WinHttpWebSocketClose(websocket, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
   WinHttpCloseHandle(websocket);
   WinHttpCloseHandle(connect);
   WinHttpCloseHandle(session);
   return ok;
+}
+
+bool stop_acceleration(const std::wstring& install_dir,
+                       const std::function<bool()>& still_current) {
+  // 客户端「停止加速」按钮同款报文：game_id=-1 表示停止全部加速。
+  // 不能拿当前会话 game_id 配 "_reason":"other"：SDK 会回 code 200 却什么都不做。
+  // 调用方已按触发软件确认过当前会话，still_current 在发送前再次确认会话未变。
+  return send_sdk_commands(install_dir, still_current,
+                           {kSdkHandshake1, kSdkHandshake2,
+                            leigod_automation::stop_all_payload()});
+}
+
+// 客户端「暂停时长」按钮的 SDK 侧报文：先清掉启动信息并通知 SDK，再发 timePause 的 100007。
+bool pause_session_acceleration(const std::wstring& install_dir, const std::string& game_id,
+                                const std::function<bool()>& still_current) {
+  int game = 0;
+  try {
+    size_t consumed = 0;
+    game = std::stoi(game_id, &consumed);
+    if (consumed != game_id.size() || game <= 0) return false;
+  } catch (...) {
+    return false;
+  }
+  const std::string payload = leigod_automation::time_pause_payload(game);
+  if (payload.empty()) return false;
+  return send_sdk_commands(
+      install_dir, still_current,
+      {kSdkHandshake1, kSdkHandshake2,
+       R"({"method":100019,"param":{"op":0,"platform_id":"","platform_process":"","game_process":"","launch_path":""},"id":1})",
+       R"({"method":100030,"param":{},"id":1})", payload});
 }
 
 void worker_main() {
@@ -462,24 +656,32 @@ struct StopClaim {
   }
 };
 
-NodeOutcome stop_session(const SessionContext& session, const std::atomic<bool>& abort) {
+NodeOutcome end_session(const SessionContext& session, const std::atomic<bool>& abort,
+                        bool time_pause) {
   if (session.session_id == 0 || session.game_id.empty()) return {false, "缺少有效的雷神会话"};
   std::wstring install_dir;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_last_stopped_session == session.session_id) return {true, "雷神已停止本次加速"};
+    if (g_last_stopped_session == session.session_id) {
+      return {true, time_pause ? "已暂停雷神时长并结束本次加速" : "已确认雷神停止本次加速"};
+    }
     if (!current_unlocked(session)) return {false, "雷神加速会话已改变"};
-    if (g_stop_inflight != 0) return {false, "已有雷神关闭加速请求正在执行"};
+    if (g_stop_inflight != 0) return {false, "已有雷神结束加速请求正在执行"};
     g_stop_inflight = session.session_id;
     install_dir = g_install_dir;
   }
   StopClaim claim{session.session_id};
-  const bool sent = stop_acceleration(install_dir, [&] {
-    return !abort.load() && is_current_session(session);
-  });
+  const auto still_current = [&] { return !abort.load() && is_current_session(session); };
+  const bool sent = time_pause
+      ? pause_session_acceleration(install_dir, session.game_id, still_current)
+      : stop_acceleration(install_dir, still_current);
   if (!sent) {
-    debug_log::append(L"leigod.log", "stop request failed game_id=" + session.game_id);
-    return {false, "雷神本地 SDK 关闭请求发送失败或会话已改变"};
+    debug_log::append(L"leigod.log",
+                      std::string(time_pause ? "timePause request failed game_id="
+                                             : "stop request failed game_id=") +
+                          session.game_id);
+    return {false, time_pause ? "雷神本地 SDK 暂停加速请求发送失败或会话已改变"
+                              : "雷神本地 SDK 关闭请求发送失败或会话已改变"};
   }
   const uint64_t started = GetTickCount64();
   for (;;) {
@@ -487,13 +689,17 @@ NodeOutcome stop_session(const SessionContext& session, const std::atomic<bool>&
     {
       std::lock_guard<std::mutex> lock(g_mutex);
       if (g_last_stopped_session == session.session_id) {
-        debug_log::append(L"leigod.log", "confirmed stop game_id=" + session.game_id);
-        return {true, "已确认雷神停止本次加速"};
+        debug_log::append(L"leigod.log",
+                          std::string(time_pause ? "confirmed timePause stop game_id="
+                                                 : "confirmed stop game_id=") +
+                              session.game_id);
+        return {true, time_pause ? "已暂停雷神时长并结束本次加速" : "已确认雷神停止本次加速"};
       }
       if (g_stop || g_generation != session.session_id) return {false, "雷神加速会话已改变"};
     }
     if (GetTickCount64() - started >= kStopConfirmationMs) {
-      return {false, "已发送关闭加速请求，但未收到本次会话停止确认"};
+      return {false, time_pause ? "已发送暂停请求，但未收到本次会话停止确认"
+                                : "已发送关闭加速请求，但未收到本次会话停止确认"};
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(250));
   }
@@ -523,34 +729,39 @@ pipeline_host::LeigodAdapter make_adapter(std::string trigger_program_id) {
     if (node.kind == NodeKind::WaitGameExit) {
       return wait_game_exit(*profile, node.value, abort);
     }
-    if (node.kind == NodeKind::StopLeigod) {
+    if (node.kind == NodeKind::StopLeigod || node.kind == NodeKind::PauseLeigod) {
+      const bool pause = node.kind == NodeKind::PauseLeigod;
       const std::string process_name = profile_process(*profile);
-      const uint64_t started = GetTickCount64();
-      for (;;) {
-        if (abort.load()) return {false, "执行已中断"};
-        const auto active = current_session();
-        if (active) {
-          const auto decision = leigod_automation::decide_stop_session(active, process_name);
-          if (decision == leigod_automation::StopSessionDecision::OtherGame) {
-            return {false, "当前雷神加速的不是目标软件"};
-          }
-          if (decision == leigod_automation::StopSessionDecision::Stop) {
-            return stop_session(*active, abort);
-          }
-        }
-        bool stale = false;
-        {
-          std::lock_guard<std::mutex> lock(g_mutex);
-          stale = g_session.has_value();
-        }
-        // 已经停止（或从未开始）：视为完成，后续音量/亮度节点继续执行。
-        if (!stale) return {true, "雷神当前未在加速该软件"};
-        // 日志短暂读不到时不能假装已经停止，给监视器几秒钟恢复读取。
-        if (GetTickCount64() - started >= 3000) {
-          return {false, "雷神加速状态暂时不可用，请稍后重试"};
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::optional<SessionContext> active;
+      const auto lookup = wait_for_session_status(abort, active);
+      if (lookup == SessionLookup::Aborted) return {false, "执行已中断"};
+      if (lookup == SessionLookup::Stale) {
+        return {false, "雷神加速状态暂时不可用，请稍后重试"};
       }
+      bool should_end = false;
+      if (lookup == SessionLookup::Found) {
+        const auto decision = leigod_automation::decide_stop_session(active, process_name);
+        if (decision == leigod_automation::StopSessionDecision::OtherGame) {
+          return {false, "当前雷神加速的不是目标软件"};
+        }
+        should_end = decision == leigod_automation::StopSessionDecision::Stop;
+      }
+      if (!pause) {
+        // 已经停止（或从未开始）：视为完成，后续音量/亮度节点继续执行。
+        if (!should_end) return {true, "雷神当前未在加速该软件"};
+        return end_session(*active, abort, false);
+      }
+      // 暂停时长是账号状态：即使当前没有加速会话也要暂停，避免时长继续流逝。
+      std::string pause_error;
+      if (!pause_account_time(install_directory(), pause_error)) {
+        debug_log::append(L"leigod.log", "pause time failed: " + pause_error);
+        return {false, pause_error};
+      }
+      debug_log::append(L"leigod.log", "account pause requested");
+      if (!should_end) return {true, "已暂停雷神时长"};
+      const auto ended = end_session(*active, abort, true);
+      if (!ended.ok) return {false, "已暂停雷神时长，但" + ended.message};
+      return ended;
     }
     return {false, "不支持的雷神节点"};
   };

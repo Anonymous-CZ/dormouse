@@ -1059,6 +1059,7 @@ std::string pipeline_validation_error(const automation_pipeline::ValidationResul
   if (message == "node value is out of range") return "百分比必须在 0~100 之间";
   if (message == "sound lock only accepts 0 or 1") return "声音锁只接受 0（关闭）或 1（开启）";
   if (message == "停止雷神加速需要软件启动或软件退出触发器" ||
+      message == "暂停雷神时长需要软件启动或软件退出触发器" ||
       message == "等待软件退出需要软件启动触发器") return message;
   return "配置无效：" + message;
 }

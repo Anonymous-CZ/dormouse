@@ -20,6 +20,7 @@ enum class NodeKind {
   RestoreSnapshot,
   WaitGameExit,
   StopLeigod,
+  PauseLeigod,
   Unknown
 };
 
@@ -106,9 +107,12 @@ inline ValidationResult validate_impl(const Pipeline& p,
     if (!known_node(n.kind)) return {false, "unknown node type"};
     // 「停止雷神加速」不再绑定「雷神加速成功」触发：它按触发软件匹配当前加速会话，
     // 软件退出流程可以直接停止该软件的加速，软件启动后等待退出也可以接这个节点。
-    if (n.kind == NodeKind::StopLeigod && p.trigger.kind != TriggerKind::ProcessStart &&
+    if ((n.kind == NodeKind::StopLeigod || n.kind == NodeKind::PauseLeigod) &&
+        p.trigger.kind != TriggerKind::ProcessStart &&
         p.trigger.kind != TriggerKind::ProcessExit) {
-      return {false, "停止雷神加速需要软件启动或软件退出触发器"};
+      return {false, n.kind == NodeKind::StopLeigod
+                         ? "停止雷神加速需要软件启动或软件退出触发器"
+                         : "暂停雷神时长需要软件启动或软件退出触发器"};
     }
     if (n.kind == NodeKind::WaitGameExit && p.trigger.kind != TriggerKind::ProcessStart) {
       return {false, "等待软件退出需要软件启动触发器"};
@@ -151,6 +155,7 @@ inline ValidationResult validate_impl(const Pipeline& p,
       case NodeKind::StopProgram:
       case NodeKind::RestoreSnapshot:
       case NodeKind::StopLeigod:
+      case NodeKind::PauseLeigod:
       case NodeKind::Unknown:
         break;
     }

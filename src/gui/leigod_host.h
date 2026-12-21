@@ -18,7 +18,7 @@ void start();
 void stop();
 
 // 配置按值捕获，后台执行。WaitGameExit 按触发软件进程等待退出；
-// StopLeigod 在执行时读取当前加速会话并按触发软件进程匹配。
+// StopLeigod / PauseLeigod 在执行时读取当前加速会话并按触发软件进程匹配。
 pipeline_host::LeigodAdapter make_adapter(std::string trigger_program_id);
 
 }  // namespace gui::leigod_host
