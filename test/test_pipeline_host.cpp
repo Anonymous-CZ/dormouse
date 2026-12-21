@@ -54,15 +54,38 @@ int main() {
   Result result;
   CHECK(wait_result(hwnd, msg, "fast", result), "fast pipeline posts completion message");
   CHECK(result.outcome.status == RunStatus::Succeeded && running("slow"), "parallel completion");
-  CHECK(trigger(pipeline("adapter", NodeKind::StopLeigod), {}).accept == Accept::Queued,
+  auto adapter_pipeline = pipeline("adapter", NodeKind::StopLeigod);
+  adapter_pipeline.trigger.kind = TriggerKind::LeigodSuccess;
+  CHECK(trigger(adapter_pipeline, {}).accept == Accept::Queued,
         "adapter node queued");
   CHECK(wait_result(hwnd, msg, "adapter", result), "unsupported adapter reports result");
   CHECK(result.outcome.status == RunStatus::Failed && result.outcome.node_id == "node",
-        "unsupported adapter identifies failed node");
+         "unsupported adapter identifies failed node");
+  // 延迟期间停用已授权软件，旧的运行副本不能再启动它。
+  program_store::Store programs;
+  program_store::ProgramProfile profile;
+  profile.id = "authorized";
+  profile.enabled = true;
+  programs.profiles.push_back(profile);
+  auto delayed_start = pipeline("delayed-start", NodeKind::Delay, 1000);
+  delayed_start.nodes.push_back({"start", NodeKind::StartProgram, 0, profile.id});
+  sync_program_store(programs);
+  CHECK(trigger(delayed_start, programs).accept == Accept::Queued, "authorized delayed start queued");
+  programs.profiles[0].enabled = false;
+  sync_program_store(programs);
+  CHECK(wait_result(hwnd, msg, "delayed-start", result), "revoked authorization reports result");
+  CHECK(result.outcome.status == RunStatus::Failed && result.outcome.node_id == "start" &&
+        result.outcome.message == "软件配置已停用或不存在", "authorization checked at node execution");
   const auto before = steady_clock::now();
   stop();
   CHECK(steady_clock::now() - before < seconds(2), "stop interrupts delay");
   CHECK(!running("slow"), "stop clears active state");
+  bool cancelled = false;
+  while (take(result)) {
+    if (result.pipeline_id == "slow" && result.kind == EventKind::Finished &&
+        result.outcome.status == RunStatus::Cancelled) cancelled = true;
+  }
+  CHECK(cancelled, "stop preserves cancellation result for final UI drain");
   if (hwnd) DestroyWindow(hwnd);
   return g_fail != 0;
 }

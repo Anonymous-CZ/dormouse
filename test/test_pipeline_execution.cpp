@@ -58,6 +58,36 @@ void active_ids() {
   CHECK(!active.running("a") && active.running("b"), "completion only removes own id");
   CHECK(active.try_start("a"), "completed pipeline can trigger again");
 }
+
+void process_edges() {
+  Trigger start;
+  start.kind = TriggerKind::ProcessStart;
+  ProcessSampleState state;
+  CHECK(!observe_process_sample(state, start, false), "first sample not alive does not fire");
+  CHECK(observe_process_sample(state, start, true), "start edge fires once");
+  CHECK(!observe_process_sample(state, start, true), "same alive sample does not repeat");
+  CHECK(!observe_process_sample(state, start, false), "exit does not fire a start trigger");
+
+  start.fire_if_already_running = true;
+  ProcessSampleState already;
+  CHECK(observe_process_sample(already, start, true), "first sample alive can fire when opted in");
+  CHECK(!observe_process_sample(already, start, true), "opt-in still fires only at first sample");
+
+  Trigger exit;
+  exit.kind = TriggerKind::ProcessExit;
+  ProcessSampleState exit_state;
+  CHECK(!observe_process_sample(exit_state, exit, false), "first exit sample never fires");
+  CHECK(observe_process_sample(exit_state, exit, true) == false, "alive sample is not exit edge");
+  CHECK(observe_process_sample(exit_state, exit, false), "exit edge fires after alive");
+
+  ProcessSampleState grace;
+  CHECK(!observe_process_sample(grace, exit, true, 0, 5000), "first alive is baseline");
+  CHECK(!observe_process_sample(grace, exit, false, 1000, 5000), "short absence starts grace");
+  CHECK(!observe_process_sample(grace, exit, true, 2000, 5000), "reappearance cancels grace");
+  CHECK(!observe_process_sample(grace, exit, false, 3000, 5000), "second absence starts grace");
+  CHECK(observe_process_sample(grace, exit, false, 8000, 5000), "confirmed exit fires after grace");
+  CHECK(!observe_process_sample(grace, exit, false, 9000, 5000), "confirmed exit fires once");
+}
 }
 
 int main() {
@@ -65,5 +95,6 @@ int main() {
   failure_stops();
   interruption_stops();
   active_ids();
+  process_edges();
   return g_fail != 0;
 }

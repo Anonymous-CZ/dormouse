@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,36 @@ struct State {
   std::string line_name;
   std::vector<std::string> game_processes;
   std::string launch_path;
+  uint64_t session_id = 0;
+};
+
+struct SessionContext {
+  uint64_t session_id = 0;
+  std::string game_id;
+  std::vector<std::string> game_processes;
+};
+
+inline bool same_session(const SessionContext& a, const SessionContext& b) {
+  return a.session_id != 0 && a.session_id == b.session_id && a.game_id == b.game_id;
+}
+
+// 只有真实观察到目标进程运行过，随后持续不存在，才允许执行后续关闭加速节点。
+class ExitObservation {
+ public:
+  bool observe(std::optional<bool> alive, uint64_t now, uint64_t grace_ms) {
+    if (!alive || *alive) {
+      if (alive && *alive) seen_ = true;
+      missing_since_.reset();
+      return false;
+    }
+    if (!seen_) return false;
+    if (!missing_since_) missing_since_ = now;
+    return now - *missing_since_ >= grace_ms;
+  }
+
+ private:
+  bool seen_ = false;
+  std::optional<uint64_t> missing_since_;
 };
 
 namespace detail {
@@ -97,19 +128,38 @@ inline void add_processes(const nlohmann::json& value, std::vector<std::string>&
   }
 }
 
-inline void set_game_id(State& state, const std::string& game_id) {
-  if (!game_id.empty()) state.game_id = game_id;
-}
-
 }  // namespace detail
 
 class Parser {
  public:
+  explicit Parser(uint64_t generation = 0) : generation_(generation) {}
   const State& state() const { return state_; }
+  uint64_t generation() const { return generation_; }
+  uint64_t last_stopped_session_id() const { return last_stopped_session_id_; }
 
-  Event parse_line(const std::string& line) {
+  std::optional<SessionContext> current_session() const {
+    if (!state_.accelerating || state_.session_id == 0) return std::nullopt;
+    return SessionContext{state_.session_id, state_.game_id, state_.game_processes};
+  }
+
+  std::optional<SessionContext> take_acceleration_success() {
+    if (!pending_success_) return std::nullopt;
+    pending_success_ = false;
+    return current_session();
+  }
+
+  void reset() {
+    state_ = {};
+    orphan_launch_.clear();
+    pending_success_ = false;
+  }
+
+  Event parse_line(const std::string& line, bool historical = false) {
     if (line.find("accelerating-status-change") != std::string::npos) {
-      return parse_status(line);
+      const auto event = parse_status(line);
+      if (event == Event::AccelerationRunning) pending_success_ = !historical;
+      if (!state_.accelerating) pending_success_ = false;
+      return event;
     }
     if (line.find("ipc handle start-acc") != std::string::npos) {
       return parse_start(line);
@@ -127,14 +177,14 @@ class Parser {
   Event parse_start(const std::string& line) {
     const auto payload = detail::first_object(detail::json_after(line, "ipc handle start-acc"));
     if (!payload.is_object()) return Event::None;
-    state_.game_processes.clear();
-    state_.launch_path.clear();
-    detail::set_game_id(state_, detail::string_value(payload, "game_id"));
-    const std::string game_name = detail::string_value(payload, "game_name");
-    if (!game_name.empty()) state_.game_name = game_name;
+    const std::string game_id = detail::string_value(payload, "game_id");
+    if (game_id.empty()) return Event::None;
+    state_ = {};
+    pending_success_ = false;
+    state_.game_id = game_id;
+    state_.game_name = detail::string_value(payload, "game_name");
     state_.line_name = detail::string_value(payload, "show_name");
     state_.status = "starting";
-    pending_launch_id_ = state_.game_id;
     if (!orphan_launch_.empty()) {
       state_.launch_path = orphan_launch_;
       orphan_launch_.clear();
@@ -152,11 +202,19 @@ class Parser {
                             : nlohmann::json::object();
     const std::string game_id = detail::string_value(
         payload, "id", detail::string_value(option, "game_id"));
-    detail::set_game_id(state_, game_id);
+    const std::string status = detail::string_value(payload, "status");
+    if (game_id.empty() || status.empty()) return Event::None;
+    if (game_id != state_.game_id) {
+      // 旧会话的 normal 通知可能在新会话的 running 之后才写入日志。
+      if (status != "running") return Event::None;
+      state_ = {};
+      state_.game_id = game_id;
+      pending_success_ = false;
+    }
     const std::string game_name = detail::string_value(option, "game_name");
     if (!game_name.empty()) state_.game_name = game_name;
     state_.line_name = detail::string_value(option, "show_name");
-    state_.status = detail::string_value(payload, "status");
+    state_.status = status;
     const bool was_accelerating = state_.accelerating;
     state_.accelerating = state_.status == "running";
     if (state_.accelerating && !orphan_launch_.empty()) {
@@ -164,8 +222,11 @@ class Parser {
       orphan_launch_.clear();
     }
     if (state_.accelerating && !was_accelerating) {
-      pending_launch_id_ = state_.game_id;
+      state_.session_id = ++generation_;
       return Event::AccelerationRunning;
+    }
+    if (state_.status == "normal" && state_.session_id != 0) {
+      last_stopped_session_id_ = state_.session_id;
     }
     if (!state_.accelerating && was_accelerating) return Event::AccelerationStopped;
     return Event::None;
@@ -175,14 +236,11 @@ class Parser {
     const auto payload = detail::first_object(detail::json_after(line, "ipc handle launch-local-game"));
     if (!payload.is_object()) return Event::None;
     const std::string game_id = detail::string_value(payload, "game_id", state_.game_id);
-    detail::set_game_id(state_, game_id);
+    if (game_id.empty() || game_id != state_.game_id) return Event::None;
     state_.game_processes.clear();
     detail::add_processes(payload.value("game_process", nlohmann::json()), state_.game_processes);
     const std::string launch = detail::string_value(payload, "launch_path");
     if (!launch.empty()) state_.launch_path = launch;
-    if (pending_launch_id_.empty() || pending_launch_id_ == state_.game_id) {
-      pending_launch_id_ = state_.game_id;
-    }
     return (!state_.game_processes.empty() || !state_.launch_path.empty())
                ? Event::LaunchInfoUpdated
                : Event::None;
@@ -226,7 +284,9 @@ class Parser {
 
   State state_;
   std::string orphan_launch_;
-  std::string pending_launch_id_;
+  uint64_t generation_ = 0;
+  uint64_t last_stopped_session_id_ = 0;
+  bool pending_success_ = false;
 };
 
 }  // namespace leigod_automation

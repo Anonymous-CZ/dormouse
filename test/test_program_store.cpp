@@ -252,6 +252,10 @@ void test_repeat_remaining_round_trip() {
       CHECK(restored.profiles.size() == 1 && restored.profiles.front().id == "editor",
             "restores program control store from settings node");
       CHECK(settings.value("themeMode", "") == "dark", "preserves unrelated settings keys");
+      settings["programControl"]["pipelines"] = nlohmann::json::array({{{"id", "pipeline-1"}}});
+      program_store::write_settings(settings, store);
+      CHECK(settings["programControl"]["pipelines"].size() == 1,
+            "saving program control preserves configured pipelines");
     }
 
 }  // namespace

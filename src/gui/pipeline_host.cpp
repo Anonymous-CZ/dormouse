@@ -23,6 +23,15 @@ uint64_t g_run_id = 0;
 ActivePipelines g_active;
 std::map<std::string, std::thread> g_workers;
 std::deque<Result> g_results;
+std::optional<std::vector<program_store::ProgramProfile>> g_profiles;
+std::vector<program_store::ManagedLaunch> g_launches;
+struct ProgramEffect {
+  uint64_t id = 0;
+  program_runner::Result result;
+};
+std::vector<ProgramEffect> g_pending_effects;
+uint64_t g_next_effect_id = 0;
+std::mutex g_program_effect_mutex;
 
 // 在锁内投递无载荷消息，所有值对象留在队列里。窗口销毁时 PostMessage 失败也不泄漏。
 void publish_unlocked(Result result) {
@@ -35,8 +44,51 @@ void publish(Result result) {
   publish_unlocked(std::move(result));
 }
 
+void merge_launches(std::vector<program_store::ManagedLaunch>& target,
+                    const std::vector<program_store::ManagedLaunch>& source) {
+  for (const auto& launch : source) {
+    const auto found = std::find_if(target.begin(), target.end(), [&](const auto& existing) {
+      return existing.program_id == launch.program_id && existing.root_pid == launch.root_pid;
+    });
+    if (found == target.end()) target.push_back(launch);
+  }
+}
+
+void apply_program_effect(std::vector<program_store::ManagedLaunch>& launches,
+                          const program_runner::Result& result) {
+  if (result.kind == program_runner::Kind::Start) {
+    if (result.launch.ok) {
+      merge_launches(launches, {{result.program_id, result.launch.pid, 0, result.launch.message}});
+    }
+    return;
+  }
+  if (result.stop.mode != program_control::StopMode::Graceful &&
+      result.stop.mode != program_control::StopMode::Forced) return;
+  launches.erase(std::remove_if(launches.begin(), launches.end(), [&](const auto& launch) {
+    return launch.program_id == result.program_id &&
+           std::find(result.stop.target_pids.begin(), result.stop.target_pids.end(), launch.root_pid) !=
+               result.stop.target_pids.end();
+  }), launches.end());
+}
+
+uint64_t remember_program_effect(const program_runner::Result& result) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const uint64_t id = ++g_next_effect_id;
+  g_pending_effects.push_back({id, result});
+  return id;
+}
+
+void refresh_programs(program_store::Store& programs) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_profiles) programs.profiles = *g_profiles;
+  programs.launches = g_launches;
+  for (const auto& effect : g_pending_effects) apply_program_effect(programs.launches, effect.result);
+}
+
 NodeOutcome execute_program(const Node& node, program_store::Store& programs,
                             program_runner::Result& result) {
+  if (g_abort.load()) return {false, "执行已中断"};
+  refresh_programs(programs);
   const auto profile = std::find_if(programs.profiles.begin(), programs.profiles.end(),
                                    [&](const auto& p) { return p.id == node.program_id && p.enabled; });
   if (profile == programs.profiles.end()) return {false, "软件配置已停用或不存在"};
@@ -45,23 +97,12 @@ NodeOutcome execute_program(const Node& node, program_store::Store& programs,
   if (node.kind == NodeKind::StartProgram) {
     result.kind = program_runner::Kind::Start;
     result.launch = api.launch(*profile);
-    if (result.launch.ok) {
-      programs.launches.push_back({node.program_id, result.launch.pid, 0, result.launch.message});
-    }
     return {result.launch.ok, result.launch.message};
   }
   result.kind = program_runner::Kind::Stop;
   result.stop = program_control::stop(api, *profile, programs.launches, &g_abort);
   const bool closed = result.stop.mode == program_control::StopMode::Graceful ||
                       result.stop.mode == program_control::StopMode::Forced;
-  if (closed) {
-    auto& launches = programs.launches;
-    launches.erase(std::remove_if(launches.begin(), launches.end(), [&](const auto& launch) {
-      return launch.program_id == node.program_id &&
-             std::find(result.stop.target_pids.begin(), result.stop.target_pids.end(), launch.root_pid) !=
-                 result.stop.target_pids.end();
-    }), launches.end());
-  }
   return {closed, result.stop.message};
 }
 
@@ -71,7 +112,9 @@ void worker(Pipeline pipeline, program_store::Store programs, LeigodAdapter leig
     publish({EventKind::NodeStarted, pipeline.id, run_id, {RunStatus::Running, node.id, ""}, {}, false});
     NodeOutcome node_outcome;
     std::optional<program_runner::Result> program;
+    uint64_t program_effect_id = 0;
     const bool system = automation_effects::is_system_node(node.kind);
+    std::unique_lock<std::mutex> program_turn(g_program_effect_mutex, std::defer_lock);
     try {
       if (node.kind == NodeKind::Delay) {
         std::unique_lock<std::mutex> lock(g_mutex);
@@ -81,13 +124,17 @@ void worker(Pipeline pipeline, program_store::Store programs, LeigodAdapter leig
       } else if (system) {
         node_outcome = automation_effects::execute(node, snapshot, g_abort);
       } else if (node.kind == NodeKind::StartProgram || node.kind == NodeKind::StopProgram) {
+        program_turn.lock();
         if (g_abort.load()) node_outcome = {false, "执行已中断"};
         else {
           program.emplace();
           node_outcome = execute_program(node, programs, *program);
         }
       } else {
-        node_outcome = leigod ? leigod(node, g_abort) : NodeOutcome{false, "雷神适配器未配置（unsupported adapter）"};
+        // 雷神启动游戏本质也是软件启停，与普通 StartProgram 共用操作锁。
+        if (node.kind == NodeKind::StartGame) program_turn.lock();
+        refresh_programs(programs);
+        node_outcome = leigod ? leigod(node, programs, program, g_abort) : NodeOutcome{false, "雷神适配器未配置"};
       }
     } catch (const std::exception& ex) {
       node_outcome = {false, ex.what()};
@@ -96,8 +143,9 @@ void worker(Pipeline pipeline, program_store::Store programs, LeigodAdapter leig
     }
     const auto status = g_abort.load() ? RunStatus::Cancelled :
         (node_outcome.ok ? RunStatus::Succeeded : RunStatus::Failed);
+    if (program && !program->program_id.empty()) program_effect_id = remember_program_effect(*program);
     publish({EventKind::NodeFinished, pipeline.id, run_id, {status, node.id, node_outcome.message},
-             std::move(program), system});
+              std::move(program), system, program_effect_id});
     return node_outcome;
   });
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -125,7 +173,8 @@ void stop() {
   g_cv.notify_all();
   for (auto& entry : workers) entry.second.join();
   std::lock_guard<std::mutex> lock(g_mutex);
-  g_results.clear();
+  g_profiles.reset();
+  g_launches.clear();
   g_hwnd = nullptr;
   g_msg = 0;
 }
@@ -146,6 +195,8 @@ TriggerResult trigger(Pipeline pipeline, program_store::Store programs, LeigodAd
   if (!validation.ok || !pipeline.migration_error.empty()) {
     return {Accept::Invalid, validation.ok ? pipeline.migration_error : validation.message};
   }
+  // UI 提交的快照是托管实例权威基线，未消费的节点变更由有序队列覆盖。
+  g_launches = programs.launches;
   // 已完成线程发布最终结果后不会再获取 g_mutex，可在这里回收，避免长期累积线程句柄。
   for (auto it = g_workers.begin(); it != g_workers.end();) {
     if (!g_active.running(it->first)) {
@@ -174,5 +225,18 @@ bool take(Result& out) {
   out = std::move(g_results.front());
   g_results.pop_front();
   return true;
+}
+
+void sync_program_store(const program_store::Store& programs) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_profiles = programs.profiles;
+  g_launches = programs.launches;
+}
+
+void acknowledge_program_effect(uint64_t effect_id) {
+  if (!effect_id) return;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_pending_effects.erase(std::remove_if(g_pending_effects.begin(), g_pending_effects.end(),
+      [&](const auto& effect) { return effect.id == effect_id; }), g_pending_effects.end());
 }
 }  // namespace gui::pipeline_host

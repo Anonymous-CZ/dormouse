@@ -62,6 +62,7 @@
 #include "gui/idle_watch.h"
 #include "gui/leigod_host.h"
 #include "gui/power_countdown.h"
+#include "gui/pipeline_ui_host.h"
 #include "gui/program_host.h"
 #include "program_store.h"
 #include "gui/plan_host.h"
@@ -857,9 +858,14 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
     case Page::Wake:
       draw_page_wake(fc);
       break;
-    case Page::Programs:
-      draw_page_programs(fc, g_ui);
+    case Page::Programs: {
+      Layout page_layout = base;
+      page_layout.y = base.y - g_ui.scroll.offset;
+      const float content_bottom = draw_page_programs(fc, g_ui, page_layout);
+      g_ui.scroll.max_offset =
+          scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
       break;
+    }
     case Page::Settings: {
       // 滚动只影响页面内容坐标系：布局副本进入页面，命中与滚动条仍用未滚动的 base
       Layout page_layout = base;
@@ -1273,6 +1279,27 @@ void handle_program_result() {
   runtime::invalidate();
 }
 
+// 流水线 worker 结果：NodeStarted / NodeFinished / Finished 逐条落地到 UI 摘要。
+// 系统设置节点完成后请求一次真值刷新，避免页面仍显示旧音量 / 亮度。
+void handle_pipeline_result(bool refresh = true) {
+  pipeline_host::Result result;
+  bool system_changed = false;
+  while (pipeline_host::take(result)) {
+    pipeline_host::apply_result(g_ui, result);
+    if (result.system_changed) system_changed = true;
+  }
+  if (system_changed) {
+    g_ui.display.sound_lock_on = sound_lock::enabled();
+    g_ui.display.sound_lock_limit = sound_lock::limit_percent();
+    settings_host::schedule_persist(g_ui);
+    if (refresh) {
+      request_display_refresh(g_ui);
+      quick_panel::invalidate();
+    }
+  }
+  if (refresh) runtime::invalidate();
+}
+
 // ───────────────────────── 托盘动作（UI 线程执行） ─────────────────────────
 
 void handle_tray_action(TrayAction action, LPARAM param) {
@@ -1654,6 +1681,9 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 软件控制页：启动 / 关闭结果到达（见 program_runner 的线程模型）
       handle_program_result();
       return 0;
+    case kMsgPipelineResult:
+      handle_pipeline_result();
+      return 0;
     case WM_HOTKEY: {
       // 系统级热键（3.23.3）：键盘组合键优先走 RegisterHotKey，提权窗口在前台时也照常触发
       // （低级钩子收不到那种按键，见 hotkey_host.h 第 4 条）。这里的动作编号由
@@ -1889,7 +1919,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 放在本拍靠前位置，早于下面的 Grace 到期处理，避免同拍内事件顺序反直觉。
       drain_scheduler_notices();
       program_host::run_due_program_schedules(g_ui);
-      program_host::tick_automations(g_ui);
+      pipeline_host::tick(g_ui);
       // 软件控制页在途请求兜底：结果久不回（工作线程异常 / 消息丢失）时解除按钮禁用，
       // 否则「启动中 / 关闭中」会把该行永久锁死。正常路径不会命中这里。
       if (program_host::expire_pending(g_ui) > 0) {
@@ -2117,6 +2147,7 @@ int run(GuiContext ctx) {
         idle_watch_math::normalize_minutes((ctx.debug_idle_sec + 59) / 60);
   }
   program_host::init(g_ui, settings);
+  pipeline_host::init(g_ui, settings);
   // 定时亮度（3.22.0）：读回 brightness-schedules.json，已过期的条目顺延（重复）或标记过期
   // （一次性）。必须在首帧绘制前完成，否则卡片会先空一下再出现计划。
   bright_schedule_host::init(g_ui);
@@ -2424,6 +2455,7 @@ int run(GuiContext ctx) {
   // 软件控制页启停后台执行器：优雅关闭最长等 graceful_close_timeout_sec（默认 30s）、
   // 提权启动要等 UAC，UI 线程绝不直接调用（见 program_runner.h 的线程模型）。
   program_runner::start(hwnd, kMsgProgramResult);
+  pipeline_host::start(hwnd, kMsgPipelineResult);
   // 雷神联动：日志读取、游戏启动、游戏退出检测和 SDK 停止命令全部在后台线程。
   leigod_host::start();
 
@@ -2529,6 +2561,9 @@ int run(GuiContext ctx) {
     runtime::claim_event = nullptr;
   }
   updater::stop_worker();  // 下载在数据块之间检查停止标志，join 不会长时间阻塞
+  pipeline_host::stop();   // 先于 sound_lock / display_host：执行器可能还在写系统设置
+  handle_pipeline_result(false);  // 消息循环已停止，但实际已发生的动作仍需落地
+  settings_host::flush_persist(g_ui);
   leigod_host::stop();
   // 声音锁线程：先停它再停 display_host —— 它退出时会把压过的会话音量写回基准值，
   // 必须赶在 COM（CoUninitialize）与 GDI+ 反初始化之前完成，否则可能留下半音量的会话。

@@ -1,5 +1,6 @@
 #include "gui/automation_effects.h"
 
+#include <algorithm>
 #include <condition_variable>
 #include <mutex>
 #include "sound_lock.h"

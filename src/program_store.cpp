@@ -306,7 +306,12 @@ Store read_settings(const nlohmann::json& settings) {
 
 void write_settings(nlohmann::json& settings, const Store& store) {
   if (!settings.is_object()) settings = nlohmann::json::object();
-  settings["programControl"] = to_json(store);
+  // 软件配置、计划和流水线共用 programControl，但分别由各自的宿主维护。
+  // 保存一次软件启停结果时也必须保留流水线及未来版本的附加字段。
+  auto& control = settings["programControl"];
+  if (!control.is_object()) control = nlohmann::json::object();
+  const auto data = to_json(store);
+  control.update(data);
 }
 
 }  // namespace program_store

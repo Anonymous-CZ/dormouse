@@ -62,6 +62,7 @@ void test_validation_duplicates_and_node_parameters() {
   CHECK(!automation_pipeline::validate(p).ok, "rejects start game without program id");
 
   p.nodes = {{"n", NodeKind::WaitGameExit, -1}};
+  p.trigger.kind = TriggerKind::LeigodSuccess;
   CHECK(!automation_pipeline::validate(p).ok, "rejects negative wait game exit timeout");
   p.nodes = {{"n", NodeKind::WaitGameExit, 5000}};
   CHECK(automation_pipeline::validate(p).ok, "accepts wait game exit timeout");
@@ -245,7 +246,7 @@ void test_malformed_json_does_not_throw() {
     for (const auto& p : parsed.pipelines) {
       for (const auto& n : p.nodes) {
         if (n.id == "n-unknown") found_unknown = (n.kind == NodeKind::Unknown);
-        if (n.id == "n-delay") found_delay = (n.kind == NodeKind::Delay && n.value == 0);
+        if (n.id == "n-delay") found_delay = (n.kind == NodeKind::Delay && n.value == -1);
       }
     }
   } catch (...) {
@@ -253,7 +254,7 @@ void test_malformed_json_does_not_throw() {
   }
   CHECK(!threw, "malformed node fields do not throw after parse");
   CHECK(found_unknown, "unknown node type stays Unknown instead of silently becoming Delay");
-  CHECK(found_delay, "non-numeric value falls back to zero without throwing");
+  CHECK(found_delay, "non-numeric value is rejected by validation without throwing");
 
   bool read_threw = false;
   automation_pipeline::Store read_back;
@@ -292,6 +293,16 @@ void test_malformed_json_does_not_throw() {
         "read_settings ignores non-object programControl");
   CHECK(automation_pipeline::from_json(nlohmann::json::array()).pipelines.empty(),
         "from_json ignores non-object payload");
+
+  const auto invalid = automation_pipeline::from_json(nlohmann::json::parse(R"({"pipelines":[
+    {"id":"same","name":"first","enabled":true,"trigger":{"type":"manual"},"nodes":[{"id":"set","type":"set_volume","value":50},null]},
+    {"id":"same","name":"second","enabled":true,"trigger":{"type":"manual"},"nodes":[{"id":"set","type":"set_volume","value":50}]}
+  ]})"));
+  CHECK(invalid.pipelines.size() == 2 && !invalid.pipelines[0].enabled &&
+        !automation_pipeline::validate(invalid.pipelines[0]).ok,
+        "a malformed node prevents execution of remaining valid nodes");
+  CHECK(!invalid.pipelines[1].enabled && invalid.pipelines[0].id != invalid.pipelines[1].id,
+        "duplicate pipeline ids cannot alias the first pipeline");
 }
 
 bool has_node(const Pipeline& p, NodeKind kind, int value, const std::string& program = "") {
@@ -321,21 +332,21 @@ void test_legacy_migration_full_semantics() {
   auto result = automation_pipeline::read_settings(settings);
   CHECK(result.pipelines.size() == 1, "migrates legacy automation fields");
   CHECK(result.pipelines[0].id == "game-automation", "migration derives stable pipeline id");
-  CHECK(result.pipelines[0].name == "Legacy" && result.pipelines[0].enabled,
-        "preserves legacy name and enabled state");
+  CHECK(result.pipelines[0].name == "Legacy" && !result.pipelines[0].enabled,
+         "migration requires review before automatic execution");
   CHECK(result.pipelines[0].trigger.kind == TriggerKind::ProcessStart &&
             result.pipelines[0].trigger.program_id == "game" &&
             result.pipelines[0].trigger.fire_if_already_running,
         "migrates legacy trigger and startup already-running semantics");
-  CHECK(result.pipelines[0].migration_error.empty(), "lossless migration has no error");
+  CHECK(!result.pipelines[0].migration_error.empty(), "migration records review requirement");
 
   const auto& p = result.pipelines[0];
   CHECK(has_node(p, NodeKind::SetVolume, 70), "migration carries volume value");
   CHECK(has_node(p, NodeKind::SetBrightness, 65), "migration carries brightness value");
   CHECK(has_node(p, NodeKind::SoundLock, 1), "migration carries sound lock switch");
-  CHECK(has_node(p, NodeKind::StartGame, 0, "game"), "migration carries start target");
+  CHECK(!has_node(p, NodeKind::StartGame, 0, "game"), "process start trigger does not relaunch target");
   CHECK(has_node(p, NodeKind::WaitGameExit, 0), "migration contains wait game exit node");
-  CHECK(has_node(p, NodeKind::StopLeigod, 0), "migration carries stop leigod switch");
+  CHECK(!has_node(p, NodeKind::StopLeigod, 0), "ordinary trigger does not stop leigod");
   CHECK(has_node(p, NodeKind::Delay, 30000), "migration carries restore grace delay in ms");
   CHECK(has_node(p, NodeKind::RestoreSnapshot, 0), "migration adds explicit restore snapshot node");
 
@@ -389,8 +400,8 @@ void test_legacy_migration_toggles_and_errors() {
   auto disabled = automation_pipeline::read_settings(disabled_profile);
   CHECK(disabled.pipelines.size() == 1 && !disabled.pipelines[0].enabled,
         "legacy disabled profile migrates to a disabled pipeline");
-  CHECK(disabled.pipelines[0].migration_error.empty(),
-        "legacy disabled profile is not a migration failure");
+  CHECK(!disabled.pipelines[0].migration_error.empty(),
+         "legacy disabled profile also records review requirement");
 
   nlohmann::json sound_lock_fallback = nlohmann::json::parse(R"json({
     "programControl": {"profiles": [{

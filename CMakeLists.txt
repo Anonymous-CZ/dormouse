@@ -77,6 +77,7 @@ set(DORMOUSE_SOURCES
   # Win32 GUI
   src/gui/automation_effects.cpp
   src/gui/pipeline_host.cpp
+  src/gui/pipeline_ui_host.cpp
   src/gui/bright_schedule_host.cpp
   src/gui/commands.cpp
   src/gui/display_host.cpp

@@ -2,6 +2,7 @@
 #include "gui/commands.h"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <filesystem>
 #include <vector>
@@ -24,6 +25,7 @@
 #include "gui/metrics_host.h"
 #include "gui/monitor_off_countdown.h"
 #include "gui/osd.h"
+#include "gui/pages.h"
 #include "gui/power_countdown.h"
 #include "gui/runtime.h"
 #include "gui/screenshot_host.h"
@@ -33,6 +35,7 @@
 #include "gui/thermal_guard.h"
 #include "gui/window.h"
 #include "gui/program_host.h"
+#include "gui/pipeline_ui_host.h"
 #include "gui/program_picker.h"
 #include "gui/program_toast_rules.h"
 #include "gui/tray.h"
@@ -861,99 +864,27 @@ void apply_program_form_fields(const UiState& st) {
   edit_fields::set_text("program_process_name", page.process_name);
   edit_fields::set_text("program_window_title", page.window_title);
   edit_fields::set_text("program_graceful_timeout", page.graceful_timeout);
-  edit_fields::set_text("program_flow_name", page.flow_name);
 }
 
 void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
   auto& page = st.programs_page;
   if (id == CMD_PROGRAM_NEW) {
-    page = ProgramsPageState{};  // 镜像归零（关闭超时回到默认 30），再同步清空控件
+    page.editing = false;
+    page.selected_id.clear();
+    page.name.clear();
+    page.executable_path.clear();
+    page.arguments.clear();
+    page.working_directory.clear();
+    page.process_name.clear();
+    page.window_title.clear();
+    page.graceful_timeout = "30";
+    page.elevate = page.force_terminate = false;
+    page.close_before_hibernate = page.close_before_sleep = false;
+    page.error.clear();
     page.form_open = true;
+    st.scroll.offset = 0;
     apply_program_form_fields(st);
     edit_fields::update_visibility(st);
-    return;
-  }
-  if (id == CMD_PROGRAM_FLOW) {
-    if (page.flow_target_id.empty()) {
-      std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
-      if (!st.programs.store.profiles.empty()) page.flow_target_id = st.programs.store.profiles.front().id;
-    }
-    if (page.flow_target_id.empty()) {
-      toast_queue().push("请先新增软件，再配置联动流程", Tone::Caution);
-      return;
-    }
-    {
-      std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
-      for (const auto& profile : st.programs.store.profiles) {
-        if (profile.id != page.flow_target_id) continue;
-        page.automation_volume = std::to_string(profile.automation_volume);
-        page.automation_brightness = std::to_string(profile.automation_brightness);
-        page.automation_grace = std::to_string(profile.automation_grace_sec);
-        page.flow_name = profile.automation_flow_name;
-        page.flow_trigger = profile.automation_trigger;
-        page.flow_apply_volume = profile.automation_apply_volume;
-        page.flow_apply_brightness = profile.automation_apply_brightness;
-        page.flow_apply_sound_lock = profile.automation_apply_sound_lock;
-        page.flow_start_target = profile.automation_start_target;
-        page.flow_stop_leigod = profile.automation_stop_leigod;
-        break;
-      }
-    }
-    page.flow_open = !page.flow_open;
-    apply_program_form_fields(st);
-    runtime::invalidate();
-    return;
-  }
-  if (id == CMD_PROGRAM_FLOW_TARGET_NEXT) {
-    std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
-    if (st.programs.store.profiles.empty()) return;
-    size_t index = 0;
-    for (size_t i = 0; i < st.programs.store.profiles.size(); ++i) {
-      if (st.programs.store.profiles[i].id == page.flow_target_id) {
-        index = (i + 1) % st.programs.store.profiles.size();
-        break;
-      }
-    }
-    page.flow_target_id = st.programs.store.profiles[index].id;
-    runtime::invalidate();
-    return;
-  }
-  if (id == CMD_PROGRAM_FLOW_SAVE) {
-    if (auto value = edit_fields::text_of("program_flow_name")) page.flow_name = *value;
-    program_store::ProgramProfile profile;
-    {
-      std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
-      const auto it = std::find_if(st.programs.store.profiles.begin(), st.programs.store.profiles.end(),
-                                    [&](const auto& item) { return item.id == page.flow_target_id; });
-      if (it == st.programs.store.profiles.end()) return;
-      profile = *it;
-    }
-    try {
-      profile.automation_volume = std::stoi(page.automation_volume);
-      profile.automation_brightness = std::stoi(page.automation_brightness);
-      profile.automation_grace_sec = std::stoi(page.automation_grace);
-    } catch (...) {
-      toast_queue().push("流程参数必须是数字", Tone::Danger);
-      return;
-    }
-    profile.automation_enabled = true;
-    profile.automation_flow_name = page.flow_name.empty() ? "流程 1" : page.flow_name;
-    profile.automation_trigger = page.flow_trigger;
-    profile.automation_apply_volume = page.flow_apply_volume;
-    profile.automation_apply_brightness = page.flow_apply_brightness;
-    profile.automation_apply_sound_lock = page.flow_apply_sound_lock;
-    profile.automation_start_target = page.flow_start_target;
-    profile.automation_stop_leigod = page.flow_stop_leigod;
-    profile.automation_sound_lock = page.flow_apply_sound_lock;
-    const auto result = program_host::update_program_profile(st, std::move(profile));
-    if (result.value("status", "") == "ok") {
-      toast_queue().push("软件联动流程已保存", Tone::Success);
-      page.flow_open = false;
-      edit_fields::update_visibility(st);
-    } else {
-      toast_queue().push(result.value("message", "流程保存失败"), Tone::Danger);
-    }
-    runtime::invalidate();
     return;
   }
   if (id == CMD_PROGRAM_CANCEL) {
@@ -962,21 +893,6 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
     edit_fields::update_visibility(st);
     return;
   }
-  if (id == CMD_PROGRAM_FLOW_TRIGGER_PROCESS) {
-    page.flow_trigger = "process_start";
-    runtime::invalidate();
-    return;
-  }
-  if (id == CMD_PROGRAM_FLOW_TRIGGER_LEIGOD) {
-    page.flow_trigger = "leigod_success";
-    runtime::invalidate();
-    return;
-  }
-  if (id == CMD_PROGRAM_FLOW_TOGGLE_VOLUME) { page.flow_apply_volume = !page.flow_apply_volume; return; }
-  if (id == CMD_PROGRAM_FLOW_TOGGLE_BRIGHTNESS) { page.flow_apply_brightness = !page.flow_apply_brightness; return; }
-  if (id == CMD_PROGRAM_FLOW_TOGGLE_SOUND) { page.flow_apply_sound_lock = !page.flow_apply_sound_lock; return; }
-  if (id == CMD_PROGRAM_FLOW_TOGGLE_START) { page.flow_start_target = !page.flow_start_target; return; }
-  if (id == CMD_PROGRAM_FLOW_TOGGLE_STOP_LEIGOD) { page.flow_stop_leigod = !page.flow_stop_leigod; return; }
   if (id == CMD_PROGRAM_SELECT) {
     const auto selected = program_picker::pick_executable(hwnd);
     if (!selected) return;  // 用户取消：一个字段都不动，也不弹提示
@@ -1023,10 +939,12 @@ void on_programs_command(Cmd id, UiState& st, HWND hwnd) {
 // 整体删除 —— 软件计划现在统一在计划中心创建（可选启动 / 停止、可选重复与次数），
 // 旧规则数据原样保留在 config.toml 里并出现在计划中心列表中，没有任何迁移动作。
 
-void open_program_editor(UiState& st, int row) {
+void open_program_editor(UiState& st, const std::string& program_id) {
   std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
-  if (row < 0 || row >= static_cast<int>(st.programs.store.profiles.size())) return;
-  const auto& profile = st.programs.store.profiles[static_cast<size_t>(row)];
+  const auto it = std::find_if(st.programs.store.profiles.begin(), st.programs.store.profiles.end(),
+                               [&](const auto& p) { return p.id == program_id; });
+  if (it == st.programs.store.profiles.end()) return;
+  const auto& profile = *it;
   auto& page = st.programs_page;
   page.form_open = true;
   page.editing = true;
@@ -1044,6 +962,7 @@ void open_program_editor(UiState& st, int row) {
   page.close_before_sleep = profile.close_before_sleep;
   page.error.clear();
   apply_program_form_fields(st);
+  st.scroll.offset = 0;
 }
 
 // 行内「启动」：优先交给后台执行器 —— 提权启动要等用户点 UAC，
@@ -1089,16 +1008,13 @@ void request_program_stop(UiState& st, const std::string& program_id) {
 
 void on_program_row_command(Cmd id, UiState& st) {
   const int row = program_row_index_of(static_cast<int>(id));
-  if (row < 0) return;
-  std::string program_id;
-  {
-    std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
-    if (row >= static_cast<int>(st.programs.store.profiles.size())) return;
-    program_id = st.programs.store.profiles[static_cast<size_t>(row)].id;
-  }
+  const auto& rows = st.programs_page.visible_program_ids;
+  if (st.page != Page::Programs || st.programs_page.pipelines_workspace || row < 0 ||
+      row >= static_cast<int>(rows.size())) return;
+  const std::string program_id = rows[static_cast<size_t>(row)];
   const int slot = (static_cast<int>(id) - kProgramRowCmdBase) % kProgramRowCmdStride;
   if (slot == kProgramRowSlotSelect) {
-    open_program_editor(st, row);
+    open_program_editor(st, program_id);
   } else if (slot == kProgramRowSlotStart) {
     request_program_start(st, program_id);
   } else if (slot == kProgramRowSlotStop) {
@@ -1109,6 +1025,301 @@ void on_program_row_command(Cmd id, UiState& st) {
     const auto result = program_host::delete_program_profile(st, program_id);
     toast_queue().push(result.value("status", "") == "ok" ? "软件配置已删除" : "软件配置删除失败",
                        result.value("status", "") == "ok" ? Tone::Success : Tone::Danger);
+  }
+}
+
+// ── 软件联动流水线 ──
+using automation_pipeline::NodeKind;
+using automation_pipeline::TriggerKind;
+
+std::string new_pipeline_id(const char* prefix) {
+  static uint64_t serial = 0;
+  return std::string(prefix) + std::to_string(now_ms()) + "-" + std::to_string(++serial);
+}
+
+std::vector<std::string> enabled_program_ids(UiState& st) {
+  std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
+  std::vector<std::string> ids;
+  for (const auto& profile : st.programs.store.profiles) {
+    if (profile.enabled) ids.push_back(profile.id);
+  }
+  return ids;
+}
+
+std::string pipeline_validation_error(const automation_pipeline::ValidationResult& result) {
+  const auto& message = result.message;
+  if (message == "pipeline id and name are required") return "请填写流水线名称";
+  if (message == "pipeline must contain nodes") return "请至少添加一个节点";
+  if (message == "process trigger requires program id") return "请选择触发软件";
+  if (message == "program node requires program id") return "请选择目标软件";
+  if (message == "trigger references a program that is not enabled" ||
+      message == "node references a program that is not enabled") return "所选软件不存在或已停用";
+  if (message == "delay is out of range") return "等待时间必须在 1~86400 秒之间";
+  if (message == "wait game exit timeout is out of range") return "退出超时必须在 0~86400 秒之间";
+  if (message == "node value is out of range") return "百分比必须在 0~100 之间";
+  if (message == "sound lock only accepts 0 or 1") return "声音锁只接受 0（关闭）或 1（开启）";
+  return "配置无效：" + message;
+}
+
+// 使用系统菜单列出当前已授权的软件，菜单 ID 只在这次选择调用内有效。
+void pick_pipeline_program(UiState& st, HWND hwnd, std::string& target, bool optional) {
+  std::vector<std::pair<std::string, std::string>> choices;
+  if (optional) choices.emplace_back("", "不限软件");
+  {
+    std::lock_guard<std::recursive_mutex> lock(st.programs.mutex);
+    for (const auto& profile : st.programs.store.profiles) {
+      if (profile.enabled) choices.emplace_back(profile.id, profile.name);
+    }
+  }
+  if (choices.empty()) {
+    st.programs_page.pipeline_error = "请先在软件配置中添加并启用软件";
+    return;
+  }
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return;
+  for (size_t i = 0; i < choices.size(); ++i) {
+    std::wstring name;
+    for (wchar_t ch : program_wide(choices[i].second)) {
+      name += ch;
+      if (ch == L'&') name += ch;
+    }
+    AppendMenuW(menu, MF_STRING | (choices[i].first == target ? MF_CHECKED : MF_UNCHECKED),
+                static_cast<UINT_PTR>(i + 1), name.c_str());
+  }
+  POINT pt{};
+  GetCursorPos(&pt);
+  const UINT selected = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                      pt.x, pt.y, 0, hwnd, nullptr);
+  DestroyMenu(menu);
+  if (selected > 0 && selected <= choices.size()) target = choices[selected - 1].first;
+}
+
+void open_pipeline_editor(UiState& st, automation_pipeline::Pipeline draft) {
+  auto& page = st.programs_page;
+  page.pipeline_draft = std::move(draft);
+  page.pipeline_form_open = true;
+  page.node_form_open = false;
+  page.pipeline_error.clear();
+  edit_fields::set_text("pipeline_name", page.pipeline_draft.name);
+  st.scroll.offset = 0;
+}
+
+void open_pipeline_node_editor(UiState& st, automation_pipeline::Node node) {
+  auto& page = st.programs_page;
+  pull_edit_text("pipeline_name", page.pipeline_draft.name);
+  page.node_draft = std::move(node);
+  page.node_form_open = true;
+  page.pipeline_error.clear();
+  const bool seconds = page.node_draft.kind == NodeKind::Delay || page.node_draft.kind == NodeKind::WaitGameExit;
+  edit_fields::set_text("pipeline_node_value", seconds ? pipeline_seconds_text(page.node_draft.value)
+                                                       : std::to_string(page.node_draft.value));
+  st.scroll.offset = 0;
+}
+
+void on_pipeline_command(Cmd id, UiState& st, HWND hwnd) {
+  if (st.page != Page::Programs) return;
+  auto& page = st.programs_page;
+  auto& pipelines = st.pipelines.store.pipelines;
+  auto& draft = page.pipeline_draft;
+  auto& node = page.node_draft;
+  if (id == CMD_PROGRAMS_CONFIG || id == CMD_PROGRAMS_PIPELINES) {
+    const bool pipeline_workspace = id == CMD_PROGRAMS_PIPELINES;
+    if (pipeline_workspace == page.pipelines_workspace) return;
+    // 明确读回当前原生 EDIT，切换工作区仍可继续未保存的草稿。
+    if (page.pipelines_workspace && page.pipeline_form_open) {
+      if (page.node_form_open) pull_edit_text("pipeline_node_value", page.node_value);
+      else pull_edit_text("pipeline_name", draft.name);
+    }
+    page.pipelines_workspace = pipeline_workspace;
+    st.scroll.offset = 0;
+    return;
+  }
+  if (!page.pipelines_workspace) return;
+  if (id == CMD_PIPELINE_NEW) {
+    automation_pipeline::Pipeline new_pipeline;
+    new_pipeline.id = new_pipeline_id("pipeline-");
+    new_pipeline.name = "新流水线";
+    open_pipeline_editor(st, std::move(new_pipeline));
+    return;
+  }
+  if (is_pipeline_row_cmd(id) && !page.pipeline_form_open) {
+    const int command = id - kPipelineRowCmdBase;
+    const size_t row = command / kPipelineRowCmdStride;
+    if (row >= page.visible_pipeline_ids.size()) return;
+    const std::string pipeline_id = page.visible_pipeline_ids[row];
+    const auto it = std::find_if(pipelines.begin(), pipelines.end(),
+                                 [&](const auto& p) { return p.id == pipeline_id; });
+    if (it == pipelines.end()) return;
+    const int slot = command % kPipelineRowCmdStride;
+    if (slot == kPipelineRowEdit) {
+      open_pipeline_editor(st, *it);
+    } else if (slot == kPipelineRowToggle) {
+      if (!it->enabled) {
+        const auto validation = automation_pipeline::validate(*it, enabled_program_ids(st));
+        if (!validation.ok || !it->migration_error.empty()) {
+          toast_queue().push(validation.ok ? "请先编辑并修复迁移配置" : pipeline_validation_error(validation), Tone::Danger);
+          return;
+        }
+      }
+      it->enabled = !it->enabled;
+      if (!pipeline_host::persist(st)) {
+        it->enabled = !it->enabled;
+        toast_queue().push("保存流水线失败，请检查配置目录", Tone::Danger);
+        return;
+      }
+      st.pipelines.process_samples.erase(pipeline_id);
+    } else if (slot == kPipelineRowDelete) {
+      const auto run = st.pipelines.runs.find(pipeline_id);
+      if (pipeline_host::running(pipeline_id) ||
+          (run != st.pipelines.runs.end() && run->second.status == "running")) return;
+      const auto before = pipelines;
+      pipelines.erase(it);
+      if (!pipeline_host::persist(st)) {
+        pipelines = before;
+        toast_queue().push("删除流水线失败，请检查配置目录", Tone::Danger);
+        return;
+      }
+      st.pipelines.process_samples.erase(pipeline_id);
+      st.pipelines.runs.erase(pipeline_id);
+      page.visible_pipeline_ids.clear();
+    } else if (slot == kPipelineRowRun) {
+      const auto result = pipeline_host::trigger_pipeline(st, pipeline_id);
+      if (result.accept != pipeline_host::Accept::Queued) {
+        toast_queue().push(result.message, Tone::Caution);
+      }
+    }
+    return;
+  }
+  if (!page.pipeline_form_open) return;
+  if (id == CMD_PIPELINE_CANCEL) {
+    page.pipeline_form_open = page.node_form_open = false;
+    st.scroll.offset = 0;
+    return;
+  }
+  if (page.node_form_open) {
+    if (id == CMD_PIPELINE_NODE_CANCEL) {
+      page.node_form_open = false;
+      page.pipeline_error.clear();
+      st.scroll.offset = 0;
+    } else if (id >= CMD_PIPELINE_NODE_KIND_FIRST && id <= CMD_PIPELINE_NODE_KIND_LAST) {
+      const auto kind = static_cast<NodeKind>(id - CMD_PIPELINE_NODE_KIND_FIRST);
+      if (kind == node.kind) return;
+      if (!automation_pipeline::detail::node_accepts_program_id(kind)) node.program_id.clear();
+      node.kind = kind;
+      node.value = kind == NodeKind::Delay ? 1000 : (kind == NodeKind::SoundLock ? 1 : 0);
+      if (kind == NodeKind::SetVolume || kind == NodeKind::SetBrightness || kind == NodeKind::SoundLockLimit) node.value = 70;
+      const bool seconds = kind == NodeKind::Delay || kind == NodeKind::WaitGameExit;
+      edit_fields::set_text("pipeline_node_value", seconds ? pipeline_seconds_text(node.value) : std::to_string(node.value));
+      page.pipeline_error.clear();
+    } else if (id == CMD_PIPELINE_NODE_PROGRAM) {
+      pick_pipeline_program(st, hwnd, node.program_id, false);
+    } else if (id == CMD_PIPELINE_NODE_ENABLED) {
+      node.enabled = !node.enabled;
+    } else if (id == CMD_PIPELINE_NODE_SAVE) {
+      if (automation_pipeline::detail::node_accepts_value(node.kind)) {
+        pull_edit_text("pipeline_node_value", page.node_value);
+        try {
+          size_t used = 0;
+          if (node.kind == NodeKind::Delay || node.kind == NodeKind::WaitGameExit) {
+            const double seconds = std::stod(page.node_value, &used);
+            const double min_seconds = node.kind == NodeKind::Delay ? 1.0 : 0.0;
+            if (!std::isfinite(seconds) || seconds < min_seconds || seconds > 86400.0) {
+              page.pipeline_error = node.kind == NodeKind::Delay ? "等待时间必须在 1~86400 秒之间" : "退出超时必须在 0~86400 秒之间";
+              return;
+            }
+            node.value = static_cast<int>(std::round(seconds * 1000.0));
+          } else {
+            node.value = std::stoi(page.node_value, &used);
+          }
+          if (used != page.node_value.size()) throw std::invalid_argument("trailing characters");
+        } catch (...) {
+          page.pipeline_error = "节点参数数字格式无效";
+          return;
+        }
+      }
+      // 节点与整条流水线共用模型校验，并沿用草稿的真实触发条件。
+      automation_pipeline::Pipeline single;
+      single.id = single.name = "node-editor";
+      single.trigger = draft.trigger;
+      single.nodes.push_back(node);
+      const auto validation = automation_pipeline::validate(single, enabled_program_ids(st));
+      if (!validation.ok) {
+        page.pipeline_error = pipeline_validation_error(validation);
+        return;
+      }
+      const auto existing = std::find_if(draft.nodes.begin(), draft.nodes.end(),
+                                         [&](const auto& n) { return n.id == node.id; });
+      if (existing == draft.nodes.end()) draft.nodes.push_back(node);
+      else *existing = node;
+      page.node_form_open = false;
+      page.pipeline_error.clear();
+      st.scroll.offset = 0;
+    }
+    return;
+  }
+  if (id >= CMD_PIPELINE_TRIGGER_FIRST && id <= CMD_PIPELINE_TRIGGER_LAST) {
+    draft.trigger.kind = static_cast<TriggerKind>(id - CMD_PIPELINE_TRIGGER_FIRST);
+    if (!automation_pipeline::detail::trigger_accepts_program_id(draft.trigger.kind)) {
+      draft.trigger.program_id.clear();
+    }
+    if (draft.trigger.kind != TriggerKind::ProcessStart) draft.trigger.fire_if_already_running = false;
+    page.pipeline_error.clear();
+  } else if (id == CMD_PIPELINE_TRIGGER_PROGRAM) {
+    pick_pipeline_program(st, hwnd, draft.trigger.program_id, draft.trigger.kind == TriggerKind::LeigodSuccess);
+  } else if (id == CMD_PIPELINE_FIRE_RUNNING) {
+    draft.trigger.fire_if_already_running = !draft.trigger.fire_if_already_running;
+  } else if (id == CMD_PIPELINE_NODE_NEW) {
+    automation_pipeline::Node new_node;
+    new_node.id = new_pipeline_id("node-");
+    new_node.value = 1000;
+    open_pipeline_node_editor(st, std::move(new_node));
+  } else if (is_pipeline_node_row_cmd(id)) {
+    const int command = id - kPipelineNodeRowCmdBase;
+    const size_t row = command / kPipelineRowCmdStride;
+    if (row >= page.visible_node_ids.size()) return;
+    const auto it = std::find_if(draft.nodes.begin(), draft.nodes.end(),
+                                 [&](const auto& n) { return n.id == page.visible_node_ids[row]; });
+    if (it == draft.nodes.end()) return;
+    const int slot = command % kPipelineRowCmdStride;
+    if (slot == kPipelineNodeRowEdit) open_pipeline_node_editor(st, *it);
+    else if (slot == kPipelineNodeRowUp && it != draft.nodes.begin()) std::iter_swap(it, it - 1);
+    else if (slot == kPipelineNodeRowDown && it + 1 != draft.nodes.end()) std::iter_swap(it, it + 1);
+    else if (slot == kPipelineNodeRowDelete) draft.nodes.erase(it);
+    page.visible_node_ids.clear();
+  } else if (id == CMD_PIPELINE_SAVE) {
+    pull_edit_text("pipeline_name", draft.name);
+    if (text_blank(draft.name)) {
+      page.pipeline_error = "请填写流水线名称";
+      return;
+    }
+    const auto validation = automation_pipeline::validate(draft, enabled_program_ids(st));
+    if (!validation.ok) {
+      page.pipeline_error = pipeline_validation_error(validation);
+      return;
+    }
+    const auto before = pipelines;
+    const auto migration_error = draft.migration_error;
+    draft.migration_error.clear();
+    const auto it = std::find_if(pipelines.begin(), pipelines.end(),
+                                 [&](const auto& p) { return p.id == draft.id; });
+    if (it == pipelines.end()) {
+      pipelines.push_back(draft);
+    } else {
+      if (it->trigger.kind != draft.trigger.kind || it->trigger.program_id != draft.trigger.program_id ||
+          it->trigger.fire_if_already_running != draft.trigger.fire_if_already_running) {
+        st.pipelines.process_samples.erase(draft.id);
+      }
+      *it = draft;
+    }
+    if (!pipeline_host::persist(st)) {
+      pipelines = before;
+      draft.migration_error = migration_error;
+      page.pipeline_error = "保存流水线失败，请检查配置目录";
+      return;
+    }
+    page.pipeline_form_open = false;
+    st.scroll.offset = 0;
+    toast_queue().push("流水线已保存", Tone::Success);
   }
 }
 
@@ -2101,10 +2312,14 @@ void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hw
     // 含远程能力 63–67。不要改回 `<= CMD_SET_CHECK_UPDATE`：那个上界把它们漏给计划中心，
     // 表现就是设置页「远程能力」开关有 hover、点击没反应。
     on_settings_command(id, st, hwnd);
-  } else if (id >= CMD_PROGRAM_NEW && id <= CMD_PROGRAM_FLOW_TOGGLE_STOP_LEIGOD) {
+  } else if (id >= CMD_PROGRAM_NEW && id <= CMD_PROGRAM_SELECT) {
     on_programs_command(id, st, hwnd);
   } else if (is_program_row_cmd(static_cast<int>(id))) {
     on_program_row_command(id, st);
+  } else if (is_pipeline_command(static_cast<int>(id))) {
+    on_pipeline_command(id, st, hwnd);
+    edit_fields::update_visibility(st);
+    runtime::invalidate();
   } else if (is_screenshot_page_command(static_cast<int>(id))) {
     // 截图页（3.23.0）：必须排在兜底分支之前，否则会被 on_plan_center_command 接走
     // （与性能监控 / 全局热键同一条注意事项）。

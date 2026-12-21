@@ -1,8 +1,10 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <set>
 #include <vector>
+#include "sound_lock_math.h"
 
 namespace automation_pipeline {
 
@@ -85,7 +87,7 @@ inline bool node_accepts_value(NodeKind kind) {
 
 inline ValidationResult validate_impl(const Pipeline& p,
                                       const std::vector<std::string>* enabled_program_ids) {
-  if (p.id.empty() || p.name.empty()) return {false, "pipeline id and name are required"};
+  if (p.id.empty() || p.name.empty() || p.name.size() > 360) return {false, "流水线名称或 ID 无效"};
   if (!known_trigger(p.trigger.kind)) return {false, "unknown trigger type"};
   if (p.nodes.empty()) return {false, "pipeline must contain nodes"};
   if (trigger_requires_program_id(p.trigger.kind) && p.trigger.program_id.empty()) {
@@ -105,6 +107,14 @@ inline ValidationResult validate_impl(const Pipeline& p,
     if (contains_id(seen_ids, n.id)) return {false, "duplicate node id"};
     seen_ids.push_back(n.id);
     if (!known_node(n.kind)) return {false, "unknown node type"};
+    if ((n.kind == NodeKind::StartGame || n.kind == NodeKind::StopLeigod) &&
+        p.trigger.kind != TriggerKind::LeigodSuccess) {
+      return {false, "雷神专用节点需要雷神加速成功触发器"};
+    }
+    if (n.kind == NodeKind::WaitGameExit && p.trigger.kind != TriggerKind::LeigodSuccess &&
+        p.trigger.kind != TriggerKind::ProcessStart) {
+      return {false, "等待游戏退出需要软件启动或雷神加速成功触发器"};
+    }
 
     if (node_accepts_program_id(n.kind)) {
       if (n.program_id.empty()) return {false, "program node requires program id"};
@@ -122,18 +132,22 @@ inline ValidationResult validate_impl(const Pipeline& p,
 
     switch (n.kind) {
       case NodeKind::Delay:
-        if (n.value < 0 || n.value > 3600000) return {false, "delay is out of range"};
+        if (n.value < 1000 || n.value > 86400000) return {false, "延迟必须为 1 秒至 24 小时"};
         break;
       case NodeKind::SetVolume:
       case NodeKind::SetBrightness:
-      case NodeKind::SoundLockLimit:
         if (n.value < 0 || n.value > 100) return {false, "node value is out of range"};
+        break;
+      case NodeKind::SoundLockLimit:
+        if (n.value < sound_lock_math::kMinLimitPercent || n.value > sound_lock_math::kMaxLimitPercent) {
+          return {false, "声音锁限制强度必须在 10% 至 100% 之间"};
+        }
         break;
       case NodeKind::SoundLock:
         if (n.value != 0 && n.value != 1) return {false, "sound lock only accepts 0 or 1"};
         break;
       case NodeKind::WaitGameExit:
-        if (n.value < 0 || n.value > 3600000) return {false, "wait game exit timeout is out of range"};
+        if (n.value < 0 || n.value > 86400000) return {false, "等待退出超时必须为 0 至 24 小时"};
         break;
       case NodeKind::StartProgram:
       case NodeKind::StopProgram:
@@ -183,6 +197,33 @@ inline bool should_trigger_process(const Trigger& trigger, bool had_previous_sam
   }
   return process_edge_matches_trigger(trigger.kind,
                                       process_edge(previous_alive, is_alive));
+}
+
+// 每条流水线各自的上一拍采样。首次采样必须不算「从未运行到运行」的边沿：
+// 目标如果已经在运行，只有在 fire_if_already_running 打开时才补触发一次。
+struct ProcessSampleState {
+  bool initialized = false;
+  bool alive = false;
+  int64_t missing_since_ms = -1;
+};
+
+inline bool observe_process_sample(ProcessSampleState& state, const Trigger& trigger,
+                                   bool is_alive) {
+  const bool fire = should_trigger_process(trigger, state.initialized, state.alive, is_alive);
+  state.initialized = true;
+  state.alive = is_alive;
+  return fire;
+}
+
+// 短暂的进程消失（例如游戏重启）不构成退出边沿，也不能重新触发启动流水线。
+inline bool observe_process_sample(ProcessSampleState& state, const Trigger& trigger,
+                                   bool is_alive, int64_t now_ms, int64_t grace_ms) {
+  if (state.initialized && state.alive && !is_alive) {
+    if (state.missing_since_ms < 0) state.missing_since_ms = now_ms;
+    if (now_ms - state.missing_since_ms < grace_ms) return false;
+  }
+  state.missing_since_ms = -1;
+  return observe_process_sample(state, trigger, is_alive);
 }
 
 // 同一流水线执行中再次触发必须被忽略；不同流水线可以并行。

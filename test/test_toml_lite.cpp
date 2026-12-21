@@ -265,6 +265,18 @@ void test_nested_table_in_table_array() {
   CHECK(back == source, "深度嵌套：表数组元素内的子表结构一致");
 }
 
+void test_pipeline_round_trip() {
+  // 多条流水线的节点表数组和触发器子表必须各自挂回正确的流水线。
+  const auto source = json::parse(R"({"programControl":{"version":2,"profiles":[],"pipelines":[
+    {"id":"a","enabled":true,"trigger":{"type":"manual"},"nodes":[{"id":"a1","value":1000},{"id":"a2","value":50}]},
+    {"id":"b","enabled":false,"trigger":{"type":"process_start","programId":"p1"},"nodes":[{"id":"b1","value":1}]}
+  ]}})");
+  json back;
+  std::string error;
+  CHECK(round_trip(source, back, error), "流水线：嵌套表数组往返成功");
+  CHECK(back == source, "流水线：两个节点列表、触发器和顺序完全保留");
+}
+
 }  // namespace
 
 int main() {
@@ -276,6 +288,7 @@ int main() {
   test_parse_rejects();
   test_parse_empty_and_whitespace();
   test_nested_table_in_table_array();
+  test_pipeline_round_trip();
 
   if (g_fail == 0) {
     std::printf("\nall toml_lite tests passed\n");

@@ -109,7 +109,9 @@ Pipeline migrate_legacy_profile(const nlohmann::json& item) {
   pipeline.id = profile_id + "-automation";
   pipeline.name = read_string(item, "automationFlowName", "流程 1");
   if (pipeline.name.empty()) pipeline.name = "流程 1";
-  pipeline.enabled = read_bool(item, "enabled", true);
+  // 旧流程的触发、恢复语义存在差异，迁移后由用户检查并启用，避免升级时自动执行。
+  pipeline.enabled = false;
+  pipeline.migration_error = "旧联动已迁移，请确认节点顺序及退出后的恢复等待时间后重新保存并启用";
 
   pipeline.trigger.kind = parse_trigger(read_string(item, "automationTrigger", "process_start"));
   pipeline.trigger.program_id = profile_id;
@@ -135,13 +137,14 @@ Pipeline migrate_legacy_profile(const nlohmann::json& item) {
     add_node(pipeline, "brightness", NodeKind::SetBrightness, brightness);
   }
   if (apply_sound_lock) add_node(pipeline, "sound_lock", NodeKind::SoundLock, 1);
-  if (read_bool(item, "automationStartTarget", true)) {
+  const bool leigod = pipeline.trigger.kind == TriggerKind::LeigodSuccess;
+  if (leigod && read_bool(item, "automationStartTarget", true)) {
     add_node(pipeline, "start_target", NodeKind::StartGame, 0, profile_id);
   }
 
   // 旧程序在目标进程退出、等待 grace 秒后恢复快照，并在退出后按开关停雷神。
   add_node(pipeline, "wait_game_exit", NodeKind::WaitGameExit);
-  if (read_bool(item, "automationStopLeigod", false)) {
+  if (leigod && read_bool(item, "automationStopLeigod", false)) {
     add_node(pipeline, "stop_leigod", NodeKind::StopLeigod);
   }
   add_node(pipeline, "restore_delay", NodeKind::Delay, grace_sec * 1000);
@@ -196,32 +199,55 @@ Store from_json(const nlohmann::json& value) {
   }
   if (pipeline_list == nullptr) return store;
 
+  std::vector<std::string> seen_ids;
   for (const auto& item : *pipeline_list) {
     if (!item.is_object()) continue;
     Pipeline pipeline;
     pipeline.id = read_string(item, "id", "");
     pipeline.name = read_string(item, "name", "");
-    pipeline.enabled = read_bool(item, "enabled", true);
+    pipeline.enabled = read_bool(item, "enabled", false);
     pipeline.migration_error = read_string(item, "migrationError", "");
     const auto trigger = item.find("trigger");
     if (trigger != item.end() && trigger->is_object()) {
-      pipeline.trigger.kind = parse_trigger(read_string(*trigger, "type", "manual"));
+      pipeline.trigger.kind = parse_trigger(read_string(*trigger, "type", "unknown"));
       pipeline.trigger.program_id = read_string(*trigger, "programId", "");
       pipeline.trigger.fire_if_already_running = read_bool(*trigger, "fireIfAlreadyRunning", false);
-    }
+    } else pipeline.trigger.kind = TriggerKind::Unknown;
     const auto nodes = item.find("nodes");
     if (nodes != item.end() && nodes->is_array()) {
       for (const auto& raw_node : *nodes) {
-        if (!raw_node.is_object()) continue;
         Node node;
+        if (!raw_node.is_object()) {
+          node.id = "invalid-node-" + std::to_string(pipeline.nodes.size());
+          node.kind = NodeKind::Unknown;
+          pipeline.nodes.push_back(std::move(node));
+          continue;
+        }
         node.id = read_string(raw_node, "id", "");
         node.kind = parse_node(read_string(raw_node, "type", "unknown"));
-        node.value = read_int(raw_node, "value", 0);
+        // 缺失或损坏的参数不能变成一个合法的 0% 音量或关闭声音锁节点。
+        node.value = read_int(raw_node, "value", detail::node_accepts_value(node.kind) ? -1 : 0);
         node.program_id = read_string(raw_node, "programId", "");
         node.enabled = read_bool(raw_node, "enabled", true);
+        if (raw_node.contains("enabled") && !raw_node["enabled"].is_boolean()) {
+          node.kind = NodeKind::Unknown;
+          node.enabled = false;
+        }
         pipeline.nodes.push_back(std::move(node));
       }
     }
+    if (pipeline.id.empty() || detail::contains_id(seen_ids, pipeline.id)) {
+      const auto original_id = pipeline.id;
+      size_t suffix = store.pipelines.size();
+      do {
+        pipeline.id = "invalid-pipeline-" + std::to_string(suffix++);
+      } while (detail::contains_id(seen_ids, pipeline.id));
+      pipeline.enabled = false;
+      pipeline.migration_error = original_id.empty() ? "流水线 ID 缺失，请检查配置" : "流水线 ID 重复，请检查配置";
+    }
+    seen_ids.push_back(pipeline.id);
+    const auto validation = validate(pipeline);
+    if (!validation.ok) pipeline.enabled = false;
     store.pipelines.push_back(std::move(pipeline));
   }
   return store;
