@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -152,6 +153,36 @@ inline StopSessionDecision decide_stop_session(const std::optional<SessionContex
   if (!active) return StopSessionDecision::Skip;
   return session_matches_process(*active, process_name) ? StopSessionDecision::Stop
                                                         : StopSessionDecision::OtherGame;
+}
+
+inline bool is_main_log_file(const std::filesystem::path& path) {
+  const std::wstring name = path.filename().wstring();
+  return name.size() > 9 && name.compare(0, 5, L"main-") == 0 &&
+         name.compare(name.size() - 4, 4, L".log") == 0;
+}
+
+// 雷神主日志按客户端本次运行开始的那天命名（如 main-2026-12-18.log），
+// 并不是每天都会新建：客户端连续开几天时，今天的日期反而没有文件。
+// 取目录里最近写入的 main-*.log，避免只找“今天”的文件导致会话状态永远为空。
+inline std::filesystem::path latest_main_log_in(const std::filesystem::path& directory) {
+  std::error_code error;
+  std::filesystem::path best;
+  std::filesystem::file_time_type best_time{};
+  bool found = false;
+  for (std::filesystem::directory_iterator it(directory, error), end;
+       !error && it != end; it.increment(error)) {
+    std::error_code file_error;
+    if (!it->is_regular_file(file_error) || file_error) continue;
+    if (!is_main_log_file(it->path())) continue;
+    const auto modified = it->last_write_time(file_error);
+    if (file_error) continue;
+    if (!found || modified > best_time) {
+      best = it->path();
+      best_time = modified;
+      found = true;
+    }
+  }
+  return best;
 }
 
 class Parser {

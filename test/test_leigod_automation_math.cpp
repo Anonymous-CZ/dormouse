@@ -2,6 +2,9 @@
 // 进而在游戏退出后无法按触发软件匹配并停止当前加速会话（或误停别的游戏）。
 #include "leigod_automation_math.h"
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 
 namespace {
@@ -129,6 +132,35 @@ int main() {
         "matching active session is stopped");
   check(decide_stop_session(pubg, "other.exe") == StopSessionDecision::OtherGame,
         "active session for another game is never stopped");
+
+  namespace fs = std::filesystem;
+  const fs::path log_dir =
+      fs::temp_directory_path() /
+      ("dormouse-leigod-log-test-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::error_code ec;
+  fs::create_directories(log_dir, ec);
+  check(!ec, "creates temporary log directory");
+  { std::ofstream(log_dir / "main-2026-12-18.log") << "old"; }
+  { std::ofstream(log_dir / "main-2026-12-20.log") << "new"; }
+  { std::ofstream(log_dir / "debug-2026-12-21.log") << "debug"; }
+  { std::ofstream(log_dir / "main-2026-12-21.txt") << "not a log"; }
+  const auto old_time = fs::file_time_type::clock::now() - std::chrono::hours(2);
+  const auto new_time = fs::file_time_type::clock::now() - std::chrono::minutes(1);
+  fs::last_write_time(log_dir / "main-2026-12-18.log", old_time, ec);
+  fs::last_write_time(log_dir / "main-2026-12-20.log", new_time, ec);
+  fs::last_write_time(log_dir / "debug-2026-12-21.log",
+                      fs::file_time_type::clock::now(), ec);
+  check(is_main_log_file(log_dir / "main-2026-12-18.log"),
+        "recognizes main log filename");
+  check(!is_main_log_file(log_dir / "debug-2026-12-21.log") &&
+            !is_main_log_file(log_dir / "main-2026-12-21.txt"),
+        "ignores non-main-log files");
+  check(latest_main_log_in(log_dir).filename() == L"main-2026-12-20.log",
+        "picks the most recently written main log even when not named today");
+  check(latest_main_log_in(log_dir / "missing").empty(),
+        "missing log directory yields no log path");
+  fs::remove_all(log_dir, ec);
 
   ExitObservation exit;
   check(!exit.observe(false, 0, 5000) && !exit.observe(false, 10000, 5000),

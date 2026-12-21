@@ -84,8 +84,8 @@ std::wstring find_process_image(const wchar_t* expected_name, DWORD* process_id 
   return result;
 }
 
-std::wstring leigod_install_dir(DWORD& process_id) {
-  process_id = 0;
+std::wstring leigod_install_dir() {
+  DWORD process_id = 0;
   const std::wstring image = find_process_image(L"leigod.exe", &process_id);
   if (!image.empty()) return std::filesystem::path(image).parent_path().wstring();
   if (process_id == 0) return {};
@@ -97,19 +97,25 @@ std::wstring leigod_install_dir(DWORD& process_id) {
   return {};
 }
 
-std::filesystem::path today_log(const std::wstring& install_dir) {
+std::filesystem::path latest_main_log(const std::wstring& install_dir) {
   if (install_dir.empty()) return {};
-  SYSTEMTIME now{};
-  GetLocalTime(&now);
-  const std::wstring name = L"main-" + std::to_wstring(now.wYear) + L"-" +
-                            std::to_wstring(now.wMonth) + L"-" + std::to_wstring(now.wDay) + L".log";
+  std::filesystem::path best;
+  std::filesystem::file_time_type best_time{};
+  bool found = false;
   for (const auto& directory : {std::filesystem::path(install_dir) / L"resources" / L"llogs",
                                 std::filesystem::path(install_dir) / L"llogs"}) {
-    const auto candidate = directory / name;
+    const auto candidate = leigod_automation::latest_main_log_in(directory);
+    if (candidate.empty()) continue;
     std::error_code error;
-    if (std::filesystem::is_regular_file(candidate, error)) return candidate;
+    const auto modified = std::filesystem::last_write_time(candidate, error);
+    if (error) continue;
+    if (!found || modified > best_time) {
+      best = candidate;
+      best_time = modified;
+      found = true;
+    }
   }
-  return {};
+  return best;
 }
 
 struct HandleCloser {
@@ -157,7 +163,7 @@ ReadResult read_new_lines(const std::filesystem::path& path, LogTail& tail,
   LARGE_INTEGER position{};
   position.QuadPart = static_cast<LONGLONG>(tail.offset);
   if (!SetFilePointerEx(input.get(), position, nullptr, FILE_BEGIN)) return ReadResult::Failed;
-  // 初次仅重放文件尾部建立基准，永远不发布旧 running 边沿。
+  // 初次仅重放文件尾部，建立当前加速会话的基线。
   const DWORD wanted = static_cast<DWORD>(std::min<uint64_t>(size - tail.offset, kMaxReadBytes));
   std::string chunk(wanted, '\0');
   DWORD got = 0;
@@ -258,7 +264,10 @@ bool read_ws_url(const std::wstring& install_dir, std::wstring& url) {
     url = wide_from_utf8(text.substr(first + 1, last - first - 1));
     if (!url.empty()) return true;
   }
-  return false;
+  // 当前雷神版本不一定生成 baseurl.json，SDK 固定在本机 10908 端口监听
+  // WebSocket（与客户端同款私有协议）。baseurl.json 存在时仍优先用其中的地址。
+  url = L"ws://127.0.0.1:10908";
+  return true;
 }
 
 bool stop_acceleration(const std::wstring& install_dir, const std::string& game_id,
@@ -380,7 +389,6 @@ void worker_main() {
   leigod_automation::Parser parser(generation);
   std::filesystem::path log_path;
   std::wstring install_dir;
-  DWORD client_pid = 0;
   LogTail tail;
   uint64_t last_path_scan_ms = 0;
 
@@ -394,16 +402,18 @@ void worker_main() {
     bool source_changed = false;
     if (last_path_scan_ms == 0 || now - last_path_scan_ms >= (log_path.empty() ? kPollMs : kPathScanMs)) {
       last_path_scan_ms = now;
-      DWORD next_pid = 0;
-      install_dir = leigod_install_dir(next_pid);
-      const auto next_path = today_log(install_dir);
-      if (next_path != log_path || next_pid != client_pid) {
-        const bool path_changed = next_path != log_path;
-        client_pid = next_pid;
+      install_dir = leigod_install_dir();
+      const auto next_path = latest_main_log(install_dir);
+      // 只认日志源变化，不按 leigod.exe 的 PID 重置：客户端有多个同名子进程，
+      // 枚举顺序变化会误清空正在跟踪的加速会话。
+      if (next_path != log_path) {
         log_path = next_path;
-        if (path_changed) tail = {};
+        tail = {};
         parser.reset();
         source_changed = true;
+        debug_log::append(L"leigod.log",
+                          "log source=" + (log_path.empty() ? std::string("none")
+                                                             : log_path.u8string()));
       }
     }
     const auto result = log_path.empty() ? ReadResult::Failed : read_new_lines(log_path, tail, parser, started_at);
@@ -473,7 +483,10 @@ NodeOutcome stop_session(const SessionContext& session, const std::atomic<bool>&
   const bool sent = stop_acceleration(install_dir, session.game_id, [&] {
     return !abort.load() && is_current_session(session);
   });
-  if (!sent) return {false, "雷神本地 SDK 关闭请求发送失败或会话已改变"};
+  if (!sent) {
+    debug_log::append(L"leigod.log", "stop request failed game_id=" + session.game_id);
+    return {false, "雷神本地 SDK 关闭请求发送失败或会话已改变"};
+  }
   const uint64_t started = GetTickCount64();
   for (;;) {
     if (abort.load()) return {false, "执行已中断"};
