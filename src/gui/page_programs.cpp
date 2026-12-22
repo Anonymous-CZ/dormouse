@@ -32,7 +32,7 @@ const char* node_label(NodeKind kind) {
     case NodeKind::SoundLockLimit: return "声音锁限制强度";
     case NodeKind::RestoreSnapshot: return "恢复之前状态";
     case NodeKind::WaitGameExit: return "等待软件退出";
-    case NodeKind::StopLeigod: return "停止雷神加速";
+    case NodeKind::StopLeigod: return "暂停雷神时长";
     case NodeKind::PauseLeigod: return "暂停雷神时长";
     default: return "未知节点";
   }
@@ -86,9 +86,12 @@ float draw_node_editor(FrameContext& fc, UiState& st, const Layout& layout, floa
   draw_text(gfx, "编辑节点", x, y + 14, 2, palette.text_primary);
   draw_text(gfx, "节点类型", x, y + 48, 1, palette.text_secondary);
   const float cell_w = (w - 16) / 3;
+  int cell = 0;
   for (int i = 0; i < static_cast<int>(NodeKind::Unknown); ++i) {
     const auto kind = static_cast<NodeKind>(i);
-    draw_toggle_cell(fc, RectF(x + (i % 3) * (cell_w + 8), y + 72 + (i / 3) * 34, cell_w, 28),
+    if (kind == NodeKind::StopLeigod) continue;  // Legacy configuration alias only.
+    const int position = cell++;
+    draw_toggle_cell(fc, RectF(x + (position % 3) * (cell_w + 8), y + 72 + (position / 3) * 34, cell_w, 28),
                      static_cast<Cmd>(CMD_PIPELINE_NODE_KIND_FIRST + i), node_label(kind), node.kind == kind);
   }
   if (automation_pipeline::detail::node_accepts_program_id(node.kind)) {
@@ -104,11 +107,8 @@ float draw_node_editor(FrameContext& fc, UiState& st, const Layout& layout, floa
     else if (node.kind == NodeKind::SoundLockLimit) unit = "百分比（10~100）";
     draw_text(gfx, unit, x, y + 218, 1, palette.text_secondary);
     edit_fields::draw_frame(fc, "pipeline_node_value", RectF(x + 174, y + 210, 120, 30));
-  } else if (node.kind == NodeKind::StopLeigod) {
-    draw_text(gfx, ellipsize("按触发软件匹配并停止其雷神加速；未在加速时跳过", 1, w),
-              x, y + 218, 1, palette.text_secondary);
-  } else if (node.kind == NodeKind::PauseLeigod) {
-    draw_text(gfx, ellipsize("暂停雷神账号时长，并结束当前加速会话", 1, w),
+  } else if (node.kind == NodeKind::PauseLeigod || node.kind == NodeKind::StopLeigod) {
+    draw_text(gfx, ellipsize("暂停雷神账号时长，不主动停止加速", 1, w),
               x, y + 218, 1, palette.text_secondary);
   }
   pipeline_button(fc, node.enabled ? "节点已启用" : "节点已停用", node.enabled ? BtnStyle::Accent : BtnStyle::Subtle,

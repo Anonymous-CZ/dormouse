@@ -34,7 +34,7 @@ const char* node_name(NodeKind kind) {
     case NodeKind::SoundLockLimit: return "sound_lock_limit";
     case NodeKind::RestoreSnapshot: return "restore_snapshot";
     case NodeKind::WaitGameExit: return "wait_game_exit";
-    case NodeKind::StopLeigod: return "stop_leigod";
+    case NodeKind::StopLeigod: return "pause_leigod";
     case NodeKind::PauseLeigod: return "pause_leigod";
     case NodeKind::Unknown: return "unknown";
     case NodeKind::Delay: break;
@@ -52,7 +52,8 @@ NodeKind parse_node(const std::string& value) {
   if (value == "sound_lock_limit") return NodeKind::SoundLockLimit;
   if (value == "restore_snapshot") return NodeKind::RestoreSnapshot;
   if (value == "wait_game_exit") return NodeKind::WaitGameExit;
-  if (value == "stop_leigod") return NodeKind::StopLeigod;
+  // Legacy stop nodes now only pause account billing time.
+  if (value == "stop_leigod") return NodeKind::PauseLeigod;
   if (value == "pause_leigod") return NodeKind::PauseLeigod;
   return NodeKind::Unknown;  // 未知 type 不能静默当 delay
 }
@@ -150,7 +151,7 @@ Pipeline migrate_legacy_profile(const nlohmann::json& item) {
   // 旧程序在目标进程退出、等待 grace 秒后恢复快照，并在退出后按开关停雷神。
   add_node(pipeline, "wait_game_exit", NodeKind::WaitGameExit);
   if (leigod_trigger && read_bool(item, "automationStopLeigod", false)) {
-    add_node(pipeline, "stop_leigod", NodeKind::StopLeigod);
+    add_node(pipeline, "stop_leigod", NodeKind::PauseLeigod);
   }
   add_node(pipeline, "restore_delay", NodeKind::Delay, grace_sec * 1000);
   add_node(pipeline, "restore_snapshot", NodeKind::RestoreSnapshot);

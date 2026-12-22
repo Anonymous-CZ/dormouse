@@ -19,7 +19,7 @@ enum class NodeKind {
   SoundLockLimit,
   RestoreSnapshot,
   WaitGameExit,
-  StopLeigod,
+  StopLeigod,  // Reserved legacy alias, hidden from the editor.
   PauseLeigod,
   Unknown
 };

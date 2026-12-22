@@ -499,7 +499,7 @@ void test_legacy_leigod_migration_without_success_trigger() {
         "legacy leigod migration requires review before enabling");
   CHECK(!has_node(p, NodeKind::StartProgram, 0, "game"),
         "legacy leigod migration no longer auto-launches the game");
-  CHECK(has_node(p, NodeKind::WaitGameExit, 0) && has_node(p, NodeKind::StopLeigod, 0),
+  CHECK(has_node(p, NodeKind::WaitGameExit, 0) && has_node(p, NodeKind::PauseLeigod, 0),
         "legacy leigod migration keeps wait-exit and stop-leigod actions");
   CHECK(automation_pipeline::validate(p, std::vector<std::string>{"game"}).ok,
         "migrated leigod flow is executable after review");
@@ -527,7 +527,7 @@ void test_stored_leigod_pipeline_migrates() {
         "stored leigod pipeline is disabled until user confirms");
   CHECK(!has_node(p, NodeKind::StartProgram, 0, "game") &&
             has_node(p, NodeKind::SetVolume, 60) &&
-            has_node(p, NodeKind::WaitGameExit, 0) && has_node(p, NodeKind::StopLeigod, 0),
+            has_node(p, NodeKind::WaitGameExit, 0) && has_node(p, NodeKind::PauseLeigod, 0),
         "stored migration drops start-game node and keeps the remaining actions");
   CHECK(automation_pipeline::validate(p, std::vector<std::string>{"game"}).ok,
         "stored migrated pipeline validates after review");
@@ -547,13 +547,43 @@ void test_stored_leigod_pipeline_migrates() {
             invalid.pipelines[0].trigger.kind == TriggerKind::Unknown &&
             !automation_pipeline::validate(invalid.pipelines[0]).ok,
         "legacy leigod trigger without target software requires choosing a trigger");
-  CHECK(has_node(invalid.pipelines[0], NodeKind::StopLeigod, 0),
+  CHECK(has_node(invalid.pipelines[0], NodeKind::PauseLeigod, 0),
         "legacy leigod pipeline keeps stop node for the user to reuse");
+}
+
+// Regression: old stop nodes must migrate to account billing pause,
+// without losing node order, IDs, disabled flags, or changing the trigger.
+void test_stop_leigod_alias_migration() {
+  const auto legacy = nlohmann::json::parse(R"json({"pipelines":[{
+    "id":"legacy-stop", "name":"Exit", "enabled":true,
+    "trigger":{"type":"process_exit","programId":"game"},
+    "nodes":[
+      {"id":"stop","type":"stop_leigod","enabled":true},
+      {"id":"disabled","type":"stop_leigod","enabled":false},
+      {"id":"restore","type":"restore_snapshot","enabled":true}
+    ]
+  }]})json");
+  const auto migrated = automation_pipeline::from_json(legacy);
+  CHECK(migrated.pipelines.size() == 1, "keeps old stop pipeline");
+  const auto& p = migrated.pipelines[0];
+  CHECK(p.enabled && p.trigger.kind == TriggerKind::ProcessExit &&
+        p.trigger.program_id == "game", "preserves exit trigger and enabled state");
+  CHECK(p.nodes.size() == 3 && p.nodes[0].id == "stop" &&
+        p.nodes[0].kind == NodeKind::PauseLeigod && p.nodes[0].enabled &&
+        p.nodes[1].id == "disabled" && p.nodes[1].kind == NodeKind::PauseLeigod &&
+        !p.nodes[1].enabled && p.nodes[2].kind == NodeKind::RestoreSnapshot,
+        "migrates all stop nodes preserving order and flags");
+  const auto saved = automation_pipeline::to_json(migrated);
+  const auto reloaded = automation_pipeline::from_json(saved);
+  CHECK(saved.dump().find("stop_leigod") == std::string::npos &&
+        reloaded.pipelines[0].nodes[0].kind == NodeKind::PauseLeigod,
+        "saves and reloads using the unified pause node");
 }
 
 }  // namespace
 
 int main() {
+  test_stop_leigod_alias_migration();
   test_validation();
   test_validation_duplicates_and_node_parameters();
   test_validation_enabled_program_references();
