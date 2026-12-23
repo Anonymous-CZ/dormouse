@@ -96,20 +96,38 @@ void draw_option_row(FrameContext& fc, const OptionRow& row, float x, float y, f
   draw_segmented(fc.gfx(), seg);
 }
 
-void draw_toggle_line(FrameContext& fc, float x, float y, float w, const char* label,
-                      const char* desc, bool on, Cmd cmd) {
+// 一行「标签 + 说明 + 右侧开关」。返回卡片高度，调用方按返回值推进 y。
+//
+// 说明文字必须按「开关左侧可用宽度」折行，并让卡片高度随行数增长：
+// 原先固定 48 高、说明不折行直接整段画出去，长文案会一路画到开关下面被盖住
+// （「框选后在选区内滚动拼接成长图」这一行尤其明显）。
+float draw_toggle_line(FrameContext& fc, float x, float y, float w, const char* label,
+                       const char* desc, bool on, Cmd cmd) {
   const Palette& p = fc.palette();
-  const RectF row(x, y, w, 48.0f);
-  draw_card(fc.gfx(), row);
-  draw_text(fc.gfx(), label, x + 16, y + 4, 0, p.text_primary);
+  const float pad = 16.0f;
+  const float desc_w = std::max(w - pad * 2.0f - kSwitchTrackW - 12.0f, 40.0f);
+  std::vector<std::string> desc_lines;
   if (desc != nullptr && desc[0] != '\0') {
-    draw_text(fc.gfx(), desc, x + 16, y + 24, 5, p.text_tertiary);
+    desc_lines = wrap_text(desc, 5, desc_w, 3);
+  }
+  const float line_h = 16.0f;
+  const float card_h =
+      desc_lines.empty() ? 48.0f
+                         : 24.0f + static_cast<float>(desc_lines.size()) * line_h + 8.0f;
+  const RectF row(x, y, w, card_h);
+  draw_card(fc.gfx(), row);
+  draw_text(fc.gfx(), ellipsize(label, 0, desc_w), x + pad, y + 4, 0, p.text_primary);
+  float dy = y + 24.0f;
+  for (const auto& line : desc_lines) {
+    draw_text(fc.gfx(), line, x + pad, dy, 5, p.text_tertiary);
+    dy += line_h;
   }
   fc.register_hit(row, cmd);
   Switch sw;
   sw.on = on;
-  sw.rect = RectF(x + w - 56, y + 14, kSwitchTrackW, kSwitchTrackH);
+  sw.rect = RectF(x + w - 56, y + (card_h - kSwitchTrackH) * 0.5f, kSwitchTrackW, kSwitchTrackH);
   draw_switch(fc.gfx(), sw, fc.hover_id() == cmd ? BtnState::Hover : BtnState::Normal);
+  return card_h;
 }
 
 // 截图快捷键的一行（与设置页那 4 行同一套交互与视觉，只是动作下标从 4 开始）。
@@ -268,7 +286,8 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
                    : "已启用 · 系统热键已注册（滚轮钩子未装，仅影响滚轮类触发器）";
       status_color = p.accent;
     }
-    draw_text(gfx, ellipsize(status, 5, l_w - 32), l_x + 16, y + 24, 5, status_color);
+    draw_text(gfx, ellipsize(status, 5, l_w - 32 - kSwitchTrackW - 12), l_x + 16, y + 24, 5,
+              status_color);
     fc.register_hit(row, kHotkeyToggleCmd);
     Switch sw;
     sw.on = st.settings.hotkey_enabled;
@@ -439,46 +458,47 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
               y + 8.0f, 6, p.text_primary, true, 28.0f);
     y += 52;
   }
-  draw_toggle_line(fc, l_x, y, l_w, "复制到剪贴板时同时另存文件",
-                   "开启后每次复制都会按上面的目录与模板落盘一份", sc.also_save,
-                   screenshot_page_cmd(kShotSlotAlsoSave));
-  y += 56;
+  y += draw_toggle_line(fc, l_x, y, l_w, "复制到剪贴板时同时另存文件",
+                        "开启后每次复制都会按上面的目录与模板落盘一份", sc.also_save,
+                        screenshot_page_cmd(kShotSlotAlsoSave)) +
+       8;
   y += 8;
 
   // ── 行为 ──
   draw_text(gfx, "行为", l_x, y, 2, p.text_primary);
   y += 28;
-  draw_toggle_line(fc, l_x, y, l_w, "有选区时退出需确认",
-                   "按 Esc 或点关闭时，若还没复制/保存会先问一次", sc.exit_ask,
-                   screenshot_page_cmd(kShotSlotExitAsk));
-  y += 56;
-  draw_toggle_line(fc, l_x, y, l_w, "框选后在选区内滚动拼接成长图",
-                   "框好选区后，把光标放在选区里滚动滚轮即进入长截图拼接，"
-                   "Enter 复制 / Ctrl+S 保存为 / Ctrl+T 贴图 / Esc 取消；不滚动就是普通截图",
-                   sc.long_on_scroll, screenshot_page_cmd(kShotSlotLongOnScroll));
-  y += 56;
-  draw_toggle_line(fc, l_x, y, l_w, "长截图检测顶部固定区",
-                   "页面滚动时固定在顶部的表头 / 工具条不再被重复拼进长图"
-                   "（固定侧栏见下一项）",
-                   sc.stitch_sticky_top, screenshot_page_cmd(kShotSlotStitchSticky));
-  y += 56;
-  draw_toggle_line(fc, l_x, y, l_w, "长截图继承左右侧栏",
-                   "把每行最左 / 最右的一窄条统一成首帧的样子，"
-                   "避免侧栏高亮或独立滚动污染长图（默认关闭）",
-                   sc.stitch_side_fixed, screenshot_page_cmd(kShotSlotStitchSide));
-  y += 56;
-  draw_toggle_line(fc, l_x, y, l_w, "全屏程序在前台时让出热键",
-                   "看视频 / 玩游戏时按截图键不会打断（默认关闭）", sc.block_fullscreen,
-                   screenshot_page_cmd(kShotSlotBlockFullscreen));
-  y += 56;
-  draw_toggle_line(fc, l_x, y, l_w, "贴图恒置顶",
-                   "关闭后新贴图不置顶，仍可右键单张切换", sc.pin_top,
-                   screenshot_page_cmd(kShotSlotPinTop));
-  y += 56;
-  draw_toggle_line(fc, l_x, y, l_w, "贴图显示边框",
-                   "鼠标移到贴图上时画一圈高亮边框（关闭后贴图完全干净）", sc.pin_border,
-                   screenshot_page_cmd(kShotSlotPinBorder));
-  y += 56;
+  y += draw_toggle_line(fc, l_x, y, l_w, "有选区时退出需确认",
+                        "按 Esc 或点关闭时，若还没复制/保存会先问一次", sc.exit_ask,
+                        screenshot_page_cmd(kShotSlotExitAsk)) +
+       8;
+  y += draw_toggle_line(
+           fc, l_x, y, l_w, "框选后在选区内滚动拼接成长图",
+           "框好选区后，把光标放在选区里滚动滚轮即进入长截图拼接，"
+           "Enter 复制 / Ctrl+S 保存为 / Ctrl+T 贴图 / Esc 取消；不滚动就是普通截图",
+           sc.long_on_scroll, screenshot_page_cmd(kShotSlotLongOnScroll)) +
+       8;
+  y += draw_toggle_line(fc, l_x, y, l_w, "长截图检测顶部固定区",
+                        "页面滚动时固定在顶部的表头 / 工具条不再被重复拼进长图"
+                        "（固定侧栏见下一项）",
+                        sc.stitch_sticky_top, screenshot_page_cmd(kShotSlotStitchSticky)) +
+       8;
+  y += draw_toggle_line(fc, l_x, y, l_w, "长截图继承左右侧栏",
+                        "把每行最左 / 最右的一窄条统一成首帧的样子，"
+                        "避免侧栏高亮或独立滚动污染长图（默认关闭）",
+                        sc.stitch_side_fixed, screenshot_page_cmd(kShotSlotStitchSide)) +
+       8;
+  y += draw_toggle_line(fc, l_x, y, l_w, "全屏程序在前台时让出热键",
+                        "看视频 / 玩游戏时按截图键不会打断（默认关闭）", sc.block_fullscreen,
+                        screenshot_page_cmd(kShotSlotBlockFullscreen)) +
+       8;
+  y += draw_toggle_line(fc, l_x, y, l_w, "贴图恒置顶",
+                        "关闭后新贴图不置顶，仍可右键单张切换", sc.pin_top,
+                        screenshot_page_cmd(kShotSlotPinTop)) +
+       8;
+  y += draw_toggle_line(fc, l_x, y, l_w, "贴图显示边框",
+                        "鼠标移到贴图上时画一圈高亮边框（关闭后贴图完全干净）", sc.pin_border,
+                        screenshot_page_cmd(kShotSlotPinBorder)) +
+       8;
   {
     const RectF card(l_x, y, l_w, 56.0f);
     draw_card(gfx, card);
