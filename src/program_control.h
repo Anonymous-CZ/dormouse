@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -59,6 +60,10 @@ class WindowsProcessApi final : public ProcessApi {
   // 不能要求窗口标题：标题会随游戏阶段变化，后台进程没有窗口，填错或过期的标题
   // 曾让 PUBG 这类进程永远监听不到。
   std::vector<DWORD> find_processes(const program_store::ProgramProfile& profile);
+  // 一轮监听共享一次进程快照；每项结果对应 profiles 的同一位置。
+  // 快照失败返回 nullopt，调用方保留旧状态，不能把读取失败当成软件退出。
+  std::optional<std::vector<bool>> observe_processes(
+      const std::vector<program_store::ProgramProfile>& profiles);
   // 进程名 + 可选窗口标题，用于关闭软件时定位目标窗口。
   std::vector<DWORD> find_matching(const program_store::ProgramProfile& profile) override;
   std::vector<DWORD> windowed_pids(const std::vector<DWORD>& pids) override;

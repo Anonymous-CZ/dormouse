@@ -2558,6 +2558,7 @@ int run(GuiContext ctx) {
     runtime::claim_event = nullptr;
   }
   updater::stop_worker();  // 下载在数据块之间检查停止标志，join 不会长时间阻塞
+  pipeline_host::stop_process_probe();
   pipeline_host::stop();   // 先于 sound_lock / display_host：执行器可能还在写系统设置
   handle_pipeline_result(false);  // 消息循环已停止，但实际已发生的动作仍需落地
   settings_host::flush_persist(g_ui);

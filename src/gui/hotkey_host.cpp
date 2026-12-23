@@ -2,6 +2,7 @@
 #include "gui/hotkey_host.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>  // 显式包含：MSVC 由别的头间接带入，MinGW 不带（不能靠运气）
 #include <cstdio>
 #include <mutex>
@@ -9,11 +10,17 @@
 #include <vector>
 
 #include "gui/debug_log.h"
+#include "gui/async_log_queue.h"
 
 namespace gui::hotkey_host {
 namespace {
 
 namespace hm = hotkey_math;
+
+// 仅键盘钩子安装期间运行；回调只尝试入队，文件路径解析、日志锁与写盘都在 worker。
+debug_log::AsyncWriter g_diagnostic_log([](const std::wstring& file_name, const std::string& record) {
+  debug_log::append_record_to_path(config_store::data_file_path(file_name.c_str()), record);
+});
 
 // 与 hotkey_math 自带的 VK 常量对拍。两份定义一旦漂移，表现是「用户按下Alt 录不进、
 // 设置页却显示 Alt」，从界面上几乎看不出 —— 所以在唯一同时用到两者的翻译单元里钉死。
@@ -72,8 +79,7 @@ struct HotkeyState {
   std::atomic<int64_t> last_post_ms{0};
   // 诊断日志闸门（3.40.10）：只在按到「已配置热键的主键」时记一行，长按自动重复只记
   // 第一次。仅钩子线程读写，不需要原子量。
-  int last_logged_vk = 0;
-  int64_t last_logged_ms = 0;
+  std::array<bool, 256> diagnostic_key_down{};
 
   // ── 线程与句柄。**只有钩子线程碰 HHOOK**，因此它们不需要原子量也不需要锁；
   //    需要跨线程读的「是否已挂载」用下面两个 published_* 原子量发布出去。
@@ -413,7 +419,9 @@ LRESULT CALLBACK keyboard_hook_proc(int code, WPARAM wparam, LPARAM lparam) {
     if (is_up) {
       // 抬起：只处理「上一次确实被我们吞掉的键」（KEYUP 与 SYSKEYUP 都要认 ——
       // 带 Alt 的组合键抬起时消息是 WM_SYSKEYUP）。
-      g.last_logged_vk = 0;  // 下一次按下同一主键还要记一行
+      if (vk >= 0 && vk < static_cast<int>(g.diagnostic_key_down.size())) {
+        g.diagnostic_key_down[static_cast<std::size_t>(vk)] = false;
+      }
       const uint32_t sw = g.swallowed_key.load(std::memory_order_relaxed);
       if (sw != 0 && static_cast<int>(sw & 0xFFFFu) == vk) {
         g.swallowed_key.store(0, std::memory_order_relaxed);
@@ -436,18 +444,17 @@ LRESULT CALLBACK keyboard_hook_proc(int code, WPARAM wparam, LPARAM lparam) {
       for (int i = 0; i < hm::kActionCount; ++i) {
         configured[i] = hm::unpack(g.packed[i].load(std::memory_order_relaxed));
       }
-      const int64_t log_now = static_cast<int64_t>(::GetTickCount64());
-      if (hm::key_is_diagnostic_candidate(configured, vk) &&
-          (g.last_logged_vk != vk || log_now - g.last_logged_ms >= 1000)) {
-        g.last_logged_vk = vk;
-        g.last_logged_ms = log_now;
+      if (vk >= 0 && vk < static_cast<int>(g.diagnostic_key_down.size()) &&
+          hm::key_is_diagnostic_candidate(configured, vk) &&
+          !g.diagnostic_key_down[static_cast<std::size_t>(vk)]) {
+        g.diagnostic_key_down[static_cast<std::size_t>(vk)] = true;
         char line[160] = {0};
         std::snprintf(line, sizeof(line),
                       "key vk=0x%02X mods=0x%02X live=0x%02X sample=0x%02X elev=%d",
                       static_cast<unsigned>(vk), static_cast<unsigned>(mods),
                       static_cast<unsigned>(g.live_mods.load(std::memory_order_relaxed)),
                       static_cast<unsigned>(sample_mods_impl()), foreground_is_elevated() ? 1 : 0);
-        debug_log::append(L"screenshot.log", line);
+        g_diagnostic_log.try_append(L"screenshot.log", debug_log::make_record(line));
       }
     }
     for (int i = 0; i < hm::kActionCount; ++i) {
@@ -500,6 +507,8 @@ void sync_hooks() {
   }
 
   if (want.keyboard && g.keyboard_hook == nullptr) {
+    g.diagnostic_key_down.fill(false);
+    g_diagnostic_log.start();
     // 装钩（或每次重装）都把自记账清零：装钩这一刻之前的按键我们没看见，
     // 留着上一次会话的残留位就会变成「Alt 永远按着」（3.23.3 修的就是这个）。
     g.live_mods.store(0, std::memory_order_relaxed);
@@ -509,6 +518,7 @@ void sync_hooks() {
         SetWindowsHookExW(WH_KEYBOARD_LL, keyboard_hook_proc, GetModuleHandleW(nullptr), 0);
     if (g.keyboard_hook == nullptr) {
       set_last_error(GetLastError());
+      g_diagnostic_log.stop();
     } else {
       std::lock_guard<std::mutex> lock(g.error_mutex);
       g.last_error.clear();
@@ -517,6 +527,7 @@ void sync_hooks() {
   } else if (!want.keyboard && g.keyboard_hook != nullptr) {
     UnhookWindowsHookEx(g.keyboard_hook);
     g.keyboard_hook = nullptr;
+    g_diagnostic_log.stop();
   }
 
   g.published_mouse_installed.store(g.mouse_hook != nullptr, std::memory_order_relaxed);
@@ -540,6 +551,7 @@ void uninstall_all() {
   }
   g.published_mouse_installed.store(false, std::memory_order_relaxed);
   g.published_keyboard_installed.store(false, std::memory_order_relaxed);
+  g_diagnostic_log.stop();
 }
 
 void hook_thread_main(HANDLE ready) {

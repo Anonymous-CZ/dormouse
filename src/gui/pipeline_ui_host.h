@@ -21,6 +21,8 @@ void init(UiState& st, const nlohmann::json& settings);
 bool persist(UiState& st);
 // 每拍心跳：做软件进程边沿判定 + 消费雷神成功事件，然后对命中的流水线发起 trigger。
 void tick(UiState& st);
+// UI 心跳停止后先结束采样线程，不能把未完成采样留到静态对象析构阶段。
+void stop_process_probe();
 // 手动运行一条已保存流水线（更新 run 状态，返回入队结果）。
 TriggerResult trigger_pipeline(UiState& st, const std::string& pipeline_id);
 // 消费一条 worker 结果：更新运行摘要，软件启停结果交回 program_host 记账。

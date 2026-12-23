@@ -151,6 +151,19 @@ void test_process_liveness_ignores_window_title() {
         "process liveness matching ignores a stale window title");
   CHECK(api.find_matching(profile).empty(),
         "window-title filtering still applies when locating close targets");
+
+  // 多目标共用一次快照，结果与输入一一对应；重复名、EXE 文件名回退与失效窗口标题
+  // 都不能改变启动/退出监听的进程名语义，也不能把目标配置顺序打乱。
+  auto fallback = profile;
+  fallback.process_name.clear();
+  fallback.executable_path = module_path;
+  auto absent = profile;
+  absent.process_name = "dormouse-nonexistent-process-for-test.exe";
+  const auto observed = api.observe_processes({profile, absent, fallback, profile});
+  CHECK(observed && *observed == std::vector<bool>({true, false, true, true}),
+        "batch snapshot preserves duplicates, fallback names and profile order");
+  const auto empty = api.observe_processes({});
+  CHECK(empty && empty->empty(), "no profiles need no process enumeration");
 }
 
 }  // namespace

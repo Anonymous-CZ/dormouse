@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace screenshot::stitch {
@@ -38,6 +39,77 @@ namespace screenshot::stitch {
 inline constexpr int kStrips = 8;          // 每行水平分块数
 inline constexpr int kMaxRows = 32000;    // 长图最大行数
 inline constexpr int kMaxPixels = 40000000; // 长图最大像素（160MB @32bpp）
+
+// 画布按行分块：每块至多 64 行 / 1MiB，最后一块精确截到 max_rows。
+// 不能用 vector::resize 模拟容量封顶：MSVC 仍会按 1.5 倍分配 capacity，且迁移时
+// 旧、新整张画布同时存活。分块只申请新增行，旧像素地址不变，也不需要复制历史画布。
+// 对外只提供行地址与批量拷贝，禁止把分块画布误当成连续内存。
+class RowCanvas {
+ public:
+  void reset(int width, int max_rows) {
+    clear();
+    width_ = width;
+    max_rows_ = max_rows;
+    block_rows_ = std::max(1, std::min(64, (256 * 1024) / width));
+    blocks_.reserve(static_cast<std::size_t>((max_rows + block_rows_ - 1) / block_rows_));
+  }
+
+  bool ensure_rows(int rows) {
+    if (rows < 0 || rows > max_rows_ || width_ <= 0) return false;
+    while (allocated_rows_ < rows) {
+      const int count = std::min(block_rows_, max_rows_ - allocated_rows_);
+      auto block = std::make_unique<uint32_t[]>(static_cast<std::size_t>(count) * width_);
+      blocks_.push_back(std::move(block));
+      allocated_rows_ += count;
+    }
+    return true;
+  }
+
+  uint32_t* row_data(int row) {
+    return blocks_[static_cast<std::size_t>(row / block_rows_)].get() +
+           static_cast<std::size_t>(row % block_rows_) * width_;
+  }
+  const uint32_t* row_data(int row) const {
+    return blocks_[static_cast<std::size_t>(row / block_rows_)].get() +
+           static_cast<std::size_t>(row % block_rows_) * width_;
+  }
+
+  void write_rows(int row, const uint32_t* source, int count) {
+    while (count > 0) {
+      const int n = std::min(count, block_rows_ - row % block_rows_);
+      const std::size_t pixels = static_cast<std::size_t>(n) * width_;
+      std::memcpy(row_data(row), source, pixels * sizeof(uint32_t));
+      source += pixels;
+      row += n;
+      count -= n;
+    }
+  }
+
+  void copy_rows_to(uint32_t* target, int count) const {
+    for (int row = 0; row < count;) {
+      const int n = std::min(count - row, block_rows_);
+      const std::size_t pixels = static_cast<std::size_t>(n) * width_;
+      std::memcpy(target, row_data(row), pixels * sizeof(uint32_t));
+      target += pixels;
+      row += n;
+    }
+  }
+
+  std::size_t size() const { return static_cast<std::size_t>(allocated_rows_) * width_; }
+  std::size_t capacity() const { return size(); }
+  bool empty() const { return allocated_rows_ == 0; }
+  void clear() {
+    std::vector<std::unique_ptr<uint32_t[]>>().swap(blocks_);
+    width_ = max_rows_ = allocated_rows_ = 0;
+  }
+
+ private:
+  int width_ = 0;
+  int max_rows_ = 0;
+  int block_rows_ = 1;
+  int allocated_rows_ = 0;
+  std::vector<std::unique_ptr<uint32_t[]>> blocks_;
+};
 
 // 一行的哈希槽：key=0 表示空闲（真实哈希经 +1 偏移后永不为 0）。
 struct Slot {
@@ -63,7 +135,7 @@ struct State {
   // 左右侧栏继承（3.34.0，设置页开关，默认关）：追加行的边距列统一成画布首行。
   bool side_fixed = false;
 
-  std::vector<uint32_t> canvas;  // rows * w，BGRA
+  RowCanvas canvas;             // 分块 BGRA，读取用 row_data，输出用 copy_rows_to
   std::vector<uint32_t> chash;   // rows * kStrips，画布行哈希
   std::vector<uint32_t> fhash;   // h * kStrips，当前帧哈希
   std::vector<uint32_t> phash;   // h * kStrips，上一帧哈希
@@ -92,7 +164,7 @@ inline bool start(State& st, int w, int h) {
   // 画布按需增长（3.40.10）：原来 start() 就 assign(max_rows * w) 一次性提交最多
   // kMaxPixels(4000 万像素)=160MB 私有内存 —— 绝大多数会话只拼出几屏，却在开始时
   // 就吃满峰值（Argus 实测 126.8 MiB）。这里只清空旧会话，真正的扩容在 append()。
-  std::vector<uint32_t>().swap(st.canvas);
+  st.canvas.reset(w, st.max_rows);
   st.chash.assign(static_cast<std::size_t>(st.max_rows) * kStrips, 0);
   st.fhash.assign(static_cast<std::size_t>(h) * kStrips, 0);
   st.phash.assign(static_cast<std::size_t>(h) * kStrips, 0);
@@ -102,35 +174,20 @@ inline bool start(State& st, int w, int h) {
   return true;
 }
 
-// 保证画布至少容纳 need_rows 行（3.40.10）。按当前容量翻倍增长，到 max_rows 封顶：
-// 增长次数 O(log n)，最坏只比实际用量多一倍，不再一上来就按最大长图提交内存。
+// 保证画布至少容纳 need_rows 行；分块增长不搬移旧像素，实际分配不超过 max_rows。
 inline bool ensure_canvas_rows(State& st, int need_rows) {
-  if (need_rows <= 0) return true;
-  if (need_rows > st.max_rows) return false;
-  const std::size_t w = static_cast<std::size_t>(st.w);
-  const std::size_t need = static_cast<std::size_t>(need_rows) * w;
-  if (need <= st.canvas.size()) return true;
-  const std::size_t max_pixels = static_cast<std::size_t>(st.max_rows) * w;
-  std::size_t target = st.canvas.size();
-  if (target == 0) {
-    target = static_cast<std::size_t>(std::min(st.max_rows, std::max(st.h, 64))) * w;
-  }
-  while (target < need && target < max_pixels) {
-    target = (target >= max_pixels / 2) ? max_pixels : target * 2;
-  }
-  st.canvas.resize(std::min(target, max_pixels), 0);
-  return st.canvas.size() >= need;
+  return st.canvas.ensure_rows(need_rows);
 }
 
 inline void free_all(State& st) {
   st.canvas.clear();
-  st.canvas.shrink_to_fit();
   st.chash.clear();
   st.chash.shrink_to_fit();
   st.fhash.clear();
   st.fhash.shrink_to_fit();
   st.phash.clear();
   st.phash.shrink_to_fit();
+  std::vector<uint32_t>().swap(st.last_frame);
   st.table.clear();
   st.table.shrink_to_fit();
   st.vote.clear();
@@ -276,9 +333,9 @@ inline void inherit_sides(State& st, int from_row) {
   if (!st.side_fixed || st.x0 <= 0 || st.rows <= 1) return;
   const std::size_t w = static_cast<std::size_t>(st.w);
   const std::size_t nx = static_cast<std::size_t>(st.x0);
-  const uint32_t* top = st.canvas.data();
+  const uint32_t* top = st.canvas.row_data(0);
   for (int r = std::max(from_row, 1); r < st.rows; ++r) {
-    uint32_t* row = st.canvas.data() + static_cast<std::size_t>(r) * w;
+    uint32_t* row = st.canvas.row_data(r);
     std::memcpy(row, top, nx * sizeof(uint32_t));
     std::memcpy(row + w - nx, top + w - nx, nx * sizeof(uint32_t));
   }
@@ -291,8 +348,7 @@ inline void append(State& st, const uint32_t* frame, int y, int n) {
   if (!ensure_canvas_rows(st, st.rows + n)) return;
   const int from_row = st.rows;
   const std::size_t row = static_cast<std::size_t>(st.w);
-  std::memcpy(st.canvas.data() + static_cast<std::size_t>(st.rows) * row,
-              frame + static_cast<std::size_t>(y) * row, n * row * sizeof(uint32_t));
+  st.canvas.write_rows(st.rows, frame + static_cast<std::size_t>(y) * row, n);
   std::memcpy(st.chash.data() + static_cast<std::size_t>(st.rows) * kStrips,
               st.fhash.data() + static_cast<std::size_t>(y) * kStrips,
               static_cast<std::size_t>(n) * kStrips * sizeof(uint32_t));

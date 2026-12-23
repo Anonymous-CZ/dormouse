@@ -452,7 +452,8 @@ add_executable(test_automation_pipeline_store
   src/automation_pipeline_store.cpp
 )
 add_executable(test_pipeline_execution test/test_pipeline_execution.cpp)
-target_include_directories(test_pipeline_execution PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(test_pipeline_execution PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 if(MSVC)
   target_compile_options(test_pipeline_execution PRIVATE /W4 /utf-8)
 else()
@@ -1132,7 +1133,7 @@ endif()
 
 # 诊断日志单测：钉死 append 只追加本次一行、不整文件重写，以及超过 256KB 清空重来。
 # 旧实现每行一次「读全文 → 写临时文件 → 原子替换」，热键诊断把磁盘写放大到 ~300MB/天；
-# 回潮时功能表面正常，只有磁盘写计数能看出来，所以用临时文件直接断言内容与大小。
+# 回潮时功能表面正常，所以同时断言文件身份与 IO 写入量，以及异步队列的背压与排空。
 add_executable(test_debug_log
   test/test_debug_log.cpp
 )

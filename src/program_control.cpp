@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <memory>
 #include <set>
 #include <thread>
 
@@ -148,6 +149,51 @@ std::vector<DWORD> WindowsProcessApi::find_matching(const program_store::Program
 std::vector<DWORD> WindowsProcessApi::find_processes(
     const program_store::ProgramProfile& profile) {
   return matching_roots(profile);
+}
+
+std::optional<std::vector<bool>> WindowsProcessApi::observe_processes(
+    const std::vector<program_store::ProgramProfile>& profiles) {
+  std::vector<bool> alive(profiles.size(), false);
+  if (profiles.empty()) return alive;
+  struct IgnoreCase {
+    bool operator()(const std::wstring& a, const std::wstring& b) const {
+      return _wcsicmp(a.c_str(), b.c_str()) < 0;
+    }
+  };
+  // 目标名只转换一次；不再对每个系统进程重复构造 filesystem::path / 转 UTF-8。
+  std::vector<std::wstring> expected;
+  expected.reserve(profiles.size());
+  for (const auto& profile : profiles) {
+    if (profile.process_name.empty()) {
+      expected.push_back(std::filesystem::path(profile.executable_path).filename().wstring());
+      continue;
+    }
+    const int length = MultiByteToWideChar(CP_UTF8, 0, profile.process_name.c_str(), -1, nullptr, 0);
+    std::wstring name(length > 1 ? static_cast<std::size_t>(length) : 0, L'\0');
+    if (!name.empty()) {
+      MultiByteToWideChar(CP_UTF8, 0, profile.process_name.c_str(), -1, name.data(), length);
+      name.pop_back();
+    }
+    expected.push_back(std::move(name));
+  }
+  struct CloseSnapshot {
+    void operator()(void* handle) const { CloseHandle(handle); }
+  };
+  const HANDLE raw = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (raw == INVALID_HANDLE_VALUE) return std::nullopt;
+  const std::unique_ptr<void, CloseSnapshot> snapshot(raw);
+  PROCESSENTRY32W entry{};
+  entry.dwSize = sizeof(entry);
+  if (!Process32FirstW(snapshot.get(), &entry)) return std::nullopt;
+  std::set<std::wstring, IgnoreCase> running_names;
+  do {
+    running_names.emplace(entry.szExeFile);
+  } while (Process32NextW(snapshot.get(), &entry));
+  if (GetLastError() != ERROR_NO_MORE_FILES) return std::nullopt;
+  for (std::size_t i = 0; i < expected.size(); ++i) {
+    alive[i] = !expected[i].empty() && running_names.find(expected[i]) != running_names.end();
+  }
+  return alive;
 }
 
 std::vector<DWORD> WindowsProcessApi::windowed_pids(const std::vector<DWORD>& pids) {

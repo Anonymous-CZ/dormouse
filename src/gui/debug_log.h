@@ -41,9 +41,7 @@ inline constexpr uint64_t kMaxLogBytes = 256u * 1024u;
 // FILE_APPEND_DATA 让每次 WriteFile 由系统原子地落到 EOF（只开 FILE_APPEND_DATA，不能再带
 // GENERIC_WRITE —— 带 GENERIC_WRITE 时文件指针初始为 0，WriteFile 会从文件头覆盖而不是追加）。
 // 超过上限时另开一个 GENERIC_WRITE 句柄截断：FILE_APPEND_DATA 句柄没有 SetEndOfFile 权限。
-inline void append_line_to_path(const std::wstring& path, const std::string& line) {
-  if (path.empty()) return;
-
+inline std::string make_record(const std::string& line) {
   SYSTEMTIME st{};
   ::GetLocalTime(&st);
   char ts[40] = {0};
@@ -54,7 +52,12 @@ inline void append_line_to_path(const std::wstring& path, const std::string& lin
   record += ts;
   record += line;
   record += "\r\n";
+  return record;
+}
 
+// 异步队列也使用事件发生时已生成的时间戳，不能把落盘时间误当成按键时间。
+inline void append_record_to_path(const std::wstring& path, const std::string& record) {
+  if (path.empty()) return;
   // 进程内串行化「判超限 → 截断 → 追加」：并发线程不会在截断与新写入之间互相抹掉。
   static std::mutex append_mutex;
   std::lock_guard<std::mutex> lock(append_mutex);
@@ -79,6 +82,10 @@ inline void append_line_to_path(const std::wstring& path, const std::string& lin
   DWORD written = 0;
   ::WriteFile(file, record.data(), static_cast<DWORD>(record.size()), &written, nullptr);
   ::CloseHandle(file);
+}
+
+inline void append_line_to_path(const std::wstring& path, const std::string& line) {
+  append_record_to_path(path, make_record(line));
 }
 
 inline void append(const wchar_t* file_name, const std::string& line) {

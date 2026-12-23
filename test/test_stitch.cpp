@@ -121,7 +121,7 @@ void test_start() {
 }
 
 // 长截图内存峰值（3.40.10）：原来 start() 直接 assign(max_rows * w)，1920 宽时一上来
-// 就提交 4000 万像素（160MB）。改成按需翻倍增长后，前几屏只占已用行数的那部分内存，
+// 就提交 4000 万像素（160MB）。改成按行分块增长后，前几屏只占已用行数的那部分内存，
 // 而且每次扩容后画布都必须覆盖已提交的 rows（否则 append 会越界写）。
 void test_canvas_grows_on_demand() {
   const int W = 64, H = 32;
@@ -148,6 +148,45 @@ void test_canvas_grows_on_demand() {
         "少量滚动仍不按 max_rows 上限分配");
 }
 
+// 防止画布封顶时 vector 额外放大 capacity、搬移旧像素造成双份峰值。
+// 使用 1920 宽的真实上限，并检查跨 64 行块边界的读写和最终图像逐像素一致。
+void test_canvas_blocks_keep_addresses_and_limit() {
+  const int W = 1920, H = 1080;
+  st::State s;
+  st::start(s, W, H);
+  CHECK(st::ensure_canvas_rows(s, 1), "首行分配成功");
+  uint32_t* first = s.canvas.row_data(0);
+  first[0] = 0x12345678;
+  for (int rows = H; rows < s.max_rows; rows += H) {
+    CHECK(st::ensure_canvas_rows(s, rows), "分块扩容成功");
+    CHECK(s.canvas.row_data(0) == first && first[0] == 0x12345678,
+          "扩容不迁移旧像素或破坏原内容");
+    CHECK(s.canvas.capacity() <= static_cast<std::size_t>(s.max_rows) * W,
+          "实际容量不能被 STL 几何增长放大到上限之外");
+    CHECK(s.canvas.capacity() < static_cast<std::size_t>(rows + 64) * W,
+          "只多分配不足一块，不能按整张画布翻倍");
+  }
+  CHECK(st::ensure_canvas_rows(s, s.max_rows), "最后一块扩到精确上限");
+  CHECK(s.canvas.capacity() == static_cast<std::size_t>(s.max_rows) * W,
+        "不整除块高时最后一块也不能超过像素上限");
+  CHECK(!st::ensure_canvas_rows(s, s.max_rows + 1), "超限请求被拒绝");
+
+  std::vector<uint32_t> source(static_cast<std::size_t>(130) * W);
+  for (std::size_t i = 0; i < source.size(); ++i) source[i] = static_cast<uint32_t>(i + 1);
+  s.canvas.write_rows(0, source.data(), 130);
+  std::vector<uint32_t> copied(source.size());
+  s.canvas.copy_rows_to(copied.data(), 130);
+  CHECK(copied == source, "跨两个块边界的输出逐像素保持一致");
+  s.canvas.write_rows(63, source.data(), 65);
+  CHECK(std::equal(source.begin(), source.begin() + W, s.canvas.row_data(63)),
+        "非块起点写入保持正确");
+  CHECK(std::equal(source.begin() + 64 * W, source.begin() + 65 * W, s.canvas.row_data(127)),
+        "跨块写入末行保持正确");
+  st::free_all(s);
+  CHECK(s.canvas.capacity() == 0 && s.last_frame.capacity() == 0,
+        "结束会话释放画布和最近一帧，不能把截图内存带回托盘");
+}
+
 // ───────────────────────── 哈希 ─────────────────────────
 
 void test_strip_hash() {
@@ -171,7 +210,9 @@ void test_first_frame_and_dedup() {
   const std::vector<uint32_t> f0 = p.frame(0);
   CHECK(st::stitch_frame(s, f0.data()), "第一帧入画布");
   CHECK(s.rows == 48, "画布 = 选区高");
-  CHECK(std::equal(f0.begin(), f0.end(), s.canvas.begin()), "画布像素 = 第一帧");
+  std::vector<uint32_t> copied(f0.size());
+  s.canvas.copy_rows_to(copied.data(), s.rows);
+  CHECK(copied == f0, "画布像素 = 第一帧");
 
   CHECK(!st::stitch_frame(s, f0.data()), "静止帧整帧跳过（页面没动）");
   CHECK(s.rows == 48, "去重不改变画布");
@@ -208,7 +249,7 @@ void test_scroll_stitch() {
   bool seamless = true;
   for (int y = 0; y < s.rows; ++y) {
     const uint32_t* expect = p.px.data() + static_cast<std::size_t>(y) * W;
-    const uint32_t* got = s.canvas.data() + static_cast<std::size_t>(y) * W;
+    const uint32_t* got = s.canvas.row_data(y);
     for (int x = 0; x < W; ++x) {
       if (expect[x] != got[x]) {
         seamless = false;
@@ -311,7 +352,7 @@ void test_relocate_after_lost() {
   bool seamless = true;
   for (int y = 0; y < s.rows; ++y) {
     const uint32_t* expect = p.px.data() + static_cast<std::size_t>(y) * W;
-    const uint32_t* got = s.canvas.data() + static_cast<std::size_t>(y) * W;
+    const uint32_t* got = s.canvas.row_data(y);
     for (int x = 0; x < W; ++x) seamless = seamless && expect[x] == got[x];
   }
   CHECK(seamless, "重定位后长图依旧连续（无重复无错位）");
@@ -385,7 +426,7 @@ void test_sticky_header() {
   // 表头只出现在画布顶部：其余任何一行都不得与表头某行完全相同。
   bool dup = false;
   for (int y = HEAD; y < s.rows && !dup; ++y) {
-    const uint32_t* row = s.canvas.data() + static_cast<std::size_t>(y) * W;
+    const uint32_t* row = s.canvas.row_data(y);
     for (int b = 0; b < HEAD && !dup; ++b) {
       const uint32_t* bar = p.bar.data() + static_cast<std::size_t>(b) * W;
       dup = std::equal(row, row + W, bar);
@@ -396,7 +437,7 @@ void test_sticky_header() {
   bool seamless = true;
   for (int y = HEAD; y < s.rows; ++y) {
     const uint32_t* expect = p.px.data() + static_cast<std::size_t>(y - HEAD) * W;
-    const uint32_t* got = s.canvas.data() + static_cast<std::size_t>(y) * W;
+    const uint32_t* got = s.canvas.row_data(y);
     for (int x = 0; x < W; ++x) seamless = seamless && expect[x] == got[x];
   }
   CHECK(seamless, "表头以下的正文与页面逐行一致（无重复、无错位）");
@@ -505,9 +546,9 @@ void test_side_fixed() {
   CHECK(s.rows == H + 64, "侧栏继承不改变画布行数");
 
   bool same_sides = true;
-  const uint32_t* top = s.canvas.data();
+  const uint32_t* top = s.canvas.row_data(0);
   for (int y = 1; y < s.rows; ++y) {
-    const uint32_t* row = s.canvas.data() + static_cast<std::size_t>(y) * W;
+    const uint32_t* row = s.canvas.row_data(y);
     for (int x = 0; x < s.x0; ++x) {
       same_sides = same_sides && row[x] == top[x] && row[W - 1 - x] == top[W - 1 - x];
     }
@@ -519,10 +560,10 @@ void test_side_fixed() {
   off.side_fixed = false;
   st::stitch_frame(off, p.frame(0).data());
   for (int d = 8; d <= 64; d += 8) st::stitch_frame(off, p.frame(d).data());
-  const uint32_t* otop = off.canvas.data();
+  const uint32_t* otop = off.canvas.row_data(0);
   bool differs = false;
   for (int y = H; y < off.rows && !differs; ++y) {
-    const uint32_t* row = off.canvas.data() + static_cast<std::size_t>(y) * W;
+    const uint32_t* row = off.canvas.row_data(y);
     for (int x = 0; x < off.x0; ++x) differs = differs || row[x] != otop[x];
   }
   CHECK(differs, "关闭侧栏继承：追加行保留这一帧自己的边距像素（对照）");
@@ -564,6 +605,7 @@ int main() {
   };
   run("test_start", test_start);
   run("test_canvas_grows_on_demand", test_canvas_grows_on_demand);
+  run("test_canvas_blocks_keep_addresses_and_limit", test_canvas_blocks_keep_addresses_and_limit);
   run("test_strip_hash", test_strip_hash);
   run("test_first_frame_and_dedup", test_first_frame_and_dedup);
   run("test_scroll_stitch", test_scroll_stitch);

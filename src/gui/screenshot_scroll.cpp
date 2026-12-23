@@ -358,7 +358,7 @@ void thumb_update() {
       const int xb = std::min((x + 1) * w / tw, w);
       unsigned long long r = 0, gg = 0, b = 0, n = 0;
       for (int y = y0; y < y1; ++y) {
-        const uint32_t* p = g.st.canvas.data() + static_cast<std::size_t>(y) * w;
+        const uint32_t* p = g.st.canvas.row_data(y);
         for (int i = xa; i < xb; ++i) {
           const uint32_t v = p[i];
           r += v >> 16 & 255;
@@ -893,6 +893,13 @@ void tick() {
 // 收尾只认 frame：它的 WM_DESTROY 会连带销毁 bar / view（见 scroll_proc）。
 // 曾经这里只销毁 frame 而把 bar / view 的句柄直接置空 —— 结果每次会话结束都会在屏幕上
 // 留下一块「已拼接 N 行」的提示条和一个缩略图条，永久不被回收。
+void release_pixel_buffers() {
+  screenshot::stitch::free_all(g.st);
+  // 会话已结束，最近一帧与缩略图也要归还；4K 的 frame_buf 一份就约 32MiB。
+  std::vector<uint32_t>().swap(g.frame_buf);
+  std::vector<uint32_t>().swap(g.thumb);
+}
+
 void finish_session() {
   if (g.frame != nullptr && ::IsWindow(g.frame)) ::DestroyWindow(g.frame);
 }
@@ -907,7 +914,7 @@ bool build_final_image(std::vector<uint32_t>& out, int* out_rows) {
   const int rows = g.st.rows + extra;
   out.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(rows));
   const std::size_t pitch = static_cast<std::size_t>(w);
-  std::memcpy(out.data(), g.st.canvas.data(), pitch * g.st.rows * sizeof(uint32_t));
+  g.st.canvas.copy_rows_to(out.data(), g.st.rows);
   if (extra > 0) {
     std::memcpy(out.data() + pitch * g.st.rows, g.st.last_frame.data() + pitch * rest,
                 pitch * extra * sizeof(uint32_t));
@@ -2014,7 +2021,7 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
                         g.st.rows, g.st.h, g.st.lost ? 1 : 0);
           debug_log::append(L"screenshot.log", line);
         }
-        screenshot::stitch::free_all(g.st);
+        release_pixel_buffers();
         g.frame = nullptr;
         g.on = false;
         g.quiet = 0;
@@ -2255,6 +2262,7 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   g.frame_buf.assign(static_cast<std::size_t>(g.w) * g.h, 0);
   if (!screenshot::stitch::start(g.st, g.w, g.h)) {
     error = "长截图画布初始化失败";
+    release_pixel_buffers();
     return false;
   }
   // 拼接策略（3.34.0，设置页「截图 → 行为」）：顶部固定区默认开，侧栏继承默认关。
@@ -2288,6 +2296,7 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
     std::string err;
     if (!screenshot::take("auto", snap, err)) {
       error = "长截图首帧抓取失败：" + err;
+      release_pixel_buffers();
       return false;
     }
     g.tiles = snap.tiles;
@@ -2295,7 +2304,10 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
     screenshot::free_snapshot(snap);
   }
 
-  if (!create_windows(sel, error)) return false;
+  if (!create_windows(sel, error)) {
+    end();
+    return false;
+  }
 
   if (!screenshot::stitch::stitch_frame(g.st, g.frame_buf.data())) {
     error = "长截图首帧入画布失败";
@@ -2352,6 +2364,7 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
 
 void end() {
   if (g.frame != nullptr && ::IsWindow(g.frame)) ::DestroyWindow(g.frame);
+  else release_pixel_buffers();  // 建窗前失败也必须释放首帧和画布缓存。
 }
 
 bool active() { return g.on; }

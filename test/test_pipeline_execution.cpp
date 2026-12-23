@@ -1,7 +1,11 @@
 // 防止流水线重复触发、节点乱序、延迟中断后仍继续执行以及失败时被误报成功。
 #include "automation_pipeline_math.h"
+#include "gui/process_probe.h"
 
+#include <chrono>
 #include <cstdio>
+#include <future>
+#include <thread>
 
 using namespace automation_pipeline;
 namespace {
@@ -88,6 +92,53 @@ void process_edges() {
   CHECK(observe_process_sample(grace, exit, false, 8000, 5000), "confirmed exit fires after grace");
   CHECK(!observe_process_sample(grace, exit, false, 9000, 5000), "confirmed exit fires once");
 }
+
+// 防止每轮进程监听创建新线程、在途请求堆积，以及停用后旧结果再次触发流水线。
+void process_worker_reuse() {
+  using gui::process_probe::Worker;
+  std::promise<void> entered, release;
+  auto started = entered.get_future();
+  auto released = release.get_future().share();
+  std::vector<std::thread::id> threads;
+  Worker worker([&](const Worker::Profiles& profiles) {
+    threads.push_back(std::this_thread::get_id());
+    if (threads.size() == 1) {
+      entered.set_value();
+      released.wait_for(std::chrono::seconds(5));
+    }
+    return Worker::Observations{{profiles.front().id, profiles.front().config_revision, true}};
+  });
+  program_store::ProgramProfile profile;
+  profile.id = "game";
+  profile.config_revision = 42;
+  CHECK(!worker.submit({}), "empty targets do not start sampling");
+  CHECK(worker.submit({profile}), "first process probe accepted");
+  CHECK(started.wait_for(std::chrono::seconds(2)) == std::future_status::ready,
+        "process sampler starts on demand");
+  CHECK(!worker.submit({profile}), "in-flight sample rejects another request");
+  release.set_value();
+  auto take = [&](Worker::Observations& out) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    do {
+      if (worker.take(out)) return true;
+      std::this_thread::yield();
+    } while (std::chrono::steady_clock::now() < deadline);
+    return false;
+  };
+  Worker::Observations result;
+  CHECK(take(result), "first process sample is delivered");
+  CHECK(result.size() == 1 && result[0].program_id == "game" && result[0].config_revision == 42,
+        "sample keeps profile identity and config revision");
+  CHECK(worker.submit({profile}), "same worker accepts next round");
+  CHECK(take(result), "second process sample is delivered");
+  worker.stop();
+  CHECK(threads.size() == 2 && threads[0] == threads[1] && threads[0] != std::this_thread::get_id(),
+        "all rounds reuse one background thread");
+  CHECK(!worker.take(result), "stopping clears pending results");
+  CHECK(worker.submit({profile}), "disabled worker can start again when targets return");
+  worker.stop();
+  CHECK(!worker.take(result), "stopped worker cannot publish stale observations");
+}
 }
 
 int main() {
@@ -96,5 +147,6 @@ int main() {
   interruption_stops();
   active_ids();
   process_edges();
+  process_worker_reuse();
   return g_fail != 0;
 }
