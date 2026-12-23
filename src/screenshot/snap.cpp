@@ -24,6 +24,27 @@ namespace {
 
 int64_t now_ms() { return static_cast<int64_t>(::GetTickCount64()); }
 
+// 创建一份配置好硬超时的 UIA 实例。3.40.10：Daemon 线程整场会话复用同一份，不再每个
+// 鼠标移动请求都 CoCreateInstance 一次（一次会话里几十次，跨进程 provider 的创建/销毁
+// 本身也是 CPU 与瞬时内存的浪费）。只在创建它的线程（MTA）里使用。
+IUIAutomation* create_uia() {
+  IUIAutomation* uia = nullptr;
+  HRESULT hr = ::CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
+                                 __uuidof(IUIAutomation), reinterpret_cast<void**>(&uia));
+  if (FAILED(hr) || uia == nullptr) return nullptr;
+  // UIA2 硬超时（3.35.6）：无响应目标 40ms 连接 / 60ms 事务即放弃，防止识别线程被
+  // 跨进程调用永久挂住（Tools3000 同款）。Daemon 另有 150ms 总预算，这是纵深防御。
+  IUIAutomation2* uia2 = nullptr;
+  if (SUCCEEDED(uia->QueryInterface(__uuidof(IUIAutomation2),
+                                    reinterpret_cast<void**>(&uia2))) &&
+      uia2 != nullptr) {
+    uia2->put_ConnectionTimeout(40);
+    uia2->put_TransactionTimeout(60);
+    uia2->Release();
+  }
+  return uia;
+}
+
 int64_t area_of(const RECT& r) {
   const int64_t w = static_cast<int64_t>(r.right) - r.left;
   const int64_t h = static_cast<int64_t>(r.bottom) - r.top;
@@ -236,29 +257,15 @@ IUIAutomationElement* find_deepest_uia(IUIAutomation* uia, IUIAutomationElement*
 
 // UIA 链：从光标下的最深元素一路向上取包围盒（最多 8 层）。
 // 只在 Elements 档调用；调用方（Daemon）在自己的线程里，且该线程已 CoInitializeEx(MTA)。
-std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t started) {
+std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t started,
+                                  IUIAutomation* uia) {
   std::vector<Candidate> out;
-  IUIAutomation* uia = nullptr;
-  HRESULT hr = ::CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER,
-                                 __uuidof(IUIAutomation), reinterpret_cast<void**>(&uia));
-  if (FAILED(hr) || uia == nullptr) return out;
-
-  // UIA2 硬超时（3.35.6）：无响应目标 40ms 连接 / 60ms 事务即放弃，防止识别线程被
-  // 跨进程调用永久挂住（Tools3000 同款）。Daemon 另有 150ms 总预算，这是纵深防御。
-  IUIAutomation2* uia2 = nullptr;
-  if (SUCCEEDED(uia->QueryInterface(__uuidof(IUIAutomation2),
-                                    reinterpret_cast<void**>(&uia2))) &&
-      uia2 != nullptr) {
-    uia2->put_ConnectionTimeout(40);
-    uia2->put_TransactionTimeout(60);
-    uia2->Release();
-  }
+  if (uia == nullptr) return out;
 
   // 向上取祖先必须经 TreeWalker：IUIAutomationElement 自身没有 GetParentElement
   // （它只有 GetCurrentPropertyValue / FindAll 那一套，父链导航被刻意放进了 walker）。
   IUIAutomationTreeWalker* walker = nullptr;
   if (FAILED(uia->get_ControlViewWalker(&walker)) || walker == nullptr) {
-    uia->Release();
     return out;
   }
 
@@ -349,7 +356,6 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
   if (cache != nullptr) cache->Release();  // 向上收链也要用它读缓存属性，放在最后
   if (cond != nullptr) cond->Release();
   walker->Release();
-  uia->Release();
   // 诊断（3.35.7）：「元素档只能选整窗」的排查入口 —— deep=0 且候选只有整窗
   // 说明 CacheRequest 缺失 / provider 不支持；deep=1 说明深入成功、问题在别处。
   if (!out.empty() && deepest != nullptr) {
@@ -365,7 +371,8 @@ std::vector<Candidate> uia_chain(POINT pt, HWND root, int budget_ms, int64_t sta
 
 }  // namespace
 
-std::vector<Candidate> chain_at(POINT pt, Level level, int budget_ms, HWND exclude) {
+std::vector<Candidate> chain_at_with_uia(POINT pt, Level level, int budget_ms, HWND exclude,
+                                         IUIAutomation* uia) {
   const int64_t started = now_ms();
   std::vector<Candidate> out;
 
@@ -392,7 +399,7 @@ std::vector<Candidate> chain_at(POINT pt, Level level, int budget_ms, HWND exclu
   if (level == Level::Elements) {
     const int remaining = (budget_ms > 0) ? static_cast<int>(budget_ms - (now_ms() - started)) : 0;
     if (budget_ms <= 0 || remaining > 0) {
-      for (const Candidate& c : uia_chain(pt, root, remaining, now_ms())) push_unique(out, c);
+      for (const Candidate& c : uia_chain(pt, root, remaining, now_ms(), uia)) push_unique(out, c);
     }
   }
 
@@ -401,6 +408,17 @@ std::vector<Candidate> chain_at(POINT pt, Level level, int budget_ms, HWND exclu
   std::stable_sort(out.begin(), out.end(), [](const Candidate& a, const Candidate& b) {
     return area_of(a.rc) > area_of(b.rc);
   });
+  return out;
+}
+
+std::vector<Candidate> chain_at(POINT pt, Level level, int budget_ms, HWND exclude) {
+  if (level != Level::Elements) {
+    return chain_at_with_uia(pt, level, budget_ms, exclude, nullptr);
+  }
+  // 同步调用（离屏诊断 / 覆盖层的兜底路径）只做一次识别：临时创建并释放。
+  IUIAutomation* uia = create_uia();
+  std::vector<Candidate> out = chain_at_with_uia(pt, level, budget_ms, exclude, uia);
+  if (uia != nullptr) uia->Release();
   return out;
 }
 
@@ -498,6 +516,7 @@ void Daemon::run() {
   // UIA 是 COM 组件，线程必须自己初始化。MTA 是有意的：覆盖层的 UI 线程是 STA，
   // 在 STA 上等跨进程调用会把整条消息队列卡住（正是「鼠标一动就卡」的成因）。
   const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  IUIAutomation* uia = nullptr;
 
   for (;;) {
     POINT pt{};
@@ -517,7 +536,9 @@ void Daemon::run() {
       msg = impl_->msg;
     }
 
-    std::vector<Candidate> chain = chain_at(pt, level, 150, exclude);
+    // UIA 实例整场会话复用：首次需要 Elements 时创建，线程退出时释放。
+    if (level == Level::Elements && uia == nullptr && SUCCEEDED(co)) uia = create_uia();
+    std::vector<Candidate> chain = chain_at_with_uia(pt, level, 150, exclude, uia);
 
     {
       std::lock_guard<std::mutex> lock(impl_->mu);
@@ -529,6 +550,7 @@ void Daemon::run() {
     if (notify != nullptr && msg != 0) ::PostMessageW(notify, msg, 0, 0);
   }
 
+  if (uia != nullptr) uia->Release();
   if (SUCCEEDED(co)) ::CoUninitialize();
 }
 

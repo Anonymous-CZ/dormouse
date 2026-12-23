@@ -113,11 +113,39 @@ void test_start() {
         "max_rows = min(32000, 4000万/宽)，且至少 2 倍选区高");
   CHECK(s.x0 == 200 / 16, "左边距 = w/16（滚动条排除区）");
   CHECK(s.sw == std::max((200 - 2 * s.x0) / st::kStrips, 1), "条宽按 8 等分");
-  CHECK((s.canvas.size() == static_cast<std::size_t>(s.max_rows) * 200), "画布按 max_rows 预分配");
+  CHECK(s.canvas.empty(), "start() 不再按 max_rows 预分配画布（3.40.10 按需增长）");
   CHECK((s.chash.size() == static_cast<std::size_t>(s.max_rows) * st::kStrips), "画布哈希表按 max_rows 预分配");
 
   CHECK(!st::start(s, 16, 100), "过窄选区被拒绝（长截图没意义）");
   CHECK(!st::start(s, 100, 16), "过矮选区被拒绝");
+}
+
+// 长截图内存峰值（3.40.10）：原来 start() 直接 assign(max_rows * w)，1920 宽时一上来
+// 就提交 4000 万像素（160MB）。改成按需翻倍增长后，前几屏只占已用行数的那部分内存，
+// 而且每次扩容后画布都必须覆盖已提交的 rows（否则 append 会越界写）。
+void test_canvas_grows_on_demand() {
+  const int W = 64, H = 32;
+  st::State s;
+  st::start(s, W, H);
+  CHECK(s.canvas.empty(), "start 后画布为空");
+  Page p(W, 100000, H);
+  st::stitch_frame(s, p.frame(0).data());
+  CHECK(s.rows == H, "首帧提交 h 行");
+  CHECK(s.canvas.size() >= static_cast<std::size_t>(s.rows) * W, "首帧后画布覆盖已提交行");
+  CHECK(s.canvas.size() < static_cast<std::size_t>(s.max_rows) * W,
+        "首帧后画布远小于 max_rows 上限");
+  const std::size_t first_size = s.canvas.size();
+  int d = 0;
+  for (int i = 0; i < 6; ++i) {
+    d += H / 2;
+    st::stitch_frame(s, p.frame(d).data());
+  }
+  CHECK(s.rows > 64, "连续滚动后 rows 超过初始容量");
+  CHECK(s.canvas.size() >= static_cast<std::size_t>(s.rows) * W,
+        "扩容后画布覆盖已提交行（不能越界写）");
+  CHECK(s.canvas.size() > first_size, "滚动增长会触发画布扩容");
+  CHECK(s.canvas.size() < static_cast<std::size_t>(s.max_rows) * W,
+        "少量滚动仍不按 max_rows 上限分配");
 }
 
 // ───────────────────────── 哈希 ─────────────────────────
@@ -522,6 +550,8 @@ void test_max_rows() {
   CHECK(s.full, "画布到顶");
   CHECK(s.rows == s.max_rows, "rows 封顶在 max_rows");
   CHECK(s.rows <= st::kMaxRows, "不超过全局行数上限");
+  CHECK(s.canvas.size() == static_cast<std::size_t>(s.max_rows) * W,
+        "到顶时按需扩容到 max_rows 封顶");
 }
 
 }  // namespace
@@ -533,6 +563,7 @@ int main() {
     std::fprintf(stderr, "<-- %s done\n", name);
   };
   run("test_start", test_start);
+  run("test_canvas_grows_on_demand", test_canvas_grows_on_demand);
   run("test_strip_hash", test_strip_hash);
   run("test_first_frame_and_dedup", test_first_frame_and_dedup);
   run("test_scroll_stitch", test_scroll_stitch);

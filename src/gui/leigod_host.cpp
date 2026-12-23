@@ -26,20 +26,6 @@
 namespace gui::leigod_host {
 namespace {
 
-std::mutex g_mutex;
-std::condition_variable g_cv;
-std::thread g_worker;
-bool g_stop = false;
-std::optional<SessionContext> g_session;
-uint64_t g_last_poll_ms = 0;
-uint64_t g_generation = 0;
-uint64_t g_last_stopped_session = 0;
-std::wstring g_install_dir;
-
-constexpr int kPollMs = 500;
-constexpr int kPathScanMs = 5000;
-constexpr int kInitialTailBytes = 512 * 1024;
-constexpr int kMaxReadBytes = 2 * 1024 * 1024;
 constexpr int kGameExitGraceMs = 5000;
 
 std::wstring wide_from_utf8(const std::string& text) {
@@ -96,27 +82,6 @@ std::wstring leigod_install_dir() {
   return {};
 }
 
-std::filesystem::path latest_main_log(const std::wstring& install_dir) {
-  if (install_dir.empty()) return {};
-  std::filesystem::path best;
-  std::filesystem::file_time_type best_time{};
-  bool found = false;
-  for (const auto& directory : {std::filesystem::path(install_dir) / L"resources" / L"llogs",
-                                std::filesystem::path(install_dir) / L"llogs"}) {
-    const auto candidate = leigod_automation::latest_main_log_in(directory);
-    if (candidate.empty()) continue;
-    std::error_code error;
-    const auto modified = std::filesystem::last_write_time(candidate, error);
-    if (error) continue;
-    if (!found || modified > best_time) {
-      best = candidate;
-      best_time = modified;
-      found = true;
-    }
-  }
-  return best;
-}
-
 std::filesystem::path latest_http_log(const std::wstring& install_dir) {
   if (install_dir.empty()) return {};
   std::filesystem::path best;
@@ -155,77 +120,6 @@ struct HandleCloser {
 };
 using ScopedHandle = std::unique_ptr<void, HandleCloser>;
 
-struct LogTail {
-  uint64_t offset = 0;
-  std::string pending;
-  bool initialized = false;
-  bool discard_partial = false;
-  DWORD volume = 0;
-  uint64_t file_index = 0;
-};
-
-enum class ReadResult { Failed, Behind, CaughtUp };
-
-ReadResult read_new_lines(const std::filesystem::path& path, LogTail& tail,
-                          leigod_automation::Parser& parser, uint64_t started_at) {
-  ScopedHandle input(CreateFileW(path.c_str(), GENERIC_READ,
-                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
-  if (input.get() == INVALID_HANDLE_VALUE) return ReadResult::Failed;
-  BY_HANDLE_FILE_INFORMATION info{};
-  if (!GetFileInformationByHandle(input.get(), &info)) return ReadResult::Failed;
-  const uint64_t size = (static_cast<uint64_t>(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
-  const uint64_t index = (static_cast<uint64_t>(info.nFileIndexHigh) << 32) | info.nFileIndexLow;
-  const bool new_source = !tail.initialized || size < tail.offset ||
-      tail.volume != info.dwVolumeSerialNumber || tail.file_index != index;
-  const uint64_t created_at = (static_cast<uint64_t>(info.ftCreationTime.dwHighDateTime) << 32) |
-                              info.ftCreationTime.dwLowDateTime;
-  // 本次监视开始后新创建的日志（含跨日轮转）是实时事件，不能全当历史吞掉。
-  const bool historical = new_source && created_at < started_at;
-  if (new_source) {
-    parser.reset();
-    tail = {};
-    tail.offset = historical && size > kInitialTailBytes ? size - kInitialTailBytes : 0;
-    tail.initialized = true;
-    tail.discard_partial = tail.offset != 0;
-    tail.volume = info.dwVolumeSerialNumber;
-    tail.file_index = index;
-  }
-  if (size == tail.offset) return ReadResult::CaughtUp;
-  LARGE_INTEGER position{};
-  position.QuadPart = static_cast<LONGLONG>(tail.offset);
-  if (!SetFilePointerEx(input.get(), position, nullptr, FILE_BEGIN)) return ReadResult::Failed;
-  // 初次仅重放文件尾部，建立当前加速会话的基线。
-  const DWORD wanted = static_cast<DWORD>(std::min<uint64_t>(size - tail.offset, kMaxReadBytes));
-  std::string chunk(wanted, '\0');
-  DWORD got = 0;
-  if (!ReadFile(input.get(), chunk.data(), wanted, &got, nullptr) || got != wanted) return ReadResult::Failed;
-  tail.offset += got;
-  const std::string text = tail.pending + chunk;
-  size_t start = 0;
-  for (;;) {
-    const size_t end = text.find('\n', start);
-    if (end == std::string::npos) {
-      tail.pending = text.substr(start);
-      break;
-    }
-    if (tail.discard_partial) {
-      tail.discard_partial = false;
-    } else {
-      std::string line = text.substr(start, end - start);
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      parser.parse_line(line);
-    }
-    start = end + 1;
-  }
-  if (historical && !tail.pending.empty()) {
-    // 启动时已存在但未写完的日志行仍属于历史，不在下一拍补发事件。
-    tail.pending.clear();
-    tail.discard_partial = true;
-  }
-  return tail.offset == size ? ReadResult::CaughtUp : ReadResult::Behind;
-}
-
 std::optional<bool> process_exists(const std::vector<std::string>& names) {
   if (names.empty()) return std::nullopt;
   std::vector<std::wstring> expected;
@@ -258,10 +152,6 @@ std::string profile_process(const program_store::ProgramProfile& profile) {
 }
 
 std::wstring install_directory() {
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_install_dir.empty()) return g_install_dir;
-  }
   return leigod_install_dir();
 }
 
@@ -367,68 +257,6 @@ bool pause_account_time(const std::wstring& install_dir, std::string& error) {
   return false;
 }
 
-void worker_main() {
-  FILETIME started{};
-  GetSystemTimeAsFileTime(&started);
-  const uint64_t started_at = (static_cast<uint64_t>(started.dwHighDateTime) << 32) |
-                              started.dwLowDateTime;
-  uint64_t generation = 0;
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    generation = g_generation;
-  }
-  leigod_automation::Parser parser(generation);
-  std::filesystem::path log_path;
-  std::wstring install_dir;
-  LogTail tail;
-  uint64_t last_path_scan_ms = 0;
-
-  for (;;) {
-    {
-      std::unique_lock<std::mutex> lock(g_mutex);
-      if (g_cv.wait_for(lock, std::chrono::milliseconds(kPollMs), [] { return g_stop; })) return;
-    }
-
-    const uint64_t now = GetTickCount64();
-    bool source_changed = false;
-    if (last_path_scan_ms == 0 || now - last_path_scan_ms >= (log_path.empty() ? kPollMs : kPathScanMs)) {
-      last_path_scan_ms = now;
-      install_dir = leigod_install_dir();
-      const auto next_path = latest_main_log(install_dir);
-      // 只认日志源变化，不按 leigod.exe 的 PID 重置：客户端有多个同名子进程，
-      // 枚举顺序变化会误清空正在跟踪的加速会话。
-      if (next_path != log_path) {
-        log_path = next_path;
-        tail = {};
-        parser.reset();
-        source_changed = true;
-        debug_log::append(L"leigod.log",
-                          "log source=" + (log_path.empty() ? std::string("none")
-                                                             : log_path.u8string()));
-      }
-    }
-    const auto result = log_path.empty() ? ReadResult::Failed : read_new_lines(log_path, tail, parser, started_at);
-    // 文件暂时被锁定时保留偏移，下次从原位置继续读。会话对外暂时失效，不能发停止请求。
-    std::lock_guard<std::mutex> lock(g_mutex);
-    // 日志源变了（雷神关闭 / 跨日轮转）：旧会话立即作废，不能拿过期状态当成仍在加速。
-    if (source_changed) {
-      g_session.reset();
-      g_last_poll_ms = 0;
-    }
-    g_generation = parser.generation();
-    g_last_stopped_session = parser.last_stopped_session_id();
-    if (result != ReadResult::CaughtUp) {
-      g_last_poll_ms = 0;
-      // 短暂读取失败只让会话暂时不可用，下次从原位置继续读。
-      continue;
-    }
-    const auto next_session = parser.current_session();
-    g_session = next_session;
-    g_install_dir = install_dir;
-    g_last_poll_ms = GetTickCount64();
-  }
-}
-
 using automation_pipeline::NodeOutcome;
 
 NodeOutcome wait_game_exit(const program_store::ProgramProfile& profile,
@@ -452,15 +280,6 @@ NodeOutcome wait_game_exit(const program_store::ProgramProfile& profile,
 }
 
 }  // namespace
-
-void start() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_worker.joinable()) return;
-  g_stop = false;
-  g_session.reset();
-  g_worker = std::thread(worker_main);
-  debug_log::append(L"leigod.log", "watcher started");
-}
 
 pipeline_host::LeigodAdapter make_adapter(std::string trigger_program_id) {
   return [target_id = std::move(trigger_program_id)](
@@ -489,20 +308,6 @@ pipeline_host::LeigodAdapter make_adapter(std::string trigger_program_id) {
     }
     return {false, "不支持的雷神节点"};
   };
-}
-
-void stop() {
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_worker.joinable()) return;
-    g_stop = true;
-  }
-  g_cv.notify_all();
-  g_worker.join();
-  std::lock_guard<std::mutex> lock(g_mutex);
-  g_session.reset();
-  g_stop = false;
-  debug_log::append(L"leigod.log", "watcher stopped");
 }
 
 }  // namespace gui::leigod_host

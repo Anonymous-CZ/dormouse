@@ -70,6 +70,10 @@ struct HotkeyState {
   std::atomic<int64_t> live_mods_ms{0};
   // 最后一次成功投递动作的时间（毫秒，GetTickCount64）。用于抑制长按产生的自动重复。
   std::atomic<int64_t> last_post_ms{0};
+  // 诊断日志闸门（3.40.10）：只在按到「已配置热键的主键」时记一行，长按自动重复只记
+  // 第一次。仅钩子线程读写，不需要原子量。
+  int last_logged_vk = 0;
+  int64_t last_logged_ms = 0;
 
   // ── 线程与句柄。**只有钩子线程碰 HHOOK**，因此它们不需要原子量也不需要锁；
   //    需要跨线程读的「是否已挂载」用下面两个 published_* 原子量发布出去。
@@ -409,6 +413,7 @@ LRESULT CALLBACK keyboard_hook_proc(int code, WPARAM wparam, LPARAM lparam) {
     if (is_up) {
       // 抬起：只处理「上一次确实被我们吞掉的键」（KEYUP 与 SYSKEYUP 都要认 ——
       // 带 Alt 的组合键抬起时消息是 WM_SYSKEYUP）。
+      g.last_logged_vk = 0;  // 下一次按下同一主键还要记一行
       const uint32_t sw = g.swallowed_key.load(std::memory_order_relaxed);
       if (sw != 0 && static_cast<int>(sw & 0xFFFFu) == vk) {
         g.swallowed_key.store(0, std::memory_order_relaxed);
@@ -421,17 +426,29 @@ LRESULT CALLBACK keyboard_hook_proc(int code, WPARAM wparam, LPARAM lparam) {
     }
     // current_mods 而不是 sample_mods_impl：后者在提权窗口前台时恒为 0（UIPI）。
     const uint8_t mods = current_mods();
-    // 诊断：**带修饰键的按键**才记一行（裸键打字不记，否则日志会被打字刷满）。
-    // 这一行同时记采样值、自记账与提权判定 —— 「某个程序前台时热键不生效」到底卡在哪一步，
+    // 诊断日志闸门（3.40.10）：只记「已配置热键的主键」的按下，不再记录每一次带修饰键的
+    // 按键（Ctrl+C / Ctrl+V…）与长按自动重复 —— 之前每条都走 debug_log::append 的整文件
+    // 重写，实测一天放大到 ~300MB 磁盘写。低级钩子给的 L/R 物理修饰键码也不记。
+    // 这一行保留采样值、自记账与提权判定 —— 「某个程序前台时热键不生效」卡在哪一步，
     // 看一眼就知道，不用再靠猜。
-    if (mods != 0 || g.live_mods.load(std::memory_order_relaxed) != 0) {
-      char line[160] = {0};
-      std::snprintf(line, sizeof(line), "key vk=0x%02X mods=0x%02X live=0x%02X sample=0x%02X elev=%d",
-                    static_cast<unsigned>(vk), static_cast<unsigned>(mods),
-                    static_cast<unsigned>(g.live_mods.load(std::memory_order_relaxed)),
-                    static_cast<unsigned>(sample_mods_impl()),
-                    foreground_is_elevated() ? 1 : 0);
-      debug_log::append(L"screenshot.log", line);
+    if (mod_bit_for_vk(vk) == 0) {
+      hm::Binding configured[hm::kActionCount];
+      for (int i = 0; i < hm::kActionCount; ++i) {
+        configured[i] = hm::unpack(g.packed[i].load(std::memory_order_relaxed));
+      }
+      const int64_t log_now = static_cast<int64_t>(::GetTickCount64());
+      if (hm::key_is_diagnostic_candidate(configured, vk) &&
+          (g.last_logged_vk != vk || log_now - g.last_logged_ms >= 1000)) {
+        g.last_logged_vk = vk;
+        g.last_logged_ms = log_now;
+        char line[160] = {0};
+        std::snprintf(line, sizeof(line),
+                      "key vk=0x%02X mods=0x%02X live=0x%02X sample=0x%02X elev=%d",
+                      static_cast<unsigned>(vk), static_cast<unsigned>(mods),
+                      static_cast<unsigned>(g.live_mods.load(std::memory_order_relaxed)),
+                      static_cast<unsigned>(sample_mods_impl()), foreground_is_elevated() ? 1 : 0);
+        debug_log::append(L"screenshot.log", line);
+      }
     }
     for (int i = 0; i < hm::kActionCount; ++i) {
       // 已由 RegisterHotKey 接管的动作**不能在这里处理**：必须先让按键进系统输入队列，

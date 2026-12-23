@@ -672,6 +672,19 @@ inline bool matches_key(const Binding& raw, uint8_t mods, int vk) {
   return static_cast<uint8_t>(mods & kModMask) == c.mods;
 }
 
+// 是否值得为这次按键写诊断日志：只认「某个已配置键盘绑定的主键」，**不看当前修饰键状态**。
+// 修饰键采样错 / 被 UIPI 屏蔽正是「某个程序前台时热键不生效」要排查的现场，所以不能用
+// matches_key 的精确匹配来当闸门；但普通带修饰键的按键（Ctrl+C、Ctrl+V…）不该每次写盘 ——
+// 热键诊断日志每条都会落一次文件（见 gui/debug_log.h），按「带修饰键就记」会把磁盘写放大。
+inline bool key_is_diagnostic_candidate(const Binding (&bindings)[kActionCount], int vk) {
+  for (int i = 0; i < kActionCount; ++i) {
+    Binding c = bindings[i];
+    normalize(c);
+    if (c.trigger == Trigger::Key && c.key_vk == vk) return true;
+  }
+  return false;
+}
+
 // ───────────────────────── 冲突检测 ─────────────────────────
 
 inline constexpr int kNoConflict = -1;

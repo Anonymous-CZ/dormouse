@@ -154,8 +154,10 @@ int main() {
         "missing account token yields empty");
 
   namespace fs = std::filesystem;
+  // 用当前目录（ctest 的 cwd 是 build/）建临时目录：Windows 的 TEMP 常是 8.3 短路径，
+  // 在它下面 CreateDirectory 会得到 ERROR_ACCESS_DENIED（2026-12-23 本机实测）。
   const fs::path log_dir =
-      fs::temp_directory_path() /
+      fs::current_path() /
       ("dormouse-leigod-log-test-" +
        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   std::error_code ec;

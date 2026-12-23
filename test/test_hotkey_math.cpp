@@ -298,6 +298,24 @@ void test_matches() {
         "普通键不被误判为修饰键");
 }
 
+// 诊断日志闸门（3.40.10）：只对已配置键盘绑定的主键记一行，不能按「带修饰键就记」
+// —— 那会把 Ctrl+C / Ctrl+V 也记下来，每次 append 都落盘。
+void test_diagnostic_candidate() {
+  Binding bindings[hm::kActionCount]{};
+  bindings[4] = Binding{hm::kModAlt, Trigger::Key, '1'};       // 截图 Alt+1
+  bindings[0] = Binding{hm::kModAlt, Trigger::WheelUp, 0};     // 滚轮类不参与
+
+  CHECK(hm::key_is_diagnostic_candidate(bindings, '1'), "已配置的主键进入诊断日志");
+  CHECK(!hm::key_is_diagnostic_candidate(bindings, '2'), "未配置的主键不记日志");
+  CHECK(!hm::key_is_diagnostic_candidate(bindings, 'C'), "普通 Ctrl+C 不记日志");
+  CHECK(!hm::key_is_diagnostic_candidate(bindings, hm::kVkControl), "修饰键不记日志");
+
+  // 修饰键状态不对（采样被 UIPI 屏蔽等）正是要排查的现场：只看主键，不看当前 mods。
+  bindings[4] = Binding{hm::kModAlt, Trigger::Key, '1'};
+  CHECK(hm::key_is_diagnostic_candidate(bindings, '1'),
+        "主键匹配时不要求当前修饰键状态（否则丢诊断现场）");
+}
+
 // ───────────────────────── 滚轮增量提取（3.16.0 缺陷 B 的回归网）─────────────────
 //
 // 这一组是为钉死一个真实缺陷加的：`GET_WHEEL_DELTA_WPARAM` 返回无符号 WORD，
@@ -509,6 +527,7 @@ int main() {
   test_format_roundtrip();
   test_step_percent();
   test_matches();
+  test_diagnostic_candidate();
   test_wheel_delta();
   test_wheel_end_to_end();
   test_conflict();

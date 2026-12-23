@@ -60,7 +60,6 @@
 #include "gui/osd.h"
 #include "gui/bright_schedule_host.h"
 #include "gui/idle_watch.h"
-#include "gui/leigod_host.h"
 #include "gui/power_countdown.h"
 #include "gui/pipeline_ui_host.h"
 #include "gui/program_host.h"
@@ -2456,8 +2455,6 @@ int run(GuiContext ctx) {
   // 提权启动要等 UAC，UI 线程绝不直接调用（见 program_runner.h 的线程模型）。
   program_runner::start(hwnd, kMsgProgramResult);
   pipeline_host::start(hwnd, kMsgPipelineResult);
-  // 雷神联动：日志读取、游戏启动、游戏退出检测和 SDK 停止命令全部在后台线程。
-  leigod_host::start();
 
   // --updated：由升级后的新进程启动时带上，给用户一次「升级成功」的确认反馈
   if (ctx.updated) {
@@ -2564,7 +2561,6 @@ int run(GuiContext ctx) {
   pipeline_host::stop();   // 先于 sound_lock / display_host：执行器可能还在写系统设置
   handle_pipeline_result(false);  // 消息循环已停止，但实际已发生的动作仍需落地
   settings_host::flush_persist(g_ui);
-  leigod_host::stop();
   // 声音锁线程：先停它再停 display_host —— 它退出时会把压过的会话音量写回基准值，
   // 必须赶在 COM（CoUninitialize）与 GDI+ 反初始化之前完成，否则可能留下半音量的会话。
   sound_lock::stop();

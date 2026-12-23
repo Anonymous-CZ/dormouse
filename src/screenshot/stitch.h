@@ -89,7 +89,10 @@ inline bool start(State& st, int w, int h) {
   st.sw = std::max((w - 2 * st.x0) / kStrips, 1);
   st.tsize = 1024;
   while (st.tsize < 6 * h) st.tsize *= 2;
-  st.canvas.assign(static_cast<std::size_t>(st.max_rows) * w, 0);
+  // 画布按需增长（3.40.10）：原来 start() 就 assign(max_rows * w) 一次性提交最多
+  // kMaxPixels(4000 万像素)=160MB 私有内存 —— 绝大多数会话只拼出几屏，却在开始时
+  // 就吃满峰值（Argus 实测 126.8 MiB）。这里只清空旧会话，真正的扩容在 append()。
+  std::vector<uint32_t>().swap(st.canvas);
   st.chash.assign(static_cast<std::size_t>(st.max_rows) * kStrips, 0);
   st.fhash.assign(static_cast<std::size_t>(h) * kStrips, 0);
   st.phash.assign(static_cast<std::size_t>(h) * kStrips, 0);
@@ -97,6 +100,26 @@ inline bool start(State& st, int w, int h) {
   st.table.assign(static_cast<std::size_t>(st.tsize), Slot{});
   st.vote.assign(static_cast<std::size_t>(2 * h + 1), 0);
   return true;
+}
+
+// 保证画布至少容纳 need_rows 行（3.40.10）。按当前容量翻倍增长，到 max_rows 封顶：
+// 增长次数 O(log n)，最坏只比实际用量多一倍，不再一上来就按最大长图提交内存。
+inline bool ensure_canvas_rows(State& st, int need_rows) {
+  if (need_rows <= 0) return true;
+  if (need_rows > st.max_rows) return false;
+  const std::size_t w = static_cast<std::size_t>(st.w);
+  const std::size_t need = static_cast<std::size_t>(need_rows) * w;
+  if (need <= st.canvas.size()) return true;
+  const std::size_t max_pixels = static_cast<std::size_t>(st.max_rows) * w;
+  std::size_t target = st.canvas.size();
+  if (target == 0) {
+    target = static_cast<std::size_t>(std::min(st.max_rows, std::max(st.h, 64))) * w;
+  }
+  while (target < need && target < max_pixels) {
+    target = (target >= max_pixels / 2) ? max_pixels : target * 2;
+  }
+  st.canvas.resize(std::min(target, max_pixels), 0);
+  return st.canvas.size() >= need;
 }
 
 inline void free_all(State& st) {
@@ -265,6 +288,7 @@ inline void inherit_sides(State& st, int from_row) {
 inline void append(State& st, const uint32_t* frame, int y, int n) {
   n = std::min(n, st.max_rows - st.rows);
   if (n <= 0) return;
+  if (!ensure_canvas_rows(st, st.rows + n)) return;
   const int from_row = st.rows;
   const std::size_t row = static_cast<std::size_t>(st.w);
   std::memcpy(st.canvas.data() + static_cast<std::size_t>(st.rows) * row,

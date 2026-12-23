@@ -1130,6 +1130,21 @@ else()
   target_compile_options(test_hotkey_math PRIVATE -O2 -Wall -static)
 endif()
 
+# 诊断日志单测：钉死 append 只追加本次一行、不整文件重写，以及超过 256KB 清空重来。
+# 旧实现每行一次「读全文 → 写临时文件 → 原子替换」，热键诊断把磁盘写放大到 ~300MB/天；
+# 回潮时功能表面正常，只有磁盘写计数能看出来，所以用临时文件直接断言内容与大小。
+add_executable(test_debug_log
+  test/test_debug_log.cpp
+)
+target_include_directories(test_debug_log PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+if(MSVC)
+  target_compile_options(test_debug_log PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_debug_log PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_debug_log PRIVATE -O2 -Wall -static)
+endif()
+
 # 进程完整性级别纯逻辑单测：src/gui/process_integrity.h 的 RID → 级别映射与
 # 「是否被 UIPI 拦在任务栏之外」判据不依赖 windows.h，可独立链接（.cpp 里查令牌的
 # 部分由托盘失败路径在真机覆盖）。这两条判据决定托盘失败文案说的是真因还是猜。
@@ -1414,6 +1429,7 @@ if(BUILD_TESTING)
   add_test(NAME test_cloud_poll_config COMMAND test_cloud_poll_config)
   add_test(NAME test_input_lock_math COMMAND test_input_lock_math)
   add_test(NAME test_hotkey_math COMMAND test_hotkey_math)
+  add_test(NAME test_debug_log COMMAND test_debug_log)
   add_test(NAME test_process_integrity COMMAND test_process_integrity)
   add_test(NAME test_program_store COMMAND test_program_store)
   add_test(NAME test_automation_pipeline_store COMMAND test_automation_pipeline_store)

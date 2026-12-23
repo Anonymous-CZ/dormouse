@@ -22,6 +22,10 @@ struct ProcessObservation {
 };
 std::future<std::vector<ProcessObservation>> g_samples;
 int64_t g_next_probe_ms = 0;
+// 进程边沿探测周期（3.40.10）：原 500ms 一轮，每轮还要 std::async 起一个线程做全量进程
+// 快照；退出边沿本身另有 5 秒防抖（observe_process_sample 的 grace_ms=5000），1 秒轮询
+// 不会改变「短暂消失不算退出」的语义，却能把常驻 CPU 减半。
+constexpr int kProcessProbeIntervalMs = 1000;
 
 std::vector<ProcessObservation> sample_processes(std::vector<program_store::ProgramProfile> profiles) {
   std::vector<ProcessObservation> observations;
@@ -175,7 +179,7 @@ void tick(UiState& st) {
     for (const auto& profile : programs.profiles) {
       if (targets.count(profile.id)) profiles.push_back(profile);
     }
-    g_next_probe_ms = now + 500;
+    g_next_probe_ms = now + kProcessProbeIntervalMs;
     try {
       g_samples = std::async(std::launch::async, sample_processes, std::move(profiles));
     } catch (...) { /* 下一个心跳重试。 */ }
