@@ -142,7 +142,8 @@ bool g_idle_hint_last_tick = false;
 //
 // 本程序此前没有任何拖拽先例（普通点击一律在 WM_LBUTTONUP 时派发命令），滑块是第一个：
 //   WM_LBUTTONDOWN：命中滑块 → 记住目标 + SetCapture + 立即按按下位置跳值
-//   WM_MOUSEMOVE（已捕获）：只把鼠标 x 换算成本地数值并重绘，**不下发**
+//   WM_MOUSEMOVE（已捕获）：把鼠标 x 换算成本地数值并重绘；亮度还会每步下发一次
+//     （3.40.x：显示器亮度要跟着滑块实时变，不能等松手）；其余滑块仍等松手再下发
 //   WM_LBUTTONUP：以松手位置为准，释放捕获，再下发给 display_host 工作线程
 //
 // 几何不在这里重新推导：绘制时已把本帧的轨迹矩形写进 UiState.display（主音量 volume_track、
@@ -283,8 +284,13 @@ void update_slider_from_cursor(float logical_x) {
   if (!drag_row_value(g_drag.id, logical_x, row, value)) return;
   if (is_display_bright_row_cmd(static_cast<int>(g_drag.id))) {
     display_page_math::BrightnessRow& state = dp.bright_rows[static_cast<size_t>(row)];
+    const bool changed = !state.drag_active || state.drag_value != value;
     state.drag_active = true;
     state.drag_value = value;
+    // 亮度实时下发：拖动过程中每变一档就入队一次 SetBrightness。display_host 的操作槽是
+    // 覆盖式合并的（新请求顶掉还没执行的旧请求），所以不是「每像素写一次 DDC」，而是
+    // 工作线程空下来时取最新值 —— 用户能看到亮度跟着滑块走，松手也不会白等。
+    if (changed) preview_display_brightness_row(g_ui, row, value);
   } else {
     display_page_math::SessionRow& line = dp.sessions[static_cast<size_t>(row)];
     line.drag_active = true;

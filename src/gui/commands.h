@@ -88,9 +88,9 @@ void request_wake_policy(UiState& st);
 // 请求重读真值（进入页面时由 on_paint 触发，或用户点「刷新」）。已在途时不重复入队。
 void request_display_refresh(UiState& st);
 
-// 把本地滑块值下发给设备（松手 / 点步进按钮时调用）。
-// 拖动过程中刻意不下发：DDC/CI 与 WASAPI 会话写入都有速率限制，每移动一像素写一次会
-// 拖垮显示器固件 / 把混音器刷爆。
+// 主音量滑块：把本地值下发给设备（松手 / 点步进按钮时调用）。
+// 拖动过程中刻意不下发：WASAPI 写入有速率限制。亮度例外（拖动时实时下发，见
+// preview_display_brightness_row）。
 void commit_display_volume(UiState& st);
 
 // 逐屏下发亮度：monitor_index 取 display::MonitorBrightness::index（= 该屏在枚举顺序里的
@@ -102,6 +102,11 @@ void commit_display_brightness_for(UiState& st, int monitor_index, int value);
 // row 是 dp.monitors 的下标，行号与 display::MonitorBrightness::index 同源（真值列表按
 // index 升序），越界直接忽略。
 void commit_display_brightness_row(UiState& st, int row, int value);
+
+// 拖动亮度滑块时每移动一次就下发一次（实时预览）：亮度要跟着滑块走，不能等松手。
+// 与 commit_* 的区别是不复位 drag_active（拖动还在继续）。display_host 的操作槽是
+// 覆盖式合并的：连续入队只留最新一次，不会真的每像素写一次 DDC。
+void preview_display_brightness_row(UiState& st, int row, int value);
 
 // 逐会话下发（软件音量）。row 是 dp.sessions 的行号。
 // 目标以 (pid, session_id) 交给后台执行器定位：会话列表随时在变，行号只在本帧有效。

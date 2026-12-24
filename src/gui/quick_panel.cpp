@@ -45,7 +45,7 @@ constexpr float kMuteLabelGap = 8.0f;
 struct DragState {
   bool active = false;
   Cmd id = CMD_NONE;
-  int value = 0;  // 拖动中的本地数值：拖动期间只改它，松手才下发（DDC/WMI 有速率限制）
+  int value = 0;  // 拖动中的本地数值（亮度拖动时会边走边 preview 下发，其它松手才发）
 };
 
 struct PanelState {
@@ -210,7 +210,17 @@ void update_drag_from_cursor(float logical_x) {
     }
   }
   const float value = slider_math::value_from_x(logical_x, track_x, track_w, 0.0f, 100.0f);
-  g.drag.value = static_cast<int>(value + 0.5f);
+  const int new_value = static_cast<int>(value + 0.5f);
+  const bool changed = g.drag.value != new_value;
+  g.drag.value = new_value;
+  // 亮度实时下发：与显示页的亮度滑块同一条路径（display_host 操作槽覆盖式合并，
+  // 连续移动只会执行最新一次，不会每像素写一次 DDC）。其它滑块仍等松手再下发。
+  if (changed && g.st != nullptr && is_quick_panel_brightness_slot(slot)) {
+    const int row = quick_panel_brightness_row_of(slot);
+    if (row >= 0 && row < static_cast<int>(g.st->display.monitors.size())) {
+      preview_display_brightness_row(*g.st, row, new_value);
+    }
+  }
 }
 
 // 松手：释放捕获并把本地数值真正下发给设备（一次，而不是拖动期间每帧一次）。

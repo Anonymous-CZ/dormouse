@@ -1684,6 +1684,25 @@ void commit_display_brightness_row(UiState& st, int row, int value) {
   }
 }
 
+void preview_display_brightness_row(UiState& st, int row, int value) {
+  auto& dp = st.display;
+  if (row < 0 || row >= static_cast<int>(dp.monitors.size())) return;
+  const display::MonitorBrightness& monitor = dp.monitors[static_cast<size_t>(row)];
+  if (!display::is_brightness_supported(monitor)) return;
+  if (dp.bright_rows.size() != dp.monitors.size()) {
+    display_page_math::align_brightness_rows(dp.bright_rows, dp.monitors);
+  }
+  dp.error.clear();
+  const uint64_t seq =
+      display_host::request_apply(display_host::ReqKind::SetBrightness, value, monitor.index);
+  // 拖动期间显示的是行上的 drag_value（见 display_brightness_shown_at），这里记的
+  // 在途意图只负责「松手后结果还没回来」那一段，与 commit_display_brightness_row 一致。
+  if (dp.bright_rows.size() == dp.monitors.size()) {
+    display_intent::begin(dp.bright_rows[static_cast<size_t>(row)].set, seq, value,
+                          monitor.index);
+  }
+}
+
 void commit_display_brightness_for(UiState& st, int monitor_index, int value) {
   if (monitor_index < 0) return;
   const auto& monitors = st.display.monitors;
