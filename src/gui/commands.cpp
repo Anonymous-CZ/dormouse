@@ -2072,13 +2072,13 @@ void on_metrics_command(Cmd id, UiState& st) {
     case CMD_METRICS_SELECT_MEM: m.list_key = 1; break;
     case CMD_METRICS_SELECT_GPU: m.list_key = 2; break;
     case CMD_METRICS_TOGGLE_SAMPLING:
-      // 采样总开关。关掉它连带停掉云端上报（set_cloud_wanted 在每拍由 window.cpp 同步），
-      // 因此提示里必须说清「网页端历史曲线也停了」—— 只写「已停止采集」的话，
-      // 用户会在几天后才发现网页端曲线断了却想不起自己点过这个开关。
+      // 采样总开关：关掉后本地页面不再采样（并立刻按「已关闭」占位），云端上报也一并停掉
+      //（set_wanted / set_cloud_wanted 在每拍由 window.cpp 同步）。提示里必须说清
+      //「网页端历史曲线也停了」—— 用户会在几天后才发现曲线断了却想不起点过这个开关。
       m.metrics_enabled = !m.metrics_enabled;
       settings_host::schedule_persist(st);
       toast_queue().push(m.metrics_enabled ? "已开始采集系统性能数据"
-                                           : "已停止采集（网页端历史曲线同时停止记录）",
+                                           : "已停止采集系统性能数据（网页端历史曲线同时停止记录）",
                          m.metrics_enabled ? Tone::Success : Tone::Neutral);
       break;
     case CMD_METRICS_TOGGLE_TASKBAR_TIP:

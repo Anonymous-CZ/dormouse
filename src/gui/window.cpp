@@ -555,15 +555,21 @@ void tick_meter() {
 //   3) 取走「结束进程」的结果并播报 —— 成功与失败都要有话说，不允许静默。
 void tick_metrics(HWND hwnd) {
   const bool visible = current_visibility(hwnd) != paint_cadence::Visibility::Hidden;
-  const bool watching = g_ui.page == Page::Metrics && visible;
+  // 「采集系统性能数据」是总开关：关掉后本地页面与高温守卫都不该再采样。
+  // 3.40.x 之前它只卡住云端那一路（set_cloud_wanted），`watching` 不复用它 ——
+  // 页面开着时 set_wanted 照样拉起采样线程，关掉开关页面读数还是每拍在跳。
+  const bool sampling_enabled = g_ui.metrics.metrics_enabled;
+  const bool page_visible = g_ui.page == Page::Metrics && visible;
+  const bool watching = sampling_enabled && page_visible;
   // 「需要采样」= 有人在看页面 或 高温守卫正处在保持清醒窗口内（它的唯一判据来源就是采样）。
   // 漏掉后半句的后果是静默失效：用户开着守卫但从不打开性能页 → 守卫永远拿不到读数 →
   // 该睡的时候不睡，而界面上一切正常 —— 这类「什么都没发生」的缺陷最难被发现。
   const bool guard_needs = g_app != nullptr && thermal_guard::needs_metrics(g_ui, *g_app);
-  metrics_host::set_wanted(watching || guard_needs);
+  metrics_host::set_wanted(
+      metrics_math::sampling_wanted(sampling_enabled, page_visible, guard_needs));
   // 云端这一路独立：开着采样开关时，即使本地页面没打开也要持续采 ——
   // 否则网页端的历史曲线在用户不看本地页面时就是空的。
-  metrics_host::set_cloud_wanted(g_ui.metrics.metrics_enabled);
+  metrics_host::set_cloud_wanted(sampling_enabled);
 
   metrics_host::KillResult kill_result;
   if (metrics_host::take_kill_result(kill_result)) {

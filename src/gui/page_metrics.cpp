@@ -121,13 +121,18 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
   MetricsState& m = st.metrics;
   // 一次快照读全：本帧所有数值都来自同一拍，不会出现「CPU 是这拍、榜单是上拍」。
   const metrics_host::Snapshot snap = metrics_host::snapshot();
+  // 「采集系统性能数据」总开关关掉时，页面必须当场按「没数据」画 —— 不能等采样线程
+  // 下一拍停掉并清空快照，否则开关已经关了、页面还在显示停采前最后一拍/上一拍的读数。
+  const bool collecting = m.metrics_enabled;
 
   const metrics_math::Thresholds thresholds = thresholds_of(m);
   // ACPI 温度是否参与判据：既要用户开了信任开关，也要这一拍的可信度校验通过
   // （恒定 5 分钟不变判为占位值，见 metrics_math::acpi_trustworthy）。
   const bool acpi_trusted = m.trust_acpi_cpu && snap.system.cpu_temp_trusted;
-  const int exceeded =
-      snap.valid ? metrics_math::exceeded_metrics(snap.system, thresholds, acpi_trusted) : 0;
+  int exceeded = 0;
+  if (collecting && snap.valid) {
+    exceeded = metrics_math::exceeded_metrics(snap.system, thresholds, acpi_trusted);
+  }
 
   float y = page_layout.y + 24;
 
@@ -136,21 +141,21 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
     const RectF card = row_rect(page_layout, y, kGaugeH);
     draw_card(gfx, card);
 
-    const std::string cpu = snap.valid && snap.system.cpu_pct_valid
+    const std::string cpu = collecting && snap.valid && snap.system.cpu_pct_valid
                                 ? metrics_math::format_percent(snap.system.cpu_pct)
                                 : "--";
-    const std::string mem = snap.valid && snap.system.mem_pct_valid
+    const std::string mem = collecting && snap.valid && snap.system.mem_pct_valid
                                 ? metrics_math::format_percent(snap.system.mem_pct)
                                 : "--";
-    const std::string gpu = snap.valid && snap.system.gpu_pct_valid
+    const std::string gpu = collecting && snap.valid && snap.system.gpu_pct_valid
                                 ? metrics_math::format_percent(snap.system.gpu_pct)
                                 : "--";
     const std::string cpu_temp = gauge_value(
-        snap.system.cpu_temp_valid, metrics_math::format_temp(snap.system.cpu_temp_valid,
-                                                              snap.system.cpu_temp_c));
+        collecting && snap.system.cpu_temp_valid,
+        metrics_math::format_temp(snap.system.cpu_temp_valid, snap.system.cpu_temp_c));
     const std::string gpu_temp = gauge_value(
-        snap.system.gpu_temp_valid, metrics_math::format_temp(snap.system.gpu_temp_valid,
-                                                              snap.system.gpu_temp_c));
+        collecting && snap.system.gpu_temp_valid,
+        metrics_math::format_temp(snap.system.gpu_temp_valid, snap.system.gpu_temp_c));
 
     struct Cell {
       const char* label;
@@ -159,13 +164,15 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
       bool alert;
     };
     const Cell cells[kGaugeCount] = {
-        {"CPU 占用", cpu, snap.valid && snap.system.cpu_pct_valid, false},
-        {"内存占用", mem, snap.valid && snap.system.mem_pct_valid, false},
-        {"GPU 占用", gpu, snap.valid && snap.system.gpu_pct_valid, false},
-        {"GPU 温度", gpu_temp, snap.system.gpu_temp_valid, (exceeded & metrics_math::kGuardGpuTemp) != 0},
-        {"风扇转速", fan_value(snap.system), snap.system.fan_valid || snap.system.fan_percent_valid,
+        {"CPU 占用", cpu, collecting && snap.valid && snap.system.cpu_pct_valid, false},
+        {"内存占用", mem, collecting && snap.valid && snap.system.mem_pct_valid, false},
+        {"GPU 占用", gpu, collecting && snap.valid && snap.system.gpu_pct_valid, false},
+        {"GPU 温度", gpu_temp, collecting && snap.system.gpu_temp_valid,
+         (exceeded & metrics_math::kGuardGpuTemp) != 0},
+        {"风扇转速", collecting ? fan_value(snap.system) : std::string("--"),
+         collecting && (snap.system.fan_valid || snap.system.fan_percent_valid),
          (exceeded & metrics_math::kGuardFan) != 0},
-        {"CPU 温度", cpu_temp, snap.system.cpu_temp_valid,
+        {"CPU 温度", cpu_temp, collecting && snap.system.cpu_temp_valid,
          (exceeded & metrics_math::kGuardCpuTemp) != 0},
     };
 
@@ -184,7 +191,10 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
     }
     // 采样进行中但还没出第一拍时给一句实话：CPU 占用需要两拍才有增量，
     // 因此刚打开页面那一下必然显示 "--"，不说清楚会被当成坏了。
-    if (!snap.valid) {
+    if (!collecting) {
+      draw_text(gfx, "已关闭「采集系统性能数据」，不再采样", card.x + kPad, card.y + card.h - 22,
+                5, p.text_tertiary);
+    } else if (!snap.valid) {
       draw_text(gfx, "正在采集第一拍…", card.x + kPad, card.y + card.h - 22, 5, p.text_tertiary);
     }
   }
@@ -224,6 +234,8 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
     const std::vector<metrics_host::Snapshot::Row>* list = &snap.top_cpu;
     if (m.list_key == 1) list = &snap.top_mem;
     if (m.list_key == 2) list = &snap.top_gpu;
+    const std::vector<metrics_host::Snapshot::Row> no_rows;
+    if (!collecting) list = &no_rows;
 
     m.rows.clear();
     for (size_t i = 0; i < list->size() && i < metrics_math::kTopCount; ++i) {
@@ -285,7 +297,9 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
 
     if (m.rows.empty()) {
       const char* empty_text = "本机没有可用的 GPU 采集后端（见下方传感器状态）";
-      if (m.list_key != 2) {
+      if (!collecting) {
+        empty_text = "已关闭「采集系统性能数据」，不再采样";
+      } else if (m.list_key != 2) {
         empty_text = snap.valid ? "暂无进程占用数据" : "正在采集第一拍…";
       }
       draw_text(gfx, empty_text, card.x + kPad, row_y0, 5, p.text_tertiary, true, kRowH);
@@ -325,7 +339,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
       ry += kRowH;
       // 说明里必须点明「网页端历史曲线靠它」：只写「采集数据」的话，用户关掉它之后
       // 会发现网页端曲线断了却不知道为什么（关掉本地页面不影响云端，但关掉这个开关会）。
-      draw_note(gfx, "关闭后网页端的历史曲线也会停止记录（本地实时页不受影响）", p, card, ry);
+      draw_note(gfx, "关闭后本机页面与网页端历史曲线都停止采集", p, card, ry);
       ry += kNoteH;
     }
 
@@ -545,21 +559,25 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
   {
     // 只把**真实存在的原因**写出来，逐行一条；全可用时这一行显示「全部指标可用」。
     std::vector<std::string> notes;
-    if (!snap.system.unavailable_reason.empty()) {
-      // 采集层用「；」分隔多条原因，这里拆开逐行显示（一行一条更好读）。
-      std::string rest = snap.system.unavailable_reason;
-      size_t pos = 0;
-      while ((pos = rest.find("；")) != std::string::npos) {
-        notes.push_back(rest.substr(0, pos));
-        rest.erase(0, pos + 3);
+    if (!collecting) {
+      notes.push_back("「采集系统性能数据」已关闭，未在采样");
+    } else {
+      if (!snap.system.unavailable_reason.empty()) {
+        // 采集层用「；」分隔多条原因，这里拆开逐行显示（一行一条更好读）。
+        std::string rest = snap.system.unavailable_reason;
+        size_t pos = 0;
+        while ((pos = rest.find("；")) != std::string::npos) {
+          notes.push_back(rest.substr(0, pos));
+          rest.erase(0, pos + 3);
+        }
+        if (!rest.empty()) notes.push_back(rest);
       }
-      if (!rest.empty()) notes.push_back(rest);
+      if (snap.unreadable_processes > 0) {
+        notes.push_back("有 " + std::to_string(snap.unreadable_processes) +
+                        " 个进程因权限不足未纳入统计（以管理员身份运行可读全）");
+      }
+      if (notes.empty()) notes.push_back("全部指标可用");
     }
-    if (snap.unreadable_processes > 0) {
-      notes.push_back("有 " + std::to_string(snap.unreadable_processes) +
-                      " 个进程因权限不足未纳入统计（以管理员身份运行可读全）");
-    }
-    if (notes.empty()) notes.push_back("全部指标可用");
 
     const float card_h = kPad * 2 + kNoteH * static_cast<float>(notes.size() + 1);
     const RectF card = row_rect(page_layout, y, card_h);

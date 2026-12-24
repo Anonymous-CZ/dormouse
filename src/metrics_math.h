@@ -59,6 +59,14 @@ inline constexpr int kDefaultConfirmSec = 60;
 inline constexpr int kDefaultReleaseSec = 30;
 inline constexpr int kDefaultCooldownSec = 1800;
 
+// 「现在要不要起采样线程」的总判据。
+// 「采集系统性能数据」总开关（config.toml metricsEnabled）关掉时一律不采 —— 用户对这两个
+// 字的直觉就是关了就不再采集；只看页面可见的话 set_wanted 照样拉起采样线程，页面读数
+// 还在每拍跳（3.40.x 修的「关了开关还显示各种数据」）。开着时 = 页面可见 || 高温守卫要读数。
+inline bool sampling_wanted(bool metrics_enabled, bool page_visible, bool guard_needs) {
+  return metrics_enabled && (page_visible || guard_needs);
+}
+
 // 守卫触发后的冷却：防止刚休眠回来又被同一条越线立刻带走。与定时休眠计划撞车时守卫优先。
 inline constexpr int kGuardCooldownSec = 600;
 

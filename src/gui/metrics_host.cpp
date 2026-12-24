@@ -262,7 +262,7 @@ bool take_kill_result(KillResult& out) {
 // 为什么需要单独一个 wanted：网页端的历史曲线要求数据持续流。
 // 若只有「性能页可见 || 守卫在保持清醒窗口内」才采样，那么用户平时不开本地页面时
 // 云端就一条数据都没有 —— 「网页端能看历史」这条需求直接落空。
-// 因此采样开关（config.toml 的 metricsEnabled）独立决定云端这一路。
+// 因此「采集系统性能数据」总开关（config.toml 的 metricsEnabled）也决定云端这一路。
 
 void set_cloud_wanted(bool wanted) {
   if (wanted == g_cloud_wanted.load(std::memory_order_relaxed)) return;
@@ -388,6 +388,11 @@ void stop() {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_running = false;
     g_stop = false;
+    // 停线程即「采集已关」：把最后一拍清掉，否则页面 / 悬浮条会一直停在关掉前的旧读数上
+    // （用户看到的现象就是「关了『采集系统性能数据』数据还在」）。
+    g_snapshot = Snapshot{};
+    ++g_revision;
+    g_revision_atomic.store(g_revision, std::memory_order_relaxed);
   }
   g_wanted.store(false, std::memory_order_relaxed);
 

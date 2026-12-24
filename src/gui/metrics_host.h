@@ -61,13 +61,15 @@ struct Snapshot {
   unsigned logical_cores = 1;
 };
 
-// UI 线程每拍调用。wanted 由「性能页可见 || 高温守卫正在保持清醒窗口内」决定。
+// UI 线程每拍调用。wanted 由「（性能页可见 || 高温守卫正在保持清醒窗口内）
+// 且「采集系统性能数据」总开关（config.toml metricsEnabled）开着」决定。
 void set_wanted(bool wanted);
 bool running();
 
 // 云端上报这一路。与 set_wanted **独立**：网页端的历史曲线要求数据持续流，
 // 若只有本地页面被看着才采样，用户平时不开本地页面时云端就一条数据都没有 ——
-// 「网页端能看历史」这条需求直接落空。由 config.toml 的 metricsEnabled 决定。
+// 「网页端能看历史」这条需求直接落空。由 config.toml 的 metricsEnabled 决定 ——
+// 同一个开关也是本地采集的总开关（见 window.cpp tick_metrics）。
 void set_cloud_wanted(bool wanted);
 bool cloud_wanted();
 

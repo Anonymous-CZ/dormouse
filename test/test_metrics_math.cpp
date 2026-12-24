@@ -496,6 +496,16 @@ void test_action_and_notify_sec() {
   CHECK(normalize_notify_sec(99999) == kMaxNotifySec, "超上限钳到上限");
 }
 
+// 「采集系统性能数据」总开关：关掉后即使页面可见 / 守卫要读数也不能再采样 ——
+// 否则页面读数照样每拍刷新（用户报的「关了还显示各种数据」）。
+void test_sampling_wanted() {
+  CHECK(!sampling_wanted(false, true, true), "总开关关掉 → 页面可见也不采");
+  CHECK(!sampling_wanted(false, false, false), "总开关关掉 → 什么都不采");
+  CHECK(sampling_wanted(true, true, false), "总开关开着 + 页面可见 → 采");
+  CHECK(sampling_wanted(true, false, true), "总开关开着 + 守卫要读数 → 采");
+  CHECK(!sampling_wanted(true, false, false), "总开关开着 + 没人看 → 不采");
+}
+
 }  // namespace
 
 int main() {
@@ -518,6 +528,7 @@ int main() {
   test_format();
   test_backend_mapping();
   test_action_and_notify_sec();
+  test_sampling_wanted();
 
   if (g_fail == 0) {
     std::printf("\n[test_metrics_math] ALL PASS\n");
