@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <vector>
 
 #include "gui/widgets.h"
 
@@ -87,19 +88,49 @@ void draw_arrow(Gdiplus::Graphics* g, const am::Shape& s) {
 
 // 马赛克：按块取原图中点像素填满整块。取中点而不是平均值 —— 前者在放大观察时更接近
 // 「原图被模糊」，后者会让整块变灰，打码区域与周围明显脱节。
+//
+// 性能：不能逐块 Gdiplus::SolidBrush + FillRectangle —— 1080p 选区约 6 万块，而拖动草稿
+// 每帧都要重画一次（鼠标每动一下就 invalidate），几十万次 GDI+ 调用让马赛克拉框明显不
+// 跟手（其它工具只是一笔描边，所以没这个感觉）。改成先把每块的采样色写进一张
+// cols×rows 的小位图（1 像素 = 1 块），再一次性最近邻放大到矩形 —— 整块只做 1 次 DrawImage。
 void draw_mosaic(Gdiplus::Graphics* g, const RenderContext& rc, const am::Shape& s) {
   const int block = am::mosaic_block(s.thickness);
   const RECT r = rect_of(s.rect);
   if (r.right <= r.left || r.bottom <= r.top) return;
-  for (int y = r.top; y < r.bottom; y += block) {
+  const int w = static_cast<int>(r.right - r.left);
+  const int h = static_cast<int>(r.bottom - r.top);
+  const int cols = (w + block - 1) / block;
+  const int rows = (h + block - 1) / block;
+  if (cols <= 0 || rows <= 0) return;
+
+  // PixelFormat32bppARGB 的显存布局就是小端 0xAARRGGBB，可直接按 uint32_t 填。
+  std::vector<uint32_t> cells(static_cast<std::size_t>(cols) * static_cast<std::size_t>(rows));
+  for (int j = 0; j < rows; ++j) {
+    const int y = r.top + j * block;
     const int bh = std::min(block, static_cast<int>(r.bottom) - y);
-    for (int x = r.left; x < r.right; x += block) {
+    for (int i = 0; i < cols; ++i) {
+      const int x = r.left + i * block;
       const int bw = std::min(block, static_cast<int>(r.right) - x);
       const uint32_t px = sample_desktop(rc, x + bw / 2, y + bh / 2);
-      Gdiplus::SolidBrush brush(color_of(0xFF000000u | (px & 0x00FFFFFFu)));
-      g->FillRectangle(&brush, Gdiplus::Rect(x, y, bw, bh));
+      const std::size_t index =
+          static_cast<std::size_t>(j) * static_cast<std::size_t>(cols) + static_cast<std::size_t>(i);
+      cells[index] = 0xFF000000u | (px & 0x00FFFFFFu);
     }
   }
+  Gdiplus::Bitmap tile_bmp(cols, rows, cols * 4, PixelFormat32bppARGB,
+                           reinterpret_cast<BYTE*>(cells.data()));
+  if (tile_bmp.GetLastStatus() != Gdiplus::Ok) return;
+
+  // 放大后的边长取 cols*block（比 w 大出最后一块的零头），用交集裁剪把溢出部分切掉 ——
+  // 这样每块的边界仍落在 i*block 上，与逐块 FillRectangle 的格子完全一致（直接缩到 w
+  // 会让各块宽度不均，边缘那列颜色会抖）。
+  const Gdiplus::GraphicsState state = g->Save();
+  g->SetClip(Gdiplus::Rect(r.left, r.top, w, h), Gdiplus::CombineModeIntersect);
+  g->SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+  g->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+  g->DrawImage(&tile_bmp, Gdiplus::Rect(r.left, r.top, cols * block, rows * block), 0, 0, cols,
+               rows, Gdiplus::UnitPixel);
+  g->Restore(state);
 }
 
 // 放大标注：把矩形中心 1/zoom 大小的原图铺满矩形。
