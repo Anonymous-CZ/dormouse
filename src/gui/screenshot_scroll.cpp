@@ -617,7 +617,7 @@ void redraw_draft() {
     rc.vw = g.w;
     rc.vh = g.h;
     rc.dpi = 96;
-    screenshot::draw_shape(&gfx, rc, g.annot_draft, false);
+    screenshot::draw_shape(&gfx, rc, g.annot_draft, am::draft_needs_outline(g.annot_draft.tool));
   }
   POINT dst{g.sel.left + x0, g.sel.top + y0};
   POINT src{0, 0};

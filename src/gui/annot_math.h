@@ -127,6 +127,12 @@ inline bool is_filled_tool(Tool t) { return t == Tool::Spot; }
 // 文字类工具需要弹输入框（覆盖层里唯一的文本输入入口）。
 inline bool is_text_tool(Tool t) { return t == Tool::Text; }
 
+// 拖动中的草稿要不要借用「选中框」那圈虚线（draw_shape 的 selected 参数）。
+// 只有马赛克需要：它拖动时只铺马赛克块、没有任何自己的描边，不画这圈框就看不出当前
+// 框到的范围（其它工具都自带描边或图形）。松手后 doc().add() 会自动选中它，同一圈
+// 虚线才出现 —— 否则用户看到的就是「停手才看到马赛克范围」。
+inline bool draft_needs_outline(Tool t) { return t == Tool::Mosaic; }
+
 // ───────────────────────── 标注 ─────────────────────────
 
 struct Shape {

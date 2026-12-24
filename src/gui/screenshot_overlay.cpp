@@ -880,7 +880,9 @@ void draw_canvas_view(Gdiplus::Graphics& gfx) {
   for (std::size_t i = 0; i < shapes.size(); ++i) {
     screenshot::draw_shape(&gfx, rc, shapes[i], doc().selected() == static_cast<int>(i));
   }
-  if (g.drawing) screenshot::draw_shape(&gfx, rc, g.draft, false);
+  if (g.drawing) {
+    screenshot::draw_shape(&gfx, rc, g.draft, am::draft_needs_outline(g.draft.tool));
+  }
   gfx.Restore(st);
 }
 
@@ -921,7 +923,9 @@ void render(Gdiplus::Graphics& gfx) {
       const bool selected = g.editing && doc().selected() == static_cast<int>(i);
       screenshot::draw_shape(&gfx, rc, shapes[i], selected);
     }
-    if (g.drawing) screenshot::draw_shape(&gfx, rc, g.draft, false);
+    if (g.drawing) {
+      screenshot::draw_shape(&gfx, rc, g.draft, am::draft_needs_outline(g.draft.tool));
+    }
     draw_selection_frame(gfx, sel);
     draw_selection_label(gfx, sel);
   } else if (!g.chain.empty()) {

@@ -4,7 +4,7 @@
 //
 // 覆盖点：11 个工具表、标注增删与撤销重做栈（含「撤销后再画清空重做」）、
 // 顶层优先命中 + 容差、序号自增跳过已用号、拖动与撤销恢复、马赛克块尺寸归一、
-// 点到线段的距离（画笔轨迹命中）。
+// 马赛克草稿选中框判定、点到线段的距离（画笔轨迹命中）。
 #include <cstdio>
 #include <string>
 
@@ -205,6 +205,14 @@ void test_mosaic_block() {
   CHECK(am::mosaic_block(100) == 32, "块尺寸有上限（大选区不糊成一团）");
 }
 
+void test_draft_outline() {
+  // 马赛克草稿没有自己的描边，不画选中框的话拖动中看不到框到哪了（松手被选中才出现）。
+  CHECK(am::draft_needs_outline(Tool::Mosaic), "马赛克草稿要画虚线选中框");
+  CHECK(!am::draft_needs_outline(Tool::Rect) && !am::draft_needs_outline(Tool::Ellipse) &&
+            !am::draft_needs_outline(Tool::Lens) && !am::draft_needs_outline(Tool::Spot),
+        "自带描边的工具草稿不额外画选中框");
+}
+
 void test_clamp_shape() {
   const RectI sel{100, 100, 200, 200};
   const RectI inside = am::clamp_to_selection(RectI{120, 120, 50, 50}, sel);
@@ -229,6 +237,7 @@ int main() {
   test_point_seg_distance();
   test_bounds();
   test_mosaic_block();
+  test_draft_outline();
   test_clamp_shape();
 
   if (g_fail != 0) {
