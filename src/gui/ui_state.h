@@ -290,9 +290,10 @@ struct MetricsState {
   std::string notify_sec_text = std::to_string(metrics_math::kDefaultNotifySec);
 
   // ── 生效值（落 config.toml，thermal_guard 读它）──
-  // 采样总开关（config.toml 的 metricsEnabled）。默认开 —— 网页端的历史曲线
-  // 全靠它持续供数。与 guard_enabled 刻意分开：守卫会动电源，采样只是读个数。
-  bool metrics_enabled = true;
+  // 性能监控页开关（config.toml 的 metricsEnabled）。默认**关**：关着时侧栏不显示「性能
+  // 监控」页，也不采样（本地页面与网页端历史曲线都没数据）。与 guard_enabled 刻意分开：
+  // 守卫会动电源，采样只是读个数。
+  bool metrics_enabled = false;
   bool guard_enabled = false;   // 「监控可手动关闭」
   bool trust_acpi_cpu = false;  // 信任 ACPI 热区温度作判据（默认关，见可行性文档 §2）
   int cpu_max_c = metrics_math::kDefaultCpuMaxC;      // <= 0 = 该项关闭

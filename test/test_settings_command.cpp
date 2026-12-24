@@ -66,6 +66,14 @@ void test_existing_settings_still_routed() {
   }
 }
 
+void test_metrics_page_switch_routed() {
+  // 新增的「性能监控页」开关在设置页常规区：谓词要认它，否则点击落到兜底（无反应）。
+  const int id = static_cast<int>(CMD_SET_METRICS_PAGE);
+  CHECK(is_settings_command(id), "性能监控页开关归设置页");
+  CHECK(!old_settings_range(id), "性能监控页开关不在旧闭区间 50..62 内");
+  CHECK(!claimed_elsewhere(id), "性能监控页开关不被其它页面的谓词抢走");
+}
+
 void test_other_pages_not_swallowed() {
   // 设置分支在 dispatch 里排在热键 / 键鼠锁定之前。谓词若把它们认进来，
   // 会进 on_settings_command 的 default，同样是「点了没反应」。
@@ -83,6 +91,7 @@ void test_other_pages_not_swallowed() {
 int main() {
   test_remote_caps_escape_old_range();
   test_existing_settings_still_routed();
+  test_metrics_page_switch_routed();
   test_other_pages_not_swallowed();
   if (g_fail == 0) {
     std::printf("全部通过\n");

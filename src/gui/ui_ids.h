@@ -267,6 +267,8 @@ enum Cmd {
   // 「上报间隔」应用（3.32.0）：同样落在 62 与对话框(70) 之间的空档，必须登记进
   // is_settings_command，否则点击被计划中心兜底吃掉（悬停能命中、点击没反应）。
   CMD_SET_PUSH_INTERVAL = 68,
+  // 「性能监控页」开关（3.40.15）：开关在设置页常规区，关掉后侧栏不显示性能监控页也不采样。
+  CMD_SET_METRICS_PAGE = 69,
   CMD_SET_OPEN_PROGRAM_CONFIG = 61,
   CMD_SET_CHECK_UPDATE = 62,
 
@@ -368,7 +370,7 @@ enum Cmd {
   CMD_METRICS_ACTION_SLEEP = 202,          // 越线动作：睡眠
   CMD_METRICS_TOGGLE_OVERLAY = 203,        // 贴底悬浮条开关
   CMD_METRICS_CANCEL_GUARD = 204,          // 取消在途的高温保护倒计时
-  CMD_METRICS_TOGGLE_SAMPLING = 205,       // 采集系统性能数据总开关（config.toml metricsEnabled）
+  CMD_METRICS_TOGGLE_SAMPLING = 205,       // 旧页内「采集系统性能数据」开关（3.40.15 已移到设置页 CMD_SET_METRICS_PAGE）
   CMD_METRICS_TOGGLE_TASKBAR_TIP = 206,    // 悬停任务栏按钮时的占用提示（taskbarTipEnabled）
   CMD_METRICS_TOGGLE_TRAY_TIP = 207,       // 通知区第三方托盘图标也弹占用（trayIconTipEnabled）
 
@@ -479,7 +481,8 @@ inline bool is_settings_command(int id) {
          id == CMD_SET_HISTORY_TOGGLE || id == CMD_SET_POLL_INTERVAL ||
          id == CMD_SET_OPEN_PROGRAM_CONFIG || id == CMD_SET_CHECK_UPDATE ||
          id == CMD_SET_REMOTE_CAP_0 || id == CMD_SET_REMOTE_CAP_1 || id == CMD_SET_REMOTE_CAP_2 ||
-         id == CMD_SET_REMOTE_CAP_3 || id == CMD_SET_REMOTE_CAP_4 || id == CMD_SET_PUSH_INTERVAL;
+         id == CMD_SET_REMOTE_CAP_3 || id == CMD_SET_REMOTE_CAP_4 || id == CMD_SET_PUSH_INTERVAL ||
+         id == CMD_SET_METRICS_PAGE;
 }
 
 // 显示页的「逐行」命令段：每块屏一行亮度滑块、每个程序一行音量滑块 + 静音开关。

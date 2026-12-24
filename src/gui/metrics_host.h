@@ -62,7 +62,7 @@ struct Snapshot {
 };
 
 // UI 线程每拍调用。wanted 由「（性能页可见 || 高温守卫正在保持清醒窗口内）
-// 且「采集系统性能数据」总开关（config.toml metricsEnabled）开着」决定。
+// 且「性能监控页」开关（config.toml metricsEnabled）开着」决定。
 void set_wanted(bool wanted);
 bool running();
 

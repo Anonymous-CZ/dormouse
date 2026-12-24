@@ -309,39 +309,18 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
 
   // ───────────────────────── 卡片 3：监控与预警 ─────────────────────────
   {
-    // 高度 = 上下内边距 + 标题行 + 11 行控件 + 4 行说明（采样开关、悬停提示开关各占一行）。
+    // 高度 = 上下内边距 + 标题行 + 10 行控件 + 3 行说明（悬停提示开关各占一行）。
     // 行数写死在这里是刻意的：本卡不随数据条数变化，写死能保证「勾开关时卡片不跳版」。
     //
     // 标题行（kTitleH）必须和 ry 初值用同一个常量、且同样进 card_h：3.20.1 之前 card_h 里
     // 漏了它（只算 kPad * 2 + 行高总和），卡片比实际内容矮 8px，最后一条说明文字被卡片
     // 下边框横切过去、下半截落在卡片外，看起来像掉进了两张卡之间的缝里。
-    const float card_h = kPad * 2 + kTitleH + kRowH * 11 + kNoteH * 4;
+    const float card_h = kPad * 2 + kTitleH + kRowH * 10 + kNoteH * 3;
     const RectF card = row_rect(page_layout, y, card_h);
     draw_card(gfx, card);
     draw_card_title(gfx, p, card, "监控与预警");
 
     float ry = card.y + kPad + kTitleH;
-
-    // 采集总开关。与下面的高温守卫刻意分开：守卫会动电源、采集只是读个数，
-    // 混成一个开关会让「只想看监控、不想自动休眠」的用户无从选择。
-    {
-      const RectF row(card.x + kPad, ry, card.w - kPad * 2, kRowH);
-      if (row_visible(fc, row)) {
-        fc.register_hit(row, CMD_METRICS_TOGGLE_SAMPLING);
-        draw_text(gfx, "采集系统性能数据", row.x, row.y, 0, p.text_primary, true, row.h);
-        Switch sw;
-        sw.on = m.metrics_enabled;
-        sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
-                        kSwitchTrackW, kSwitchTrackH);
-        draw_switch(gfx, sw, fc.hover_id() == CMD_METRICS_TOGGLE_SAMPLING ? BtnState::Hover
-                                                                         : BtnState::Normal);
-      }
-      ry += kRowH;
-      // 说明里必须点明「网页端历史曲线靠它」：只写「采集数据」的话，用户关掉它之后
-      // 会发现网页端曲线断了却不知道为什么（关掉本地页面不影响云端，但关掉这个开关会）。
-      draw_note(gfx, "关闭后本机页面与网页端历史曲线都停止采集", p, card, ry);
-      ry += kNoteH;
-    }
 
     // 高温守卫总开关（整行可点，与设置页的开关同一交互约定）。
     {

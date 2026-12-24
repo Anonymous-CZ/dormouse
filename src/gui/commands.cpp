@@ -148,7 +148,9 @@ void on_nav_command(Cmd id, UiState& st) {
     case CMD_NAV_PROGRAMS: st.page = Page::Programs; break;
     case CMD_NAV_SETTINGS: st.page = Page::Settings; break;
     case CMD_NAV_DISPLAY: st.page = Page::Display; break;
-    case CMD_NAV_METRICS: st.page = Page::Metrics; break;
+    case CMD_NAV_METRICS:
+      if (st.metrics.metrics_enabled) st.page = Page::Metrics;
+      break;
     case CMD_NAV_SCREENSHOT: st.page = Page::Screenshot; break;
     default: break;
   }
@@ -619,6 +621,15 @@ void on_settings_command(Cmd id, UiState& st, HWND hwnd) {
     case CMD_SET_POLL_INTERVAL: settings_host::apply_cloud_poll_interval(st); break;
     case CMD_SET_PUSH_INTERVAL: settings_host::apply_cloud_push_interval(st); break;
     case CMD_SET_CHECK_UPDATE: request_update_check(st); break;
+    case CMD_SET_METRICS_PAGE:
+      // 同一个 metrics_enabled 既决定侧栏是否显示「性能监控」页，也决定是否采样。
+      st.metrics.metrics_enabled = !st.metrics.metrics_enabled;
+      settings_host::schedule_persist(st);
+      toast_queue().push(st.metrics.metrics_enabled
+                             ? "已开启性能监控页，开始采集系统性能数据"
+                             : "已关闭性能监控页，不再采集系统性能数据",
+                         st.metrics.metrics_enabled ? Tone::Success : Tone::Neutral);
+      break;
     case CMD_SET_HISTORY_TOGGLE:
       // 纯展示开关（不落盘，见 SettingsState::history_expanded）：收起后只显示最新一条，
       // 展开列出全部版本改动。设置页内容高度随之变化，页面每帧按当前状态重算卡片高度。
@@ -2855,8 +2866,11 @@ bool dispatch_shortcut(int vk, bool ctrl, UiState& st) {
     case '5': st.page = Page::Settings; return true;
     // Ctrl+6 = 显示与音量（侧栏顺序排在设置之前，但号段沿用递增，避免改掉既有肌肉记忆）
     case '6': st.page = Page::Display; return true;
-    // Ctrl+7 = 性能监控（3.20.0）
-    case '7': st.page = Page::Metrics; return true;
+    // Ctrl+7 = 性能监控（3.20.0）。页面开关关着时不认这个键（侧栏里也没有入口）。
+    case '7':
+      if (!st.metrics.metrics_enabled) return false;
+      st.page = Page::Metrics;
+      return true;
     case 'N': st.page = Page::Plans; st.plan_center.open = true; return true;
     default: return false;
   }

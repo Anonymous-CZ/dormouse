@@ -262,7 +262,7 @@ bool take_kill_result(KillResult& out) {
 // 为什么需要单独一个 wanted：网页端的历史曲线要求数据持续流。
 // 若只有「性能页可见 || 守卫在保持清醒窗口内」才采样，那么用户平时不开本地页面时
 // 云端就一条数据都没有 —— 「网页端能看历史」这条需求直接落空。
-// 因此「采集系统性能数据」总开关（config.toml 的 metricsEnabled）也决定云端这一路。
+// 因此「性能监控页」开关（config.toml 的 metricsEnabled）也决定云端这一路。
 
 void set_cloud_wanted(bool wanted) {
   if (wanted == g_cloud_wanted.load(std::memory_order_relaxed)) return;

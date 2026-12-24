@@ -65,6 +65,9 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
 
   float y = 72;
   for (const auto& item : kNavItems) {
+    // 「性能监控」是可选页面（设置页里的「性能监控页」开关，默认关）：关着时整条入口不画，
+    // 侧栏自然上提补位（continue 在 y += 48 之前，后面的项不会留空行）。
+    if (item.page == Page::Metrics && !st.metrics.metrics_enabled) continue;
     RectF r(8, y, l.nav_w - 16, 40);
     fc.register_hit(r, item.cmd);
 

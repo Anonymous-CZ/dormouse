@@ -78,6 +78,8 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
       {"关闭窗口时最小化到托盘", "关闭按钮不退出程序", st.settings.minimize_to_tray,
        CMD_SET_TRAY_MIN},
       {"执行前提醒", "计划触发前弹提醒（系统通知 + 置顶浮层）", st.settings.remind, CMD_SET_REMIND},
+      {"性能监控页", "开启后在侧栏显示「性能监控」页并采集系统性能数据（默认关闭）",
+       st.metrics.metrics_enabled, CMD_SET_METRICS_PAGE},
   };
   for (const auto& row : rows) {
     RectF r(l_x, y, l_w, 44);
