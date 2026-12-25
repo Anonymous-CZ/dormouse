@@ -22,6 +22,7 @@ void draw_hline(Canvas& canvas, float x1, float x2, float y, const Color& color)
 void draw_rounded_stroke(Canvas& canvas, const RectF& rect, const Color& color, float radius,
                          float width = 1.0f);
 void fill_rounded_safe(Canvas& canvas, const RectF& rect, const Color& color, float radius);
+void fill_rect(Canvas& canvas, const RectF& rect, const Color& color);
 
 // 兼容页面里遗留的 int font 编号，内部转成 FontRole。迁移中的页面可以逐步换枚举。
 inline void draw_text(Canvas& canvas, const std::string& text, float x, float y, int font,

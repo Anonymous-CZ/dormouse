@@ -60,8 +60,9 @@ bool row_visible(const FrameContext& fc, const RectF& row) {
 }
 
 // 卡片标题。
-void draw_card_title(void* gfx, const Palette& p, const RectF& card, const std::string& title) {
-  draw_text(gfx, title, card.x + kPad, card.y + kPad, 2, p.text_primary);
+void draw_card_title(render::Canvas* canvas, const Palette& p, const RectF& card,
+                     const std::string& title) {
+  render::draw_text(*canvas, title, card.x + kPad, card.y + kPad, 2, p.text_primary);
 }
 
 // 说明行的**唯一出口**：一律按卡片可用宽度截断。
@@ -70,23 +71,27 @@ void draw_card_title(void* gfx, const Palette& p, const RectF& card, const std::
 // 不截断的后果是**文字越过卡片右边界**（离屏截图里一眼可见，用户直接报了这条 bug）；
 // 而更麻烦的是它只在某些窗口宽度下出现 —— 按当前宽度手调文案「看起来修好了」，
 // 用户把窗口拉窄一点又会越界。截断是唯一与宽度无关的做法。
-void draw_note(void* gfx, const std::string& text, const Palette& p, const RectF& card, float y) {
+void draw_note(render::Canvas* canvas, const std::string& text, const Palette& p,
+               const RectF& card, float y) {
   // 再留 6px 余量（`kNoteSlack`）：measure_text 与 draw_text 现在用的是同一条渲染提示，
   // 但两者仍分处不同 Graphics（一块 1×1 位图 vs 真实绘制面），极端字体下可能还残差几像素。
   // 说明行多截一个字完全不伤可读性，而骑到卡片边框上非常显眼 —— 代价不对称，所以留余量。
   constexpr float kNoteSlack = 6.0f;
   const float max_w = card.w - kPad * 2 - kNoteSlack;
-  draw_text(gfx, ellipsize(text, 5, max_w), card.x + kPad, y, 5, p.text_tertiary, true, kNoteH);
+  render::draw_text(*canvas, render::ellipsize(*canvas, text, 5, max_w), card.x + kPad, y, 5,
+                    p.text_tertiary, true, kNoteH);
 }
 
 // 一个指标格：小标签 + 大数值。alert=true 时数值用警戒色（当前已越线）。
-void draw_gauge(void* gfx, const Palette& p, const RectF& cell, const std::string& label,
+void draw_gauge(render::Canvas* canvas, const Palette& p, const RectF& cell, const std::string& label,
                 const std::string& value, bool available, bool alert) {
-  draw_text(gfx, ellipsize(label, 5, cell.w), cell.x, cell.y + 8, 5, p.text_tertiary);
+  render::draw_text(*canvas, render::ellipsize(*canvas, label, 5, cell.w), cell.x, cell.y + 8, 5,
+                    p.text_tertiary);
   const Color color = !available ? p.text_disabled : (alert ? p.danger : p.text_primary);
   // 数值用大一号字号，且**位置固定**（不做右对齐）：数值每拍都在变，
   // 右对齐会让整行数字左右跳动，读起来很累。
-  draw_text(gfx, ellipsize(value, 2, cell.w), cell.x, cell.y + 28, 2, color);
+  render::draw_text(*canvas, render::ellipsize(*canvas, value, 2, cell.w), cell.x, cell.y + 28, 2,
+                    color);
 }
 
 // 阈值 / 显示文案：不可用一律 "--"（与 metrics_math::format_temp 同一约定）。
@@ -117,7 +122,7 @@ metrics_math::Thresholds thresholds_of(const MetricsState& m) {
 
 float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout) {
   const Palette& p = fc.palette();
-  void* gfx = fc.gfx();
+  render::Canvas* canvas = fc.canvas();
   MetricsState& m = st.metrics;
   // 一次快照读全：本帧所有数值都来自同一拍，不会出现「CPU 是这拍、榜单是上拍」。
   const metrics_host::Snapshot snap = metrics_host::snapshot();
@@ -139,7 +144,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
   // ───────────────────────── 卡片 1：实时读数条 ─────────────────────────
   {
     const RectF card = row_rect(page_layout, y, kGaugeH);
-    draw_card(gfx, card);
+    render::draw_card(*canvas, card);
 
     const std::string cpu = collecting && snap.valid && snap.system.cpu_pct_valid
                                 ? metrics_math::format_percent(snap.system.cpu_pct)
@@ -181,21 +186,21 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
     for (int i = 0; i < kGaugeCount; ++i) {
       const RectF cell(card.x + kPad + static_cast<float>(i) * cell_w, card.y, cell_w,
                        card.h - kPad);
-      draw_gauge(gfx, p, cell, cells[i].label, cells[i].value, cells[i].available,
+      draw_gauge(canvas, p, cell, cells[i].label, cells[i].value, cells[i].available,
                  cells[i].alert);
       // 格与格之间一条竖分隔线（数据密集但不堆装饰）：细到 1px 且上下留白，
       // 避免六格读数被看成一整行连续数字。
       if (i > 0) {
-        fill_rect(gfx, RectF(cell.x - 6.0f, card.y + 16.0f, 1.0f, card.h - 40.0f), p.stroke_card);
+        render::fill_rect(*canvas, RectF(cell.x - 6.0f, card.y + 16.0f, 1.0f, card.h - 40.0f), p.stroke_card);
       }
     }
     // 采样进行中但还没出第一拍时给一句实话：CPU 占用需要两拍才有增量，
     // 因此刚打开页面那一下必然显示 "--"，不说清楚会被当成坏了。
     if (!collecting) {
-      draw_text(gfx, "已关闭「采集系统性能数据」，不再采样", card.x + kPad, card.y + card.h - 22,
+      render::draw_text(*canvas, "已关闭「采集系统性能数据」，不再采样", card.x + kPad, card.y + card.h - 22,
                 5, p.text_tertiary);
     } else if (!snap.valid) {
-      draw_text(gfx, "正在采集第一拍…", card.x + kPad, card.y + card.h - 22, 5, p.text_tertiary);
+      render::draw_text(*canvas, "正在采集第一拍…", card.x + kPad, card.y + card.h - 22, 5, p.text_tertiary);
     }
   }
   y += kGaugeH + kCardGap;
@@ -204,8 +209,8 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
   {
     const float list_h = kPad * 2 + kRowH + kRowH * 3;
     const RectF card = row_rect(page_layout, y, list_h);
-    draw_card(gfx, card);
-    draw_card_title(gfx, p, card, "占用前三的应用");
+    render::draw_card(*canvas, card);
+    draw_card_title(canvas, p, card, "占用前三的应用");
 
     // 榜单选择器：一格一个命令（命中表里没有分段控件的 BtnState，悬停下标由页面换算）。
     const float seg_w = 180.0f;
@@ -227,7 +232,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
                               seg_rect.h),
                         cmds[i]);
       }
-      draw_segmented(gfx, seg);
+      render::draw_segmented(*canvas, seg);
     }
 
     // 本帧画出来的行 → (pid, name)。命中表与它是同一帧产物，点击时按下标取回。
@@ -264,23 +269,23 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         }
         // 数值列固定宽度右对齐到按钮左侧：数字宽度变化时不推动按钮。
         const float value_right = row_rect_i.x + row_rect_i.w - kBtnW - 16.0f;
-        const float value_w = measure_text(value, 0);
-        draw_text(gfx, value, value_right - value_w, row_rect_i.y, 0, p.text_secondary, true,
+        const float value_w = render::measure_text(*canvas, value, 0);
+        render::draw_text(*canvas, value, value_right - value_w, row_rect_i.y, 0, p.text_secondary, true,
                   row_rect_i.h);
 
         // 名字：占满「左边到数值列」之间的空间，超长截断。
         const float name_max = std::max(80.0f, value_right - value_w - 16.0f - row_rect_i.x);
         if (allowed) {
-          draw_text(gfx, ellipsize(row.name, 0, name_max), row_rect_i.x, row_rect_i.y, 0,
+          render::draw_text(*canvas, render::ellipsize(*canvas, row.name, 0, name_max), row_rect_i.x, row_rect_i.y, 0,
                     p.text_primary, true, row_rect_i.h);
         } else {
           // 不可结束：名字上移一行，原因写在**名字下面**，而不是横向挤在名字与数值之间
           // —— 横向排会与数值列重叠成一团（离屏截图实测过），两行排反而更好读。
           // 禁用按钮不注册命中（因此没有悬浮提示），所以原因必须写在行内。
-          draw_text(gfx, ellipsize(row.name, 0, name_max), row_rect_i.x, row_rect_i.y + 1, 0,
+          render::draw_text(*canvas, render::ellipsize(*canvas, row.name, 0, name_max), row_rect_i.x, row_rect_i.y + 1, 0,
                     p.text_primary, true, row_rect_i.h * 0.5f);
           const float reason_max = std::max(80.0f, value_right - row_rect_i.x - 8.0f);
-          draw_text(gfx, ellipsize(row.kill_reason, 5, reason_max), row_rect_i.x,
+          render::draw_text(*canvas, render::ellipsize(*canvas, row.kill_reason, 5, reason_max), row_rect_i.x,
                     row_rect_i.y + row_rect_i.h * 0.5f, 5, p.text_disabled, true,
                     row_rect_i.h * 0.5f);
         }
@@ -291,7 +296,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         kill.enabled = allowed;
         kill.rect = RectF(row_rect_i.x + row_rect_i.w - kBtnW,
                           row_rect_i.y + (row_rect_i.h - kBtnH) * 0.5f, kBtnW, kBtnH);
-        draw_command_button(fc, kill, metrics_row_cmd(static_cast<int>(i)));
+        draw_canvas_command_button(fc, kill, metrics_row_cmd(static_cast<int>(i)));
       }
     }
 
@@ -302,7 +307,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
       } else if (m.list_key != 2) {
         empty_text = snap.valid ? "暂无进程占用数据" : "正在采集第一拍…";
       }
-      draw_text(gfx, empty_text, card.x + kPad, row_y0, 5, p.text_tertiary, true, kRowH);
+      render::draw_text(*canvas, empty_text, card.x + kPad, row_y0, 5, p.text_tertiary, true, kRowH);
     }
   }
   y += kPad * 2 + kRowH + kRowH * 3 + kCardGap;
@@ -317,8 +322,8 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
     // 下边框横切过去、下半截落在卡片外，看起来像掉进了两张卡之间的缝里。
     const float card_h = kPad * 2 + kTitleH + kRowH * 10 + kNoteH * 3;
     const RectF card = row_rect(page_layout, y, card_h);
-    draw_card(gfx, card);
-    draw_card_title(gfx, p, card, "监控与预警");
+    render::draw_card(*canvas, card);
+    draw_card_title(canvas, p, card, "监控与预警");
 
     float ry = card.y + kPad + kTitleH;
 
@@ -327,12 +332,12 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
       const RectF row(card.x + kPad, ry, card.w - kPad * 2, kRowH);
       if (row_visible(fc, row)) {
         fc.register_hit(row, CMD_METRICS_TOGGLE_GUARD);
-        draw_text(gfx, "高温守卫", row.x, row.y, 0, p.text_primary, true, row.h);
+        render::draw_text(*canvas, "高温守卫", row.x, row.y, 0, p.text_primary, true, row.h);
         Switch sw;
         sw.on = m.guard_enabled;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        draw_switch(gfx, sw,
+        render::draw_switch(*canvas, sw,
                     fc.hover_id() == CMD_METRICS_TOGGLE_GUARD ? BtnState::Hover : BtnState::Normal);
       }
     }
@@ -351,14 +356,14 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
       const bool counting = thermal_guard_math::countdown_active(m.guard.state);
       const float cancel_w = counting ? (kBtnW + 12.0f) : 0.0f;
       const std::string status = thermal_guard_math::status_text(m.guard.state, gi);
-      draw_text(gfx, ellipsize(status, 5, card.w - kPad * 2 - cancel_w),
+      render::draw_text(*canvas, render::ellipsize(*canvas, status, 5, card.w - kPad * 2 - cancel_w),
                 card.x + kPad, ry, 5, counting ? p.caution : p.text_tertiary, true, kNoteH);
       if (counting && row_visible(fc, RectF(card.x + kPad, ry, card.w - kPad * 2, kNoteH))) {
         Button cancel_btn;
         cancel_btn.text = "取消";
         cancel_btn.style = BtnStyle::Standard;
         cancel_btn.rect = RectF(card.x + card.w - kPad - kBtnW, ry - 4.0f, kBtnW, kBtnH);
-        draw_command_button(fc, cancel_btn, CMD_METRICS_CANCEL_GUARD);
+        draw_canvas_command_button(fc, cancel_btn, CMD_METRICS_CANCEL_GUARD);
       }
     }
     ry += kNoteH;
@@ -367,7 +372,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
     {
       const RectF row(card.x + kPad, ry, card.w - kPad * 2, kRowH);
       if (row_visible(fc, row)) {
-        draw_text(gfx, "越线后", row.x, row.y, 0, p.text_primary, true, row.h);
+        render::draw_text(*canvas, "越线后", row.x, row.y, 0, p.text_primary, true, row.h);
         const float seg_w = 160.0f;
         const RectF seg_rect(row.x + row.w - seg_w, row.y + 2, seg_w, 28.0f);
         Segmented seg;
@@ -385,7 +390,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
                                 seg_rect.h),
                           cmds[i]);
         }
-        draw_segmented(gfx, seg);
+        render::draw_segmented(*canvas, seg);
       }
     }
     ry += kRowH;
@@ -432,7 +437,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         // 把框里的数字盖掉 —— 离屏截图实测过，看起来像「输入框里的值被吃了」。
         // 完整原因不在这里展开，统一由下方「传感器状态」卡片给出。
         const std::string label = std::string(field.label) + (field.available ? "" : "（不可用）");
-        draw_text(gfx, ellipsize(label, 5, kThresholdLabelW - 8.0f), row.x, row.y, 5,
+        render::draw_text(*canvas, render::ellipsize(*canvas, label, 5, kThresholdLabelW - 8.0f), row.x, row.y, 5,
                   field.available ? p.text_secondary : p.text_disabled, true, row.h);
         const RectF input(row.x + kThresholdLabelW, row.y + 2.0f, kInputW, 28.0f);
         const RectF apply(input.x + kInputW + 8, row.y + 2.0f, kBtnW, kBtnH);
@@ -440,7 +445,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         Button btn;
         btn.text = "应用";
         btn.rect = apply;
-        draw_command_button(fc, btn, field.cmd);
+        draw_canvas_command_button(fc, btn, field.cmd);
 
         // 当前生效值：右对齐列不固定（窗口越窄越靠近按钮），因此按**剩余宽度**截断，
         // 与说明行同一约定（宁可少显示几个字，也不能压到卡片右边界外）。
@@ -448,7 +453,7 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         const float applied_x = apply.x + apply.w + 16.0f;
         const float applied_w = card.x + card.w - kPad - applied_x;
         if (applied_w >= 56.0f) {
-          draw_text(gfx, ellipsize("当前 " + field.applied, 5, applied_w), applied_x, row.y, 5,
+          render::draw_text(*canvas, render::ellipsize(*canvas, "当前 " + field.applied, 5, applied_w), applied_x, row.y, 5,
                     p.text_secondary, true, row.h);
         }
       }
@@ -460,20 +465,20 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
       const RectF row(card.x + kPad, ry, card.w - kPad * 2, kRowH);
       if (row_visible(fc, row)) {
         fc.register_hit(row, CMD_METRICS_TOGGLE_TRUST_ACPI);
-        draw_text(gfx, "信任 ACPI 热区温度作为 CPU 判据", row.x, row.y, 0, p.text_primary, true,
+        render::draw_text(*canvas, "信任 ACPI 热区温度作为 CPU 判据", row.x, row.y, 0, p.text_primary, true,
                   row.h);
         Switch sw;
         sw.on = m.trust_acpi_cpu;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        draw_switch(gfx, sw, fc.hover_id() == CMD_METRICS_TOGGLE_TRUST_ACPI ? BtnState::Hover
+        render::draw_switch(*canvas, sw, fc.hover_id() == CMD_METRICS_TOGGLE_TRUST_ACPI ? BtnState::Hover
                                                                            : BtnState::Normal);
       }
       ry += kRowH;
       // 说明行必须同时讲清两件事：① 热区不是封装温度（数值口径不同）；
       // ② 这条数据**需要管理员权限**才拿得到（实测：非提升时查不到实例）。
       // 只说 ① 会让用户以为自己机器不支持，而实际上提升一下就能用。
-      draw_note(gfx, "ACPI 热区不等于 CPU 封装温度，且需以管理员身份启动才读得到；默认不参与触发",
+      draw_note(canvas, "ACPI 热区不等于 CPU 封装温度，且需以管理员身份启动才读得到；默认不参与触发",
                 p, card, ry);
       ry += kNoteH;
     }
@@ -485,12 +490,12 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
       const RectF row(card.x + kPad, ry, card.w - kPad * 2, kRowH);
       if (row_visible(fc, row)) {
         fc.register_hit(row, CMD_METRICS_TOGGLE_TASKBAR_TIP);
-        draw_text(gfx, "悬停任务栏图标显示占用", row.x, row.y, 0, p.text_primary, true, row.h);
+        render::draw_text(*canvas, "悬停任务栏图标显示占用", row.x, row.y, 0, p.text_primary, true, row.h);
         Switch sw;
         sw.on = m.taskbar_tip_enabled;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        draw_switch(gfx, sw, fc.hover_id() == CMD_METRICS_TOGGLE_TASKBAR_TIP ? BtnState::Hover
+        render::draw_switch(*canvas, sw, fc.hover_id() == CMD_METRICS_TOGGLE_TASKBAR_TIP ? BtnState::Hover
                                                                            : BtnState::Normal);
       }
       ry += kRowH;
@@ -503,12 +508,12 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
       const RectF row(card.x + kPad, ry, card.w - kPad * 2, kRowH);
       if (row_visible(fc, row)) {
         fc.register_hit(row, CMD_METRICS_TOGGLE_TRAY_TIP);
-        draw_text(gfx, "悬停托盘图标显示占用", row.x, row.y, 0, p.text_primary, true, row.h);
+        render::draw_text(*canvas, "悬停托盘图标显示占用", row.x, row.y, 0, p.text_primary, true, row.h);
         Switch sw;
         sw.on = m.tray_tip_enabled;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        draw_switch(gfx, sw, fc.hover_id() == CMD_METRICS_TOGGLE_TRAY_TIP ? BtnState::Hover
+        render::draw_switch(*canvas, sw, fc.hover_id() == CMD_METRICS_TOGGLE_TRAY_TIP ? BtnState::Hover
                                                                           : BtnState::Normal);
       }
       ry += kRowH;
@@ -519,16 +524,16 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
       const RectF row(card.x + kPad, ry, card.w - kPad * 2, kRowH);
       if (row_visible(fc, row)) {
         fc.register_hit(row, CMD_METRICS_TOGGLE_OVERLAY);
-        draw_text(gfx, "贴底占用悬浮条", row.x, row.y, 0, p.text_primary, true, row.h);
+        render::draw_text(*canvas, "贴底占用悬浮条", row.x, row.y, 0, p.text_primary, true, row.h);
         Switch sw;
         sw.on = m.overlay_enabled;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        draw_switch(gfx, sw, fc.hover_id() == CMD_METRICS_TOGGLE_OVERLAY ? BtnState::Hover
+        render::draw_switch(*canvas, sw, fc.hover_id() == CMD_METRICS_TOGGLE_OVERLAY ? BtnState::Hover
                                                                         : BtnState::Normal);
       }
       ry += kRowH;
-      draw_note(gfx, "鼠标移到屏幕底部的把手即可展开各应用的 CPU / 内存 / GPU 占用", p, card, ry);
+      draw_note(canvas, "鼠标移到屏幕底部的把手即可展开各应用的 CPU / 内存 / GPU 占用", p, card, ry);
       ry += kNoteH;
     }
     y += card_h + kCardGap;
@@ -560,11 +565,11 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
 
     const float card_h = kPad * 2 + kNoteH * static_cast<float>(notes.size() + 1);
     const RectF card = row_rect(page_layout, y, card_h);
-    draw_card(gfx, card);
-    draw_card_title(gfx, p, card, "传感器状态");
+    render::draw_card(*canvas, card);
+    draw_card_title(canvas, p, card, "传感器状态");
     float ny = card.y + kPad + kNoteH + 4;
     for (const auto& note : notes) {
-      draw_text(gfx, ellipsize(note, 5, card.w - kPad * 2), card.x + kPad, ny, 5,
+      render::draw_text(*canvas, render::ellipsize(*canvas, note, 5, card.w - kPad * 2), card.x + kPad, ny, 5,
                 p.text_secondary, true, kNoteH);
       ny += kNoteH;
     }

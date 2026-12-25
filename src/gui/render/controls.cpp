@@ -248,4 +248,8 @@ void fill_rounded_safe(Canvas& canvas, const RectF& rect, const Color& color, fl
   canvas.fill_rounded_rect(cr(rect), color, radius);
 }
 
+void fill_rect(Canvas& canvas, const RectF& rect, const Color& color) {
+  canvas.fill_rect(cr(rect), color);
+}
+
 }  // namespace gui::render
