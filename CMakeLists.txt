@@ -490,6 +490,19 @@ if(MSVC)
 else()
   target_compile_options(test_pipeline_host PRIVATE -O2 -Wall -static)
 endif()
+
+# 统一 worker 调度器生命周期单测：runtime_scheduler.h 不依赖 windows.h，可独立链接。
+# 钉死的断言见 test_runtime_scheduler.cpp 头注释（重复 start / 截止时间 / 取消 / stop 排空）。
+add_executable(test_runtime_scheduler
+  test/test_runtime_scheduler.cpp
+)
+target_include_directories(test_runtime_scheduler PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_runtime_scheduler PRIVATE /W4 /utf-8)
+else()
+  target_compile_options(test_runtime_scheduler PRIVATE -O2 -Wall -static)
+endif()
+
 target_include_directories(test_automation_pipeline_store PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/src"
   "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
@@ -1450,6 +1463,7 @@ if(BUILD_TESTING)
   add_test(NAME test_automation_pipeline_store COMMAND test_automation_pipeline_store)
   add_test(NAME test_pipeline_execution COMMAND test_pipeline_execution)
   add_test(NAME test_pipeline_host COMMAND test_pipeline_host)
+  add_test(NAME test_runtime_scheduler COMMAND test_runtime_scheduler)
   add_test(NAME test_plan_store COMMAND test_plan_store)
   add_test(NAME test_bright_schedule_store COMMAND test_bright_schedule_store)
   add_test(NAME test_program_control COMMAND test_program_control)

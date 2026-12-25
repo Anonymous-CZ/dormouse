@@ -21,6 +21,15 @@
 | 云控 | `window.cpp` 的 `cloud_thread` | 主窗口启动 | `cloud_thread.request_stop()` + join | `std::jthread` + `stop_token` |
 | 日志 | `debug_log::AsyncWriter` | 热键钩子启用 | `stop` | `jthread`，停止时排空队列 |
 
+## 统一 worker 调度器
+
+`src/runtime_scheduler.h` 提供第一阶段的统一 worker 调度器 `runtime_scheduler::Scheduler`：
+单个 worker 线程，`submit` 立即任务、`post_after` / `post_at` 截止时间任务、`cancel` 未开始
+任务、`stop` 拒收新任务并 join、`wait_idle` 等待排空。等待走 condition_variable 的
+`wait_until` 到最近 deadline（事件唤醒，不轮询空转）；任务只通过窗口消息或线程安全队列
+回投 UI，禁止直接操作 UiState。迁移先拿单测钉生命周期，性能采样、软件联动等按计划分批
+接入。
+
 ## 生命周期契约
 
 - `start()` 可重复调用，不能重复创建线程。
