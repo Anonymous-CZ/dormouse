@@ -243,4 +243,9 @@ void draw_rounded_stroke(Canvas& canvas, const RectF& rect, const Color& color, 
   canvas.stroke_rounded_rect(cr(rect), color, radius, width);
 }
 
+void fill_rounded_safe(Canvas& canvas, const RectF& rect, const Color& color, float radius) {
+  // Canvas 的两个后端都在半径超过矩形尺寸时自动降级为矩形，这里直接复用圆角绘制。
+  canvas.fill_rounded_rect(cr(rect), color, radius);
+}
+
 }  // namespace gui::render

@@ -21,11 +21,16 @@ void draw_switch(Canvas& canvas, const Switch& sw, BtnState state);
 void draw_hline(Canvas& canvas, float x1, float x2, float y, const Color& color);
 void draw_rounded_stroke(Canvas& canvas, const RectF& rect, const Color& color, float radius,
                          float width = 1.0f);
+void fill_rounded_safe(Canvas& canvas, const RectF& rect, const Color& color, float radius);
 
 // 兼容页面里遗留的 int font 编号，内部转成 FontRole。迁移中的页面可以逐步换枚举。
 inline void draw_text(Canvas& canvas, const std::string& text, float x, float y, int font,
                       const Color& color, bool vcenter_in = false, float line_h = 0) {
   canvas.draw_text(text, x, y, static_cast<FontRole>(font), color, vcenter_in, line_h);
+}
+
+inline float measure_text(Canvas& canvas, const std::string& text, int font) {
+  return canvas.measure_text(text, static_cast<FontRole>(font)).width;
 }
 
 inline std::string ellipsize(Canvas& canvas, const std::string& text, int font, float max_w) {

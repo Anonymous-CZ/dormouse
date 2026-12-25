@@ -90,16 +90,16 @@ float form_height(const PlanCenterState& form) {
 // 鼠标划过去看不出它可点）。
 void option_cell(FrameContext& fc, const RectF& r, Cmd cmd, const char* text, bool selected) {
   const Palette& p = fc.palette();
-  void* gfx = fc.gfx();
+  render::Canvas* canvas = fc.canvas();
   fc.register_hit(r, cmd);
   if (selected) {
-    draw_chip(gfx, r, Chip{text, Tone::Accent});
+    render::draw_chip(*canvas, r, Chip{text, Tone::Accent});
     return;
   }
   const bool hovered = (fc.hover_id() == cmd);
-  if (hovered) fill_rounded_safe(gfx, r, p.control_hover, 4);
-  draw_rounded_stroke(gfx, r, hovered ? p.stroke_strong : p.stroke_control, 4);
-  draw_text(gfx, text, r.x + 10, r.y, 0, p.text_secondary, true, r.h);
+  if (hovered) render::fill_rounded_safe(*canvas, r, p.control_hover, 4);
+  render::draw_rounded_stroke(*canvas, r, hovered ? p.stroke_strong : p.stroke_control, 4);
+  render::draw_text(*canvas, text, r.x + 10, r.y, 0, p.text_secondary, true, r.h);
 }
 
 // 软件计划行的图标：启动用盾牌 + 成功色、停止用盾牌 + 危险色（电源行仍用动作身份色）。
@@ -122,12 +122,12 @@ const char* source_label(plan_center::Source source) {
 float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_layout) {
   const Palette& p = fc.palette();
   const Layout& l = page_layout;
-  void* gfx = fc.gfx();
+  render::Canvas* canvas = fc.canvas();
   PlanCenterState& form = st.plan_center;
   float y = l.y;
 
-  draw_text(gfx, "计划中心", l.x, y, 3, p.text_primary);
-  draw_text(gfx, "统一管理电源计划与软件计划（定时启动 / 停止软件）", l.x, y + 30, 1,
+  render::draw_text(*canvas, "计划中心", l.x, y, 3, p.text_primary);
+  render::draw_text(*canvas, "统一管理电源计划与软件计划（定时启动 / 停止软件）", l.x, y + 30, 1,
             p.text_tertiary);
   y += 52;
 
@@ -137,7 +137,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
   new_btn.icon = icons::PLUS;
   new_btn.style = BtnStyle::Accent;
   new_btn.rect = RectF(l.x, y, 120, 32);
-  draw_command_button(fc, new_btn, CMD_PLANS_NEW);
+  draw_canvas_command_button(fc, new_btn, CMD_PLANS_NEW);
 
   Segmented filter;
   filter.items = {"全部", "待执行", "已结束"};
@@ -154,7 +154,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
                   CMD_PLANS_FILTER_ACTIVE);
   fc.register_hit(RectF(filter.rect.x + 2 * fw / 3, filter.rect.y, fw / 3, 32),
                   CMD_PLANS_FILTER_DONE);
-  draw_segmented(gfx, filter);
+  render::draw_segmented(*canvas, filter);
   y += 44;
 
   // ── 新建表单 ──
@@ -163,11 +163,11 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
     const bool fixed_time = form.trigger == 1;
     const bool repeating = fixed_time && form.repeat != 0;
     const float card_h = form_height(form);
-    draw_card(gfx, RectF(l.x, y, l.w, card_h));
+    render::draw_card(*canvas, RectF(l.x, y, l.w, card_h));
 
     float fy = y + 16;
     // 计划类型：电源三种 + 软件两种。软件类必须先选一个已托管的软件（否则到点无事可做）。
-    draw_text(gfx, "类型", l.x + 20, fy, 1, p.text_secondary);
+    render::draw_text(*canvas, "类型", l.x + 20, fy, 1, p.text_secondary);
     for (int i = 0; i < kPlanKindCount; ++i) {
       option_cell(fc, RectF(l.x + 80 + i * (kKindW + kKindGap), fy - 4, kKindW, kChipH),
                   plan_kind_cmd(i), kKinds[i], i == form.kind);
@@ -175,7 +175,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
     fy += kFormRowStep;
 
     // 触发方式
-    draw_text(gfx, "触发", l.x + 20, fy, 1, p.text_secondary);
+    render::draw_text(*canvas, "触发", l.x + 20, fy, 1, p.text_secondary);
     for (int i = 0; i < kPlanTriggerCount; ++i) {
       option_cell(fc, RectF(l.x + 80 + i * 160, fy - 4, 154, kChipH), plan_trigger_cmd(i),
                   kTriggers[i], i == form.trigger);
@@ -183,7 +183,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
     fy += kFormRowStep;
 
     // 数值 / 时刻：同位置的两个原生控件按触发方式二选一（见 edit_fields::update_visibility）。
-    draw_text(gfx, fixed_time ? "时刻" : "数值", l.x + 20, fy, 1, p.text_secondary);
+    render::draw_text(*canvas, fixed_time ? "时刻" : "数值", l.x + 20, fy, 1, p.text_secondary);
     const RectF input(l.x + 80, fy - 6, 140, 30);
     edit_fields::draw_frame(fc, fixed_time ? "plan_time" : "plan_countdown", input);
     if (fixed_time) {
@@ -195,13 +195,13 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
       pick_time.style = BtnStyle::Standard;
       pick_time.rect = RectF(input.x + input.w + 8, fy - 6, 88, 30);
       pick_time.tooltip = "打开时刻面板，按时 / 分方格选择（也可直接在输入框里敲 HH:MM）";
-      draw_command_button(fc, pick_time, CMD_PLANS_PICK_TIME);
+      draw_canvas_command_button(fc, pick_time, CMD_PLANS_PICK_TIME);
     }
     fy += 38;
 
     // 重复方式：只对「定点时刻」有意义（倒计时只有一次），3.15.0 起独占一行（理由见 form_height）。
     if (fixed_time) {
-      draw_text(gfx, "重复", l.x + 20, fy, 1, p.text_secondary);
+      render::draw_text(*canvas, "重复", l.x + 20, fy, 1, p.text_secondary);
       for (int i = 0; i < kPlanRepeatCount; ++i) {
         option_cell(fc, RectF(l.x + 80 + i * 62, fy - 4, 58, kChipH), plan_repeat_cmd(i),
                     kRepeats[i], i == form.repeat);
@@ -211,7 +211,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
 
     // 目标软件（仅软件类）：按钮上直接显示已选软件名，点开模态弹层选择。
     if (program_kind) {
-      draw_text(gfx, "目标软件", l.x + 20, fy, 1, p.text_secondary);
+      render::draw_text(*canvas, "目标软件", l.x + 20, fy, 1, p.text_secondary);
       const std::string name = fc.program_display_name(form.program_id);
       const std::string text = form.program_id.empty()
                                    ? "选择软件…"
@@ -221,7 +221,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
       pick.style = BtnStyle::Standard;
       pick.rect = RectF(l.x + 80, fy - 5, 220, 30);
       pick.tooltip = "从已托管的软件里选一个（在「软件控制」页新增）";
-      draw_command_button(fc, pick, CMD_PLANS_PICK_PROGRAM);
+      draw_canvas_command_button(fc, pick, CMD_PLANS_PICK_PROGRAM);
       fy += kFormRowStep;
     }
 
@@ -230,11 +230,11 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
     // 这里不要改用 option_cell —— 那是「标签 chip」（左对齐 + 胶囊选中态），
     // 套在等宽小格上会出现文字偏右（3.15.1 用户报告的偏移就是这么来的）。
     if (form.repeat == 3 && fixed_time) {
-      draw_text(gfx, "星期", l.x + 20, fy, 1, p.text_secondary);
+      render::draw_text(*canvas, "星期", l.x + 20, fy, 1, p.text_secondary);
       for (int i = 0; i < kPlanWeekdayCount; ++i) {
         const bool on = (form.weekdays & (1u << i)) != 0;
         const std::string label = wake_repeat::weekday_label(i);
-        draw_toggle_cell(fc, RectF(l.x + 80 + i * 40, fy - 4, 36, kChipH), plan_weekday_cmd(i),
+        draw_canvas_toggle_cell(fc, RectF(l.x + 80 + i * 40, fy - 4, 36, kChipH), plan_weekday_cmd(i),
                          label, on, std::string("周") + label, 0);
       }
       fy += 34;
@@ -242,29 +242,29 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
 
     // 重复次数（仅重复形态）：留空 / 0 = 不限。
     if (repeating) {
-      draw_text(gfx, "次数", l.x + 20, fy, 1, p.text_secondary);
+      render::draw_text(*canvas, "次数", l.x + 20, fy, 1, p.text_secondary);
       edit_fields::draw_frame(fc, "plan_repeat_count", RectF(l.x + 80, fy - 6, 96, 30));
-      draw_text(gfx, "留空或 0 = 不限次数；填 N 则触发 N 次后自动结束", l.x + 188, fy, 5,
+      render::draw_text(*canvas, "留空或 0 = 不限次数；填 N 则触发 N 次后自动结束", l.x + 188, fy, 5,
                 p.text_tertiary);
       fy += 38;
     }
 
-    draw_text(gfx, "备注", l.x + 20, fy, 1, p.text_secondary);
+    render::draw_text(*canvas, "备注", l.x + 20, fy, 1, p.text_secondary);
     edit_fields::draw_frame(fc, "plan_label", RectF(l.x + 80, fy - 6, 220, 30));
 
     Button create_btn;
     create_btn.text = "创建计划";
     create_btn.style = BtnStyle::Accent;
     create_btn.rect = RectF(l.x + l.w - 220, y + card_h - 46, 100, 30);
-    draw_command_button(fc, create_btn, CMD_PLANS_CREATE);
+    draw_canvas_command_button(fc, create_btn, CMD_PLANS_CREATE);
     Button cancel_btn;
     cancel_btn.text = "取消";
     cancel_btn.style = BtnStyle::Subtle;
     cancel_btn.rect = RectF(l.x + l.w - 110, y + card_h - 46, 90, 30);
-    draw_command_button(fc, cancel_btn, CMD_PLANS_CANCEL_FORM);
+    draw_canvas_command_button(fc, cancel_btn, CMD_PLANS_CANCEL_FORM);
 
     if (!form.error.empty()) {
-      draw_text(gfx, ellipsize(form.error, 0, l.w - 260), l.x + 20, y + card_h - 42, 0, p.danger);
+      render::draw_text(*canvas, render::ellipsize(*canvas, form.error, 0, l.w - 260), l.x + 20, y + card_h - 42, 0, p.danger);
     }
     y += card_h + 8;
   }
@@ -293,11 +293,11 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
   const int64_t now = now_ms();
 
   if (!rows.empty()) {
-    draw_hline(gfx, l.x, l.x + l.w, y + 1, p.stroke_control);
-    draw_text(gfx, "计划", l.x + 48, y + 8, 5, p.text_tertiary);
-    draw_text(gfx, "到期时间", col.due_x, y + 8, 5, p.text_tertiary);
-    if (col.created) draw_text(gfx, "创建时间", col.created_x, y + 8, 5, p.text_tertiary);
-    draw_text(gfx, "操作", l.x + l.w - kActionsColW, y + 8, 5, p.text_tertiary);
+    render::draw_hline(*canvas, l.x, l.x + l.w, y + 1, p.stroke_control);
+    render::draw_text(*canvas, "计划", l.x + 48, y + 8, 5, p.text_tertiary);
+    render::draw_text(*canvas, "到期时间", col.due_x, y + 8, 5, p.text_tertiary);
+    if (col.created) render::draw_text(*canvas, "创建时间", col.created_x, y + 8, 5, p.text_tertiary);
+    render::draw_text(*canvas, "操作", l.x + l.w - kActionsColW, y + 8, 5, p.text_tertiary);
     y += 26;
   }
 
@@ -306,32 +306,32 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
     const int row_index = static_cast<int>(form.visible_rows.size());
     form.visible_rows.push_back(PlanRowRef{row.source, row.id});
 
-    draw_card(gfx, RectF(l.x, y, l.w, 52));
-    draw_icon(gfx, row_icon(row), l.x + 26, y + 26, 20, row_color(row));
+    render::draw_card(*canvas, RectF(l.x, y, l.w, 52));
+    canvas->draw_icon( row_icon(row), l.x + 26, y + 26, 20, row_color(row));
 
     // 标题行把「重复描述」一并写进去：否则「每天 07:30」与「一次性」在列表里长得一模一样，
     // 用户会以为删掉就没事了（实际它每天都会自己排下一次）。
     std::string label = row.title;
     if (!row.detail.empty()) label += " · " + row.detail;
     if (col.label_w > 20) {
-      draw_text(gfx, ellipsize(label, 0, col.label_w), l.x + 48, y + 8, 0, p.text_primary);
+      render::draw_text(*canvas, render::ellipsize(*canvas, label, 0, col.label_w), l.x + 48, y + 8, 0, p.text_primary);
     }
 
     // 状态徽章 + 来源徽章（电源 / 软件：两类计划混在一条列表里，必须能一眼区分）
     const StatusChip sc = status_chip(row.status);
-    const float sw = measure_text(sc.text, 5) + 20;
-    draw_chip(gfx, RectF(l.x + 48, y + 28, sw, 18), Chip{sc.text, sc.tone});
-    draw_chip(gfx, RectF(l.x + 48 + sw + 6, y + 28, 46, 18),
+    const float sw = render::measure_text(*canvas, sc.text, 5) + 20;
+    render::draw_chip(*canvas, RectF(l.x + 48, y + 28, sw, 18), Chip{sc.text, sc.tone});
+    render::draw_chip(*canvas, RectF(l.x + 48 + sw + 6, y + 28, 46, 18),
               Chip{source_label(row.source), Tone::Neutral});
 
     // 到期时间 + 倒计时（倒计时现算，不走缓存）
-    draw_text(gfx, ellipsize(row.due_local, 1, kDueColW), col.due_x, y + 8, 1, p.text_secondary);
+    render::draw_text(*canvas, render::ellipsize(*canvas, row.due_local, 1, kDueColW), col.due_x, y + 8, 1, p.text_secondary);
     if (col.countdown && row.active && row.due_at_ms > now) {
-      draw_text(gfx, fmt_countdown((row.due_at_ms - now) / 1000), col.due_x, y + 28, 6,
+      render::draw_text(*canvas, fmt_countdown((row.due_at_ms - now) / 1000), col.due_x, y + 28, 6,
                 p.text_primary);
     }
     if (col.created) {
-      draw_text(gfx, ellipsize(row.created_at_local, 5, kCreatedColW), col.created_x, y + 18, 5,
+      render::draw_text(*canvas, render::ellipsize(*canvas, row.created_at_local, 5, kCreatedColW), col.created_x, y + 18, 5,
                 p.text_tertiary);
     }
 
@@ -341,15 +341,15 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
       if (row_index < kMaxVisibleRows) {
         fc.register_hit(trash, row_cmd(row_index, kRowSlotCancel), "取消这条计划");
         if (fc.hover_id() == row_cmd(row_index, kRowSlotCancel)) {
-          fill_rounded_safe(gfx, trash, p.danger_soft, 4);
+          render::fill_rounded_safe(*canvas, trash, p.danger_soft, 4);
         }
       }
-      draw_icon(gfx, icons::TRASH, trash.x + 13, trash.y + 13, 16, p.danger);
+      canvas->draw_icon( icons::TRASH, trash.x + 13, trash.y + 13, 16, p.danger);
     }
     y += 60;
   }
   if (rows.empty()) {
-    draw_text(gfx, st.plans_filter == 0 ? "这里还没有计划" : "没有符合条件的计划", l.x, y + 20, 2,
+    render::draw_text(*canvas, st.plans_filter == 0 ? "这里还没有计划" : "没有符合条件的计划", l.x, y + 20, 2,
               p.text_tertiary);
     y += 40;
   }
