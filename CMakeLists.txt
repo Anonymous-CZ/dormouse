@@ -134,6 +134,8 @@ set(DORMOUSE_SOURCES
   # GdiCanvas 保持现有 GDI+ 语义，D2dCanvas 只实现清屏 / 矩形 / 圆角矩形 / 单行文本。
   src/gui/render/canvas_gdi.cpp
   src/gui/render/canvas_d2d.cpp
+  # Canvas 版基础控件（卡片 / 按钮 / 徽章 / InfoBar / 分段 / 滑块 / 开关）。
+  src/gui/render/controls.cpp
   # GDI+ 字体缓存：widgets 与 GdiCanvas 共用，避免两份缓存各自析构。
   src/gui/render/gdi_font_cache.cpp
   src/gui/app_icon.cpp

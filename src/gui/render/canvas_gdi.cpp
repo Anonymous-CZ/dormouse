@@ -92,6 +92,20 @@ class GdiCanvas final : public Canvas {
     target_->FillPath(&brush, &path);
   }
 
+  void stroke_rounded_rect(const CanvasRect& r, const Color& color, float radius,
+                           float width) override {
+    if (!target_) return;
+    Gdiplus::GraphicsPath path;
+    rounded_path(path, r, radius);
+    if (path.GetPointCount() == 0) {
+      Gdiplus::Pen pen(to_gp(color), width);
+      target_->DrawRectangle(&pen, Gdiplus::RectF(r.x, r.y, r.w, r.h));
+      return;
+    }
+    Gdiplus::Pen pen(to_gp(color), width);
+    target_->DrawPath(&pen, &path);
+  }
+
   void draw_text(const std::string& utf8, float x, float y, FontRole font,
                  const Color& color, bool vcenter_in, float line_h) override {
     if (!target_ || utf8.empty()) return;

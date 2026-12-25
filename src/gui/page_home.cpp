@@ -15,23 +15,24 @@ namespace gui {
 
 void draw_remote_controls(FrameContext& fc, float x, float y) {
   const auto& palette = fc.palette();
+  render::Canvas* canvas = fc.canvas();
   const bool configured = DORMOUSE_SUPABASE_URL[0] && DORMOUSE_SUPABASE_KEY[0];
-  draw_text(fc.gfx(), "远程音量", x, y, 2, palette.text_primary);
-  draw_text(fc.gfx(), configured ? cloud_link::status_text() : "离线模式 · 未配置云端服务",
-            x, y + 26, 5, palette.text_secondary);
+  canvas->draw_text("远程音量", x, y, render::FontRole::Title, palette.text_primary);
+  canvas->draw_text(configured ? cloud_link::status_text() : "离线模式 · 未配置云端服务",
+                    x, y + 26, render::FontRole::Small, palette.text_secondary);
   Button pair;
   pair.text = "从剪贴板配对";
   pair.tooltip = "先在自己的网页账号中生成并复制一次性配对码";
   pair.style = BtnStyle::Accent;
   pair.enabled = configured;
   pair.rect = RectF(x, y + 52, 112, 30);
-  draw_command_button(fc, pair, CMD_SET_PAIR_DEVICE);
+  draw_canvas_command_button(fc, pair, CMD_SET_PAIR_DEVICE);
   Button disable;
   disable.text = "关闭远程";
   disable.style = BtnStyle::Standard;
   disable.enabled = configured;
   disable.rect = RectF(x + 120, y + 52, 84, 30);
-  draw_command_button(fc, disable, CMD_SET_DISABLE_REMOTE);
+  draw_canvas_command_button(fc, disable, CMD_SET_DISABLE_REMOTE);
 }
 
 namespace {
@@ -49,7 +50,7 @@ void draw_preset_button(FrameContext& fc, const RectF& rect, const char* text, C
   b.text = text;
   b.style = active ? BtnStyle::Accent : BtnStyle::Standard;
   b.rect = rect;
-  draw_command_button(fc, b, cmd);
+  draw_canvas_command_button(fc, b, cmd);
 }
 
 }  // namespace
@@ -57,7 +58,7 @@ void draw_preset_button(FrameContext& fc, const RectF& rect, const char* text, C
 void draw_page_home(FrameContext& fc) {
   const Palette& p = fc.palette();
   const Layout& l = fc.layout();
-  void* gfx = fc.gfx();
+  render::Canvas* canvas = fc.canvas();
   float y = l.y;
   const float w = l.w;
   const int64_t now = now_ms();
@@ -75,7 +76,7 @@ void draw_page_home(FrameContext& fc) {
     bar.close_rect = RectF(l.x + w - 36, y + 12, 24, 24);
     bar.close_hover = (fc.hover_id() == CMD_DISMISS_HIB_WARN);
     fc.register_hit(bar.close_rect, CMD_DISMISS_HIB_WARN);
-    draw_info_bar(gfx, bar);
+    render::draw_info_bar(*canvas, bar);
     y += 56;
   }
 
@@ -83,8 +84,8 @@ void draw_page_home(FrameContext& fc) {
   // 第一栏给最常用的六个唤醒快捷 preset（8h / 12h / 16h / 明早 8·9·10 点），
   // 「设置唤醒」另起一行（进入唤醒页做自定义）。
   {
-    draw_card(gfx, RectF(l.x, y, w, 132));
-    draw_text(gfx, "快捷唤醒", l.x + 20, y + 14, 2, p.text_primary);
+    render::draw_card(*canvas, RectF(l.x, y, w, 132));
+    canvas->draw_text("快捷唤醒", l.x + 20, y + 14, render::FontRole::Title, p.text_primary);
 
     const auto wake = fc.wake();
     const int armed = fc.armed_wake_count();
@@ -98,7 +99,9 @@ void draw_page_home(FrameContext& fc) {
     } else {
       status = "未布防";
     }
-    draw_text(gfx, status, l.x + w - 20 - measure_text(status, 5), y + 18, 5, status_color);
+    canvas->draw_text(status,
+                      l.x + w - 20 - canvas->measure_text(status, render::FontRole::Small).width,
+                      y + 18, render::FontRole::Small, status_color);
 
     for (int i = 0; i < home_presets::kPresetCount; ++i) {
       const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 44, preset_w,
@@ -112,14 +115,14 @@ void draw_page_home(FrameContext& fc) {
     set_wake.style = BtnStyle::Standard;
     set_wake.rect = RectF(l.x + 20, y + 84, 120, 30);
     set_wake.tooltip = "打开唤醒页，自定义倒计时、定点时刻与重复方式";
-    draw_command_button(fc, set_wake, CMD_HOME_SET_WAKE);
+    draw_canvas_command_button(fc, set_wake, CMD_HOME_SET_WAKE);
 
     if (wake) {
       Button disarm;
       disarm.text = armed > 1 ? "撤销全部" : "撤销唤醒";
       disarm.style = BtnStyle::Standard;
       disarm.rect = RectF(l.x + w - 20 - 100, y + 84, 100, 30);
-      draw_command_button(fc, disarm, CMD_HOME_WAKE_DISARM);
+      draw_canvas_command_button(fc, disarm, CMD_HOME_WAKE_DISARM);
     }
   }
   y += 140;
@@ -128,12 +131,14 @@ void draw_page_home(FrameContext& fc) {
   // 六个分钟档位并排；「立即休眠」在左下（旧的「立即睡眠」按钮与倒计时提示已移除）。
   // 右下与快捷唤醒同形态：有待执行休眠计划时显示「撤销休眠」，标题右侧显示条数与倒计时。
   {
-    draw_card(gfx, RectF(l.x, y, w, 132));
-    draw_text(gfx, "快捷休眠", l.x + 20, y + 14, 2, p.text_primary);
+    render::draw_card(*canvas, RectF(l.x, y, w, 132));
+    canvas->draw_text("快捷休眠", l.x + 20, y + 14, render::FontRole::Title, p.text_primary);
     const auto pending = home_status::pending_hibernate(fc.schedules(), now);
     const std::string status = home_status::hibernate_status_text(pending);
-    draw_text(gfx, status, l.x + w - 20 - measure_text(status, 5), y + 18, 5,
-              pending.count > 0 ? p.accent : p.text_tertiary);
+    canvas->draw_text(status,
+                      l.x + w - 20 - canvas->measure_text(status, render::FontRole::Small).width,
+                      y + 18, render::FontRole::Small,
+                      pending.count > 0 ? p.accent : p.text_tertiary);
     for (int i = 0; i < home_presets::kPresetCount; ++i) {
       const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 44, preset_w,
                     32);
@@ -144,7 +149,7 @@ void draw_page_home(FrameContext& fc) {
     now_hib.icon = icons::POWER;
     now_hib.style = BtnStyle::Danger;
     now_hib.rect = RectF(l.x + 20, y + 84, 110, 30);
-    draw_command_button(fc, now_hib, CMD_HOME_NOW_HIB);
+    draw_canvas_command_button(fc, now_hib, CMD_HOME_NOW_HIB);
 
     if (pending.count > 0) {
       Button disarm;
@@ -153,7 +158,7 @@ void draw_page_home(FrameContext& fc) {
       disarm.rect = RectF(l.x + w - 20 - 100, y + 84, 100, 30);
       disarm.tooltip = pending.count > 1 ? "撤销全部待执行的休眠计划"
                                          : "撤销待执行的休眠计划，到点不会进入休眠";
-      draw_command_button(fc, disarm, CMD_HOME_HIB_DISARM);
+      draw_canvas_command_button(fc, disarm, CMD_HOME_HIB_DISARM);
     }
   }
   y += 140;
@@ -166,15 +171,17 @@ void draw_page_home(FrameContext& fc) {
     const int keep_remain = fc.keep_awake_remaining_sec();
     // 比旧版高 36：底部留一行给「保持中倒计时 + 撤销」。卡片高度固定，避免状态切换时
     // 下面的系统信息卡上下跳动。
-    draw_card(gfx, RectF(l.x, y, w, 144));
-    draw_text(gfx, "唤醒后保持电脑不休眠", l.x + 20, y + 12, 2, p.text_primary);
+    render::draw_card(*canvas, RectF(l.x, y, w, 144));
+    canvas->draw_text("唤醒后保持电脑不休眠", l.x + 20, y + 12, render::FontRole::Title,
+                      p.text_primary);
 
     const std::string current = "当前 " + std::to_string(keep_min) + " 分钟";
-    draw_text(gfx, current, l.x + w - 20 - measure_text(current, 5), y + 16, 5,
-              p.text_secondary);
+    canvas->draw_text(current,
+                      l.x + w - 20 - canvas->measure_text(current, render::FontRole::Small).width,
+                      y + 16, render::FontRole::Small, p.text_secondary);
 
-    draw_text(gfx, "定时唤醒到点后阻止系统自动睡眠 / 休眠；对之后布防的唤醒生效",
-              l.x + 20, y + 36, 5, p.text_tertiary);
+    canvas->draw_text("定时唤醒到点后阻止系统自动睡眠 / 休眠；对之后布防的唤醒生效",
+                      l.x + 20, y + 36, render::FontRole::Small, p.text_tertiary);
     for (int i = 0; i < home_presets::kPresetCount; ++i) {
       const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 60, preset_w,
                     32);
@@ -185,27 +192,29 @@ void draw_page_home(FrameContext& fc) {
 
     if (keep_remain > 0) {
       const std::string status = "保持中 · 剩余 " + fmt_countdown(keep_remain);
-      draw_text(gfx, status, l.x + 20, y + 100, 5, p.accent, true, 30);
+      canvas->draw_text(status, l.x + 20, y + 100, render::FontRole::Small, p.accent, true,
+                        30);
       Button disarm;
       disarm.text = "撤销保持";
       disarm.style = BtnStyle::Standard;
       disarm.rect = RectF(l.x + w - 20 - 110, y + 100, 110, 30);
       disarm.tooltip = "结束本次保持不休眠；之后的唤醒仍按当前时长生效";
-      draw_command_button(fc, disarm, CMD_HOME_KEEP_DISARM);
+      draw_canvas_command_button(fc, disarm, CMD_HOME_KEEP_DISARM);
     } else {
-      draw_text(gfx, "未保持", l.x + 20, y + 100, 5, p.text_tertiary, true, 30);
+      canvas->draw_text("未保持", l.x + 20, y + 100, render::FontRole::Small, p.text_tertiary,
+                        true, 30);
     }
   }
   y += 152;
 
   // ── 系统信息 ──
-  draw_card(gfx, RectF(l.x, y, w, 110));
-  draw_text(gfx, "系统信息", l.x + 20, y + 14, 2, p.text_primary);
-  draw_text(gfx, "本机时间  " + timeutil::fmt_local(now, power::local_offset_ms()),
-            l.x + 20, y + 44, 0, p.text_secondary);
-  draw_text(gfx, "休眠功能  " + std::string(fc.hibernate_allowed() ? "已启用"
-                                                                  : "未启用（退化为睡眠）"),
-            l.x + 20, y + 66, 0, p.text_secondary);
+  render::draw_card(*canvas, RectF(l.x, y, w, 110));
+  canvas->draw_text("系统信息", l.x + 20, y + 14, render::FontRole::Title, p.text_primary);
+  canvas->draw_text("本机时间  " + timeutil::fmt_local(now, power::local_offset_ms()),
+                    l.x + 20, y + 44, render::FontRole::Body, p.text_secondary);
+  canvas->draw_text("休眠功能  " + std::string(fc.hibernate_allowed() ? "已启用"
+                                                                     : "未启用（退化为睡眠）"),
+                    l.x + 20, y + 66, render::FontRole::Body, p.text_secondary);
   draw_remote_controls(fc, l.x + w / 2 + 20, y + 14);
 }
 

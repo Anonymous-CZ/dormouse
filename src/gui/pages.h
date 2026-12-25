@@ -10,6 +10,7 @@
 
 #include "gui/frame_context.h"
 #include "gui/icons.h"
+#include "gui/render/controls.h"
 #include "gui/ui_state.h"
 
 namespace gui {
@@ -98,6 +99,17 @@ inline void draw_command_button(FrameContext& fc, const Button& btn, Cmd id) {
   }
   fc.register_hit(btn.rect, id, btn.tooltip);
   draw_button(fc.gfx(), btn, fc.hover_id() == id ? BtnState::Hover : BtnState::Normal);
+}
+
+// 迁移中的页面用这条：绘制走 FrameContext 的 Canvas 后端，命中/禁用语义与上面一致。
+inline void draw_canvas_command_button(FrameContext& fc, const Button& btn, Cmd id) {
+  render::Canvas* canvas = fc.canvas();
+  if (!btn.enabled) {
+    render::draw_button(*canvas, btn, BtnState::Disabled);
+    return;
+  }
+  fc.register_hit(btn.rect, id, btn.tooltip);
+  render::draw_button(*canvas, btn, fc.hover_id() == id ? BtnState::Hover : BtnState::Normal);
 }
 
 // ───────────────────────── 绘制入口 ─────────────────────────

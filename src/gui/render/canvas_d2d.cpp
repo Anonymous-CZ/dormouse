@@ -126,6 +126,20 @@ class D2dCanvas final : public Canvas {
         brush_.Get());
   }
 
+  void stroke_rounded_rect(const CanvasRect& r, const Color& color, float radius,
+                           float width) override {
+    if (!valid_) return;
+    brush_->SetColor(to_d2d(color));
+    const float d = std::min({radius * 2.0f, r.w, r.h});
+    if (d <= 0.0f) {
+      target_->DrawRectangle(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), brush_.Get(), width);
+      return;
+    }
+    target_->DrawRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), d / 2.0f, d / 2.0f),
+        brush_.Get(), width);
+  }
+
   void draw_text(const std::string& utf8, float x, float y, FontRole font,
                  const Color& color, bool vcenter_in, float line_h) override {
     if (!valid_ || utf8.empty()) return;
