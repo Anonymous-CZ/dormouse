@@ -6,6 +6,7 @@
 #include <atomic>  // 显式包含：MSVC 由别的头间接带入，MinGW 不带（不能靠运气）
 #include <cstdio>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -83,7 +84,6 @@ struct HotkeyState {
 
   // ── 线程与句柄。**只有钩子线程碰 HHOOK**，因此它们不需要原子量也不需要锁；
   //    需要跨线程读的「是否已挂载」用下面两个 published_* 原子量发布出去。
-  std::thread thread;
   std::atomic<DWORD> thread_id{0};
   std::atomic<bool> thread_running{false};
   HHOOK mouse_hook = nullptr;
@@ -100,6 +100,9 @@ struct HotkeyState {
   std::mutex error_mutex;
   std::string last_error;
   DWORD last_error_code = 0;
+
+  // 声明在全部共享状态之后：静态析构时 jthread 会先于它访问的状态销毁。
+  std::jthread thread;
 };
 
 HotkeyState g;
@@ -554,8 +557,14 @@ void uninstall_all() {
   g_diagnostic_log.stop();
 }
 
-void hook_thread_main(HANDLE ready) {
+void hook_thread_main(HANDLE ready, std::stop_token stop_token) {
   g.thread_id.store(::GetCurrentThreadId(), std::memory_order_relaxed);
+  // stop_token -> 钩子线程消息循环的退出消息。request_stop() 同步触发这里；
+  // 若请求早在回调注册前就已发出，stop_callback 构造时也会立刻执行同一条投递。
+  std::stop_callback quit_on_stop(stop_token, [] {
+    const DWORD tid = g.thread_id.load(std::memory_order_relaxed);
+    if (tid != 0) PostThreadMessageW(tid, kMsgHookQuit, 0, 0);
+  });
   // 先按当前生效值同步一次：start() 可能晚于 apply_config（配置是在settings_host::load
   // 里读的，那时窗口还没建），所以线程起来后的第一件事就是把钩子补上。
   sync_hooks();
@@ -606,7 +615,9 @@ void start(HWND hwnd, UINT msg_hotkey, UINT msg_status) {
   // 起线程并等它把 thread_id 发布出去。用事件而不是 Sleep轮询（tray::start 用的是轮询）：
   // stop() 依赖 thread_id 一定能拿到，否则 PostThreadMessage 会失败并把 join 拖成永久阻塞。
   HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  g.thread = std::thread(hook_thread_main, ready);
+  g.thread = std::jthread([ready](std::stop_token stop_token) {
+    hook_thread_main(ready, stop_token);
+  });
   if (ready != nullptr) {
     // 正常路径是「立刻置位」；等不到就继续（最坏情况 stop() 走的是 g_thread.joinable()
     // 分支，钩子仍会在进程退出时被卸掉）。
@@ -619,6 +630,7 @@ void stop() {
   // 系统级热键：与注册同一线程（UI 线程）撤销，且必须在窗口销毁之后、钩子线程 join 之前做完。
   unregister_keys();
   if (g.thread.joinable()) {
+    g.thread.request_stop();  // stop_callback 向线程消息队列投递 kMsgHookQuit
     const DWORD tid = g.thread_id.load(std::memory_order_relaxed);
     if (tid != 0) PostThreadMessageW(tid, kMsgHookQuit, 0, 0);
     g.thread.join();

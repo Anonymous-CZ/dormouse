@@ -5,7 +5,7 @@
 | 模块 | 线程 / worker | 启动条件 | 停止入口 | 本阶段状态 |
 |---|---|---|---|---|
 | 主调度 | `main.cpp` scheduler | 正常 GUI / 调度模式 | `stop_scheduler` | `std::jthread` + `stop_token` |
-| 热键 | `hotkey_host` hook thread | 热键功能启用 | `hotkey_host::stop` | Win32 消息线程；日志 worker 已用 `jthread` |
+| 热键 | `hotkey_host` hook thread | 热键功能启用 | `hotkey_host::stop` | `std::jthread` + `stop_token`（钩子线程仍走 Win32 消息循环） |
 | 输入锁 | `input_lock` hook thread | 输入锁启用 | `input_lock::stop` | `std::jthread` + `stop_token`（钩子线程仍走 Win32 消息循环） |
 | 显示 | `display_host` worker | 显示后台请求 | `display_host::stop` | `std::jthread` + `stop_token` |
 | 软件联动 | `process_probe::Worker` | 存在进程触发流水线 | `stop_process_probe` | 已复用 worker，使用可停止线程 |

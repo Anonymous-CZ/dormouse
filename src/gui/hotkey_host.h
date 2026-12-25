@@ -56,7 +56,7 @@ namespace gui::hotkey_host {
 // 幂等：重复调用只更新窗口句柄 / 消息号，不会起第二个线程。
 void start(HWND hwnd, UINT msg_hotkey, UINT msg_status);
 
-// 停止并join（先卸钩后 join）。幂等。必须在窗口销毁后的清理路径调用。
+// 请求 stop_token 并 join（先卸钩后 join）。幂等。必须在窗口销毁后的清理路径调用。
 void stop();
 
 // 钩子线程是否已启动。离屏截图（--screenshot）等不建窗口的路径不会启动它，
