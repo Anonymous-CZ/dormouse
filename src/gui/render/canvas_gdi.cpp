@@ -106,6 +106,13 @@ class GdiCanvas final : public Canvas {
     target_->DrawPath(&pen, &path);
   }
 
+  void draw_line(float x1, float y1, float x2, float y2, const Color& color,
+                 float width) override {
+    if (!target_) return;
+    Gdiplus::Pen pen(to_gp(color), width);
+    target_->DrawLine(&pen, Gdiplus::PointF(x1, y1), Gdiplus::PointF(x2, y2));
+  }
+
   void draw_text(const std::string& utf8, float x, float y, FontRole font,
                  const Color& color, bool vcenter_in, float line_h) override {
     if (!target_ || utf8.empty()) return;

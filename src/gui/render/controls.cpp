@@ -1,7 +1,9 @@
 #include "gui/render/controls.h"
 
 #include <algorithm>
+#include <cmath>
 
+#include "gui/dpi.h"
 #include "gui/icons.h"
 #include "gui/slider_math.h"
 
@@ -227,6 +229,18 @@ void draw_switch(Canvas& canvas, const Switch& sw, BtnState state) {
   const Color knob_fill = sw.enabled ? Color(255, 255, 255) : p.text_disabled;
   canvas.fill_rounded_rect(cr(RectF(knob_x, track.y + kInset, kKnob, kKnob)), knob_fill,
                            kKnob / 2.0f);
+}
+
+void draw_hline(Canvas& canvas, float x1, float x2, float y, const Color& color) {
+  // 与 widgets.cpp 的 draw_hline 同一像素吸附规则：非整数缩放下保持 1px 发丝线清晰。
+  const float s = dpi::scale();
+  const float ys = (std::lround(y * s + 0.5f) - 0.5f) / s;
+  canvas.draw_line(x1, ys, x2, ys, color, 1.0f);
+}
+
+void draw_rounded_stroke(Canvas& canvas, const RectF& rect, const Color& color, float radius,
+                         float width) {
+  canvas.stroke_rounded_rect(cr(rect), color, radius, width);
 }
 
 }  // namespace gui::render

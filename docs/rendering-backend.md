@@ -24,6 +24,9 @@
 - `src/gui/render/controls.cpp`
   - Canvas 版基础控件：卡片 / 按钮 / 徽章 / InfoBar / 分段 / 滑块 / 开关。
   - 迁移中的页面用这些函数，避免 D2D 页面和 GDI 页面各写一套样式。
+- `src/gui/text_layout.h` / `src/gui/render/text_layout.h`
+  - UTF-8 截断、避头尾、按宽度折行只保留一份纯逻辑；GDI 页面传 `measure_text`，
+    Canvas 页面传 `Canvas::measure_text`。
 - `test/test_render_canvas.cpp`
   - 在离屏 GDI+ Bitmap / 32bpp DIB 上分别验证：字体表映射、非零测量、真正写入像素、
     图标路径落墨、非法参数安全空操作，以及 GDI / D2D 测量宽度处于同一数量级。
@@ -43,6 +46,8 @@
   这是逐页迁移的第一个样板，主窗口的其余页面尚未切换。
 - 主页（`page_home.cpp`）已切换到 Canvas 版控件；除倒计时/系统时间这类动态文字外，
   迁移前后的离屏截图逐像素一致。
+- 设置页（`page_settings.cpp`）已切换到 Canvas 版控件与文本折行；迁移前后离屏截图
+  逐像素一致（`diff bbox = None`）。
 - `FrameContext::canvas()` 是懒创建：只有页面真正调用时才建 `GdiCanvas`，power_alert /
   quick_panel 这类复用 `FrameContext` 的轻量窗口不付构造成本。
 - 同一次布局计算内不能混用 GDI / D2D 的测量结果：两套字体的字距与 hinting 不同，实测
@@ -63,7 +68,7 @@ ctest --test-dir build -C Release -R test_render_canvas --output-on-failure
 
 1. ~~让 `FrameContext` 持有一个 `Canvas`（先固定 `GdiCanvas`，行为与现在完全一致）。~~
 2. ~~先迁侧栏导航：它只依赖矩形、文字和图标，适合验证 Canvas 与旧控件是否逐像素一致。~~
-3. 按页面继续迁移，先选静态页（设置、软件控制），再处理显示/性能这类重页；主页已迁完。
+3. 按页面继续迁移：主页、设置页已迁完，接下来是软件控制等静态页，再处理显示/性能这类重页。
 4. 每迁完一页，用 `--screenshot-page=NAME` 的离屏 PNG 做逐像素对照，并保留 GDI 后端回退。
 5. 全部页面迁完后，再把 `FrameContext` 的 `gfx()` 依赖从页面 API 中移除，最后评估是否继续
    使用 `ID2D1DCRenderTarget` 或切换到窗口渲染目标。

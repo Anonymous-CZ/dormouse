@@ -54,6 +54,8 @@ class Canvas : public TextEngine {
   virtual void fill_rounded_rect(const CanvasRect& rect, const Color& color, float radius) = 0;
   virtual void stroke_rounded_rect(const CanvasRect& rect, const Color& color, float radius,
                                    float width = 1.0f) = 0;
+  virtual void draw_line(float x1, float y1, float x2, float y2, const Color& color,
+                         float width = 1.0f) = 0;
 
   // Lucide 24×24 路径图标，center + size（正方形）。stroke 是 24×24 viewBox 下的
   // 描边宽度（默认 2，Lucide 标准）；调用方传 icons::XXX 的 path 数据。

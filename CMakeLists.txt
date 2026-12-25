@@ -1407,6 +1407,18 @@ else()
   target_compile_options(test_canvas_view PRIVATE -O2 -Wall -static)
 endif()
 
+# 文本截断 / 折行纯逻辑单测（3.41.x）：UTF-8 边界、避头尾、max_lines 省略号。
+add_executable(test_text_layout
+  test/test_text_layout.cpp
+)
+target_include_directories(test_text_layout PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_text_layout PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_text_layout PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_text_layout PRIVATE -O2 -Wall -static)
+endif()
+
 # 渲染画布抽象冒烟测试（3.41.x）：GDI+ 与 Direct2D/DirectWrite 两套后端都必须在
 # 离屏位图上完成「测量 + 真正落墨」，并且非法参数返回 invalid 对象而不是崩溃。
 # 使用 DIB / GDI+ Bitmap，不需要窗口，CI 无桌面环境也能跑。
@@ -1505,6 +1517,7 @@ if(BUILD_TESTING)
   add_test(NAME test_home_presets COMMAND test_home_presets)
   add_test(NAME test_home_actions COMMAND test_home_actions)
   add_test(NAME test_canvas_view COMMAND test_canvas_view)
+  add_test(NAME test_text_layout COMMAND test_text_layout)
   add_test(NAME test_render_canvas COMMAND test_render_canvas)
   add_test(NAME test_settings_command COMMAND test_settings_command)
   add_test(NAME test_cloud_poll_config COMMAND test_cloud_poll_config)

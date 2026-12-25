@@ -57,15 +57,15 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   const UiState& st = fc.state();
   const float l_x = page_layout.x;
   const float l_w = page_layout.w;
-  void* gfx = fc.gfx();
+  render::Canvas* canvas = fc.canvas();
   float y = page_layout.y;
 
-  draw_text(gfx, "设置", l_x, y, 3, p.text_primary);
-  draw_text(gfx, "应用行为、远程接口与关于", l_x, y + 30, 1, p.text_tertiary);
+  render::draw_text(*canvas, "设置", l_x, y, 3, p.text_primary);
+  render::draw_text(*canvas, "应用行为、远程接口与关于", l_x, y + 30, 1, p.text_tertiary);
   y += 56;
 
   // 常规
-  draw_text(gfx, "常规", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "常规", l_x, y, 2, p.text_primary);
   y += 28;
   struct ToggleRow {
     const char* label;
@@ -83,9 +83,9 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   };
   for (const auto& row : rows) {
     RectF r(l_x, y, l_w, 44);
-    draw_card(gfx, r);
-    draw_text(gfx, row.label, l_x + 16, y + 6, 0, p.text_primary);
-    draw_text(gfx, row.desc, l_x + 16, y + 24, 5, p.text_tertiary);
+    render::draw_card(*canvas, r);
+    render::draw_text(*canvas, row.label, l_x + 16, y + 6, 0, p.text_primary);
+    render::draw_text(*canvas, row.desc, l_x + 16, y + 24, 5, p.text_tertiary);
     // 开关画法统一走 widgets 的 draw_switch（原先内联画在这里，软件控制页表单要复用同一套）。
     // 几何与颜色逐参数不变（40×20 轨道 / 16×16 圆点 / 内缩 2px），只是多了悬停提亮。
     // 整行都是命中区，因此 hover 反馈按「行是否被悬停」给。
@@ -93,28 +93,28 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     Switch sw;
     sw.on = row.on;
     sw.rect = RectF(l_x + l_w - 56, y + 12, kSwitchTrackW, kSwitchTrackH);
-    draw_switch(gfx, sw, fc.hover_id() == row.cmd ? BtnState::Hover : BtnState::Normal);
+    render::draw_switch(*canvas, sw, fc.hover_id() == row.cmd ? BtnState::Hover : BtnState::Normal);
     y += 52;
   }
 
   // 执行前提醒的提前量：上面那行开关只决定「提不提醒」，提前多久原先只能手改 config.toml。
   // 3.9.2 起开关真正接线，这里补上可编辑的秒数（沿用「云端轮询」那一行的几何与范式）。
   {
-    draw_card(gfx, RectF(l_x, y, l_w, 52));
-    draw_text(gfx, "执行前提醒提前量（秒，0 = 关闭）", l_x + 16, y + 16, 5, p.text_tertiary);
+    render::draw_card(*canvas, RectF(l_x, y, l_w, 52));
+    render::draw_text(*canvas, "执行前提醒提前量（秒，0 = 关闭）", l_x + 16, y + 16, 5, p.text_tertiary);
     RectF lead_input(l_x + l_w - 156, y + 12, 64, 28);
     edit_fields::draw_frame(fc, "remind_lead", lead_input);
     Button apply_lead;
     apply_lead.text = "应用";
     apply_lead.style = BtnStyle::Standard;
     apply_lead.rect = RectF(l_x + l_w - 84, y + 12, 68, 28);
-    draw_command_button(fc, apply_lead, CMD_SET_REMIND_LEAD);
+    draw_canvas_command_button(fc, apply_lead, CMD_SET_REMIND_LEAD);
     y += 60;
   }
   y += 12;
 
   // 主题
-  draw_text(gfx, "主题", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "主题", l_x, y, 2, p.text_primary);
   y += 28;
   Segmented theme;
   theme.items = {"亮", "暗", "跟随系统"};
@@ -129,26 +129,26 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   fc.register_hit(RectF(l_x, y, 90, 32), CMD_SET_THEME_LIGHT);
   fc.register_hit(RectF(l_x + 90, y, 90, 32), CMD_SET_THEME_DARK);
   fc.register_hit(RectF(l_x + 180, y, 90, 32), CMD_SET_THEME_SYS);
-  draw_segmented(gfx, theme);
+  render::draw_segmented(*canvas, theme);
   y += 48;
 
   // ── 音量与亮度快捷键（3.16.0）──
   // 整组**默认关闭**（hotkey_math::kDefaultEnabled）。关闭时 hotkey_host 一个钩子都不装，
   // 开销真的是0 —— 这一点必须让用户看见，所以下方常驻一行代价说明（照声音锁「峰值灵敏度」
   // 的代价提示范式：常驻、恒占位、不跳版，用户要在**点之前**就看到）。
-  draw_text(gfx, "音量与亮度快捷键", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "音量与亮度快捷键", l_x, y, 2, p.text_primary);
   y += 28;
   {
     RectF sw_row(l_x, y, l_w, 44);
-    draw_card(gfx, sw_row);
-    draw_text(gfx, "启用全局快捷键", l_x + 16, y + 6, 0, p.text_primary);
-    draw_text(gfx, "开启后可在任意软件上直接调节音量与屏幕亮度", l_x + 16, y + 24, 5,
+    render::draw_card(*canvas, sw_row);
+    render::draw_text(*canvas, "启用全局快捷键", l_x + 16, y + 6, 0, p.text_primary);
+    render::draw_text(*canvas, "开启后可在任意软件上直接调节音量与屏幕亮度", l_x + 16, y + 24, 5,
               p.text_tertiary);
     fc.register_hit(sw_row, kHotkeyToggleCmd);
     Switch sw;
     sw.on = st.settings.hotkey_enabled;
     sw.rect = RectF(l_x + l_w - 56, y + 12, kSwitchTrackW, kSwitchTrackH);
-    draw_switch(gfx, sw, fc.hover_id() == kHotkeyToggleCmd ? BtnState::Hover : BtnState::Normal);
+    render::draw_switch(*canvas, sw, fc.hover_id() == kHotkeyToggleCmd ? BtnState::Hover : BtnState::Normal);
     y += 52;
   }
   {
@@ -158,7 +158,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
                            ? "已开启：后台需监听全局滚轮/按键事件，CPU 占用极小（无输入时几乎为零）"
                            : "默认关闭。开启后需在后台监听全局滚轮（及按键）事件，CPU 占用极小；"
                              "关闭时不安装任何钩子，完全无开销";
-    draw_text(gfx, ellipsize(cost, 5, l_w - 32), l_x + 16, y, 5,
+    render::draw_text(*canvas, render::ellipsize(*canvas, cost, 5, l_w - 32), l_x + 16, y, 5,
               hk_on ? p.caution : p.text_tertiary);
     y += 20;
     // 挂载状态必须能看见：否则「开关显示开着、按了没反应」用户只会以为软件坏了。
@@ -180,7 +180,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
       hk_status = "挂载失败：" + (why.empty() ? std::string("未知原因") : why);
       hk_color = p.danger;
     }
-    draw_text(gfx, ellipsize(hk_status, 5, l_w - 32), l_x + 16, y, 5, hk_color);
+    render::draw_text(*canvas, render::ellipsize(*canvas, hk_status, 5, l_w - 32), l_x + 16, y, 5, hk_color);
     y += 26;
   }
   // 四个动作行。三个触发器按钮**本身就是录制入口**（点一下 = 绑成这个触发器并开始录，
@@ -192,8 +192,8 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     const bool recording = st.settings.hotkey_recording == row;
     const RectF card(l_x, y, l_w, 44);
     // 录制中的那一行整卡提亮（复用 draw_card 的 hover 层当「正在录」态）并加描边。
-    draw_card(gfx, card, 8.0f, recording);
-    if (recording) draw_rounded_stroke(gfx, card, p.accent, 8.0f, 1.0f);
+    render::draw_card(*canvas, card, 8.0f, recording);
+    if (recording) render::draw_rounded_stroke(*canvas, card, p.accent, 8.0f, 1.0f);
 
     const float pad = 16.0f;
     const float btn_w = 56.0f;
@@ -204,7 +204,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     const float down_x = key_x - gap - btn_w;
     const float up_x = down_x - gap - btn_w;
 
-    draw_text(gfx, hotkey_math::action_label(static_cast<hotkey_math::Action>(row)), l_x + pad, y,
+    render::draw_text(*canvas, hotkey_math::action_label(static_cast<hotkey_math::Action>(row)), l_x + pad, y,
               0, recording ? p.accent : p.text_primary, true, 44.0f);
 
     // 绑定文案 / 录制提示。录制时显示「已按住：Alt，松开即完成」—— 用户必须能实时看到
@@ -225,7 +225,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
         // 未设置是合法的中间状态（用户主动清掉的），用弱化色而不是报错色。
         if (!st.settings.hotkey_bindings[row].is_set()) detail_color = p.text_disabled;
       }
-      draw_text(gfx, ellipsize(detail, 5, text_w), text_x, y, 5, detail_color, true, 44.0f);
+      render::draw_text(*canvas, render::ellipsize(*canvas, detail, 5, text_w), text_x, y, 5, detail_color, true, 44.0f);
     }
 
     struct TriggerBtn {
@@ -251,28 +251,28 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
       btn.style = active ? BtnStyle::Accent : BtnStyle::Standard;
       btn.tooltip = tb.tip;
       btn.rect = RectF(tb.x, btn_y, btn_w, 28.0f);
-      draw_command_button(fc, btn, hotkey_row_cmd(row, tb.slot));
+      draw_canvas_command_button(fc, btn, hotkey_row_cmd(row, tb.slot));
     }
     Button clear_btn;
     clear_btn.text = "清除";
     clear_btn.style = BtnStyle::Subtle;
     clear_btn.tooltip = "取消该动作的快捷键";
     clear_btn.rect = RectF(clear_x, btn_y, btn_w, 28.0f);
-    draw_command_button(fc, clear_btn, hotkey_row_cmd(row, kHotkeySlotClear));
+    draw_canvas_command_button(fc, clear_btn, hotkey_row_cmd(row, kHotkeySlotClear));
     y += 52;
   }
   // 步进档位 + 恢复默认（同一行：左边标签 + 四格分段，右边一个按钮）。
   // 「恢复默认」只复位 4 条绑定与步进，**不动总开关** —— 把用户明确打开的开关一起关掉
   // 会让人以为功能坏了。
   {
-    draw_card(gfx, RectF(l_x, y, l_w, 44));
-    draw_text(gfx, "每格步进", l_x + 16, y, 0, p.text_primary, true, 44.0f);
+    render::draw_card(*canvas, RectF(l_x, y, l_w, 44));
+    render::draw_text(*canvas, "每格步进", l_x + 16, y, 0, p.text_primary, true, 44.0f);
     Button reset_btn;
     reset_btn.text = "恢复默认";
     reset_btn.style = BtnStyle::Standard;
     reset_btn.tooltip = "四个动作与步进回到出厂值（音量上/下 = Alt + 滚轮上/下，亮度未设置）";
     reset_btn.rect = RectF(l_x + l_w - 16 - 88, y + 8, 88, 28);
-    draw_command_button(fc, reset_btn, kHotkeyResetCmd);
+    draw_canvas_command_button(fc, reset_btn, kHotkeyResetCmd);
 
     const float seg_x = l_x + 16 + 64;
     // 四格均分剩余宽度，下限 4×48：比这更窄就压掉标签区，而不是让格子小到点不准。
@@ -293,7 +293,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
       fc.register_hit(RectF(seg_x + cell * static_cast<float>(i), y + 8, cell, 28),
                       hotkey_step_cmd(i));
     }
-    draw_segmented(gfx, step_seg);
+    render::draw_segmented(*canvas, step_seg);
     y += 52;
   }
   y += 12;
@@ -303,7 +303,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   //   ① 紧急解除组合（本机被锁住后唯一不依赖鼠标键盘的退路）；
   //   ② 自动解除时机（休眠/睡眠/锁屏/注销/关机）；
   //   ③ 能力边界（非提权时拦不住高权限窗口的输入）—— 不写清就会被当成「功能坏了」。
-  draw_text(gfx, "临时禁用鼠标与键盘", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "临时禁用鼠标与键盘", l_x, y, 2, p.text_primary);
   y += 28;
   {
     struct LockRow {
@@ -320,22 +320,22 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     };
     for (const auto& row : lock_rows) {
       RectF r(l_x, y, l_w, 44);
-      draw_card(gfx, r);
-      draw_text(gfx, row.label, l_x + 16, y + 6, 0, p.text_primary);
-      draw_text(gfx, ellipsize(row.desc, 5, l_w - 100), l_x + 16, y + 24, 5, p.text_tertiary);
+      render::draw_card(*canvas, r);
+      render::draw_text(*canvas, row.label, l_x + 16, y + 6, 0, p.text_primary);
+      render::draw_text(*canvas, render::ellipsize(*canvas, row.desc, 5, l_w - 100), l_x + 16, y + 24, 5, p.text_tertiary);
       const Cmd cmd = input_lock_cmd(row.slot);
       fc.register_hit(r, cmd);
       Switch sw;
       sw.on = row.on;
       sw.rect = RectF(l_x + l_w - 56, y + 12, kSwitchTrackW, kSwitchTrackH);
-      draw_switch(gfx, sw, fc.hover_id() == cmd ? BtnState::Hover : BtnState::Normal);
+      render::draw_switch(*canvas, sw, fc.hover_id() == cmd ? BtnState::Hover : BtnState::Normal);
       y += 52;
     }
   }
   {
     // 时长输入行：与「云端轮询 / 执行前提醒提前量」同一套几何与范式。
-    draw_card(gfx, RectF(l_x, y, l_w, 56));
-    draw_text(gfx, "禁用时长（分钟，1~120）", l_x + 16, y + 20, 5, p.text_tertiary);
+    render::draw_card(*canvas, RectF(l_x, y, l_w, 56));
+    render::draw_text(*canvas, "禁用时长（分钟，1~120）", l_x + 16, y + 20, 5, p.text_tertiary);
     RectF lock_min_input(l_x + l_w - 156, y + 14, 64, 28);
     edit_fields::draw_frame(fc, "input_lock_min", lock_min_input);
     Button apply_lock_min;
@@ -343,7 +343,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     apply_lock_min.style = BtnStyle::Standard;
     apply_lock_min.tooltip = "禁用中修改时长 = 以新时长重新计时（远程「延长」的语义与此一致）";
     apply_lock_min.rect = RectF(l_x + l_w - 84, y + 14, 68, 28);
-    draw_command_button(fc, apply_lock_min, input_lock_cmd(kInputLockSlotApply));
+    draw_canvas_command_button(fc, apply_lock_min, input_lock_cmd(kInputLockSlotApply));
     y += 64;
   }
   {
@@ -375,21 +375,21 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     const bool broken = (!si.host_running) || hook_broken;
     const bool locked = input_lock_math::any_locked(si.mouse, si.keyboard);
     const Color status_color = broken ? p.danger : (locked ? p.accent : p.text_tertiary);
-    draw_text(gfx, ellipsize(input_lock_math::status_text(si), 5, l_w - 32), l_x + 16, y, 5,
+    render::draw_text(*canvas, render::ellipsize(*canvas, input_lock_math::status_text(si), 5, l_w - 32), l_x + 16, y, 5,
               status_color);
     y += 20;
     // 边界说明必须**完整**读到（尤其「非管理员拦不住高权限窗口」与三条自动解除时机）：
     // 单行 ellipsize 会把它截成半句，而这句话正是「功能看起来没生效」时的唯一解释。
     // 折两行；行数固定（文案是常量），因此卡片高度不会随状态跳版。
-    for (const auto& line : wrap_text(input_lock_math::kBoundaryNote, 5, l_w - 32, 2)) {
-      draw_text(gfx, line, l_x + 16, y, 5, p.text_tertiary);
+    for (const auto& line : render::wrap_text(*canvas, input_lock_math::kBoundaryNote, 5, l_w - 32, 2)) {
+      render::draw_text(*canvas, line, l_x + 16, y, 5, p.text_tertiary);
       y += 17;
     }
     y += 9;
 
     // 操作行：反悔窗口里给「取消」，锁定时给「立即解除」；两者都不成立时这一行只说明
     // 紧急组合（常驻，用户点之前就能看到）。
-    draw_card(gfx, RectF(l_x, y, l_w, 44));
+    render::draw_card(*canvas, RectF(l_x, y, l_w, 44));
     const char* hint = si.pending
                            ? "倒计时结束后才真正禁用，点右侧「取消」可撤回"
                            : (locked ? "需要提前解除：本机点右侧按钮，或按紧急组合"
@@ -406,10 +406,10 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     }
     const bool show_btn = si.pending || locked;
     const float hint_w = show_btn ? (l_w - 32 - 104) : (l_w - 32);
-    draw_text(gfx, ellipsize(hint, 5, hint_w), l_x + 16, y, 5, p.text_secondary, true, 44.0f);
+    render::draw_text(*canvas, render::ellipsize(*canvas, hint, 5, hint_w), l_x + 16, y, 5, p.text_secondary, true, 44.0f);
     if (show_btn) {
       action_btn.rect = RectF(l_x + l_w - 16 - 88, y + 8, 88, 28);
-      draw_command_button(fc, action_btn,
+      draw_canvas_command_button(fc, action_btn,
                           input_lock_cmd(si.pending ? kInputLockSlotCancel
                                                     : kInputLockSlotRelease));
     }
@@ -418,9 +418,9 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   y += 12;
 
   // 设备与账号组
-  draw_text(gfx, "设备与账号", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "设备与账号", l_x, y, 2, p.text_primary);
   y += 28;
-  draw_card(gfx, RectF(l_x, y, l_w, 110));
+  render::draw_card(*canvas, RectF(l_x, y, l_w, 110));
   draw_remote_controls(fc, l_x + 16, y + 12);
   y += 118;
 
@@ -438,11 +438,11 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     bool danger = false;
   };
   if (DORMOUSE_SUPABASE_URL[0] && DORMOUSE_SUPABASE_KEY[0]) {
-    draw_text(gfx, "远程能力", l_x, y, 2, p.text_primary);
+    render::draw_text(*canvas, "远程能力", l_x, y, 2, p.text_primary);
     y += 28;
     const bool paired = cloud_link::paired();
-    draw_text(gfx,
-              ellipsize(paired ? cloud_link::status_text()
+    render::draw_text(*canvas,
+              render::ellipsize(*canvas, paired ? cloud_link::status_text()
                                : std::string("未配对：开关暂时不可用，请先在首页「从剪贴板配对」"),
                         5, l_w - 32),
               l_x, y, 5, paired ? p.text_secondary : p.caution);
@@ -461,22 +461,22 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     };
     float card_h = 16.0f;
     for (const CapRow& row : cap_rows) card_h += 52.0f + (row.danger ? 20.0f : 0.0f);
-    draw_card(gfx, RectF(l_x, y, l_w, card_h));
+    render::draw_card(*canvas, RectF(l_x, y, l_w, card_h));
     float ry = y + 8.0f;
     for (const CapRow& row : cap_rows) {
       const bool on = cloud_link::capability_group_enabled(row.group);
       RectF hit(l_x + 8, ry, l_w - 16, 44);
-      draw_text(gfx, row.title, l_x + 24, ry + 6, 0, p.text_primary);
-      draw_text(gfx, ellipsize(row.desc, 5, l_w - 120), l_x + 24, ry + 24, 5,
+      render::draw_text(*canvas, row.title, l_x + 24, ry + 6, 0, p.text_primary);
+      render::draw_text(*canvas, render::ellipsize(*canvas, row.desc, 5, l_w - 120), l_x + 24, ry + 24, 5,
                 row.danger ? (on ? p.caution : p.text_tertiary) : p.text_tertiary);
       fc.register_hit(hit, row.cmd);
       Switch sw;
       sw.on = on;
       sw.rect = RectF(l_x + l_w - 56, ry + 12, kSwitchTrackW, kSwitchTrackH);
-      draw_switch(gfx, sw, fc.hover_id() == row.cmd ? BtnState::Hover : BtnState::Normal);
+      render::draw_switch(*canvas, sw, fc.hover_id() == row.cmd ? BtnState::Hover : BtnState::Normal);
       ry += 52;
       if (row.danger) {
-        draw_text(gfx, on ? "已开启：网页可远程结束进程 / 锁定键鼠，随时可在此关闭"
+        render::draw_text(*canvas, on ? "已开启：网页可远程结束进程 / 锁定键鼠，随时可在此关闭"
                          : "默认关闭。开启后网页才能远程结束进程 / 锁定键鼠",
                   l_x + 24, ry, 5, p.text_tertiary);
         ry += 20;
@@ -487,8 +487,8 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     // ── 上报间隔 + 线程资源占用（3.32.0）──
     // 间隔行的几何与「云端轮询 / 拉取间隔」完全同款（64 宽输入框 + 68 应用按钮），
     // 占用行常驻不跳版：用户要在点开关**之前**就看到这条链路要花多少 CPU / 内存。
-    draw_card(gfx, RectF(l_x, y, l_w, 96));
-    draw_text(gfx, "上报间隔（秒，最低 5）", l_x + 16, y + 12, 5, p.text_tertiary);
+    render::draw_card(*canvas, RectF(l_x, y, l_w, 96));
+    render::draw_text(*canvas, "上报间隔（秒，最低 5）", l_x + 16, y + 12, 5, p.text_tertiary);
     RectF push_input(l_x + l_w - 156, y + 8, 64, 28);
     edit_fields::draw_frame(fc, "push_interval", push_input);
     Button apply_push;
@@ -496,7 +496,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     apply_push.style = BtnStyle::Standard;
     apply_push.tooltip = "向云端同步能力状态的最短间隔；实际同步随拉取节奏与开关切换即时发生";
     apply_push.rect = RectF(l_x + l_w - 84, y + 8, 68, 28);
-    draw_command_button(fc, apply_push, CMD_SET_PUSH_INTERVAL);
+    draw_canvas_command_button(fc, apply_push, CMD_SET_PUSH_INTERVAL);
     // 占用行与远程能力开关实时同步：未配对 / 能力全关时云端线程不做任何网络调用，
     // remote_active() 为假 —— 此时显示「远程未启用」，不拿 0 冒充「空闲但仍在轮询」。
     const cloud_link::ThreadUsage usage = cloud_link::thread_usage();
@@ -511,43 +511,43 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
                     usage.cpu_sec, usage.mem_mb);
       usage_text = buf;
     }
-    draw_text(gfx, ellipsize(usage_text, 5, l_w - 32), l_x + 16, y + 48, 5, usage_color);
-    draw_text(gfx, ellipsize("CPU 为该线程累计时间；内存取进程工作集（线程与 UI 共享地址空间）",
+    render::draw_text(*canvas, render::ellipsize(*canvas, usage_text, 5, l_w - 32), l_x + 16, y + 48, 5, usage_color);
+    render::draw_text(*canvas, render::ellipsize(*canvas, "CPU 为该线程累计时间；内存取进程工作集（线程与 UI 共享地址空间）",
                              5, l_w - 32),
               l_x + 16, y + 68, 5, p.text_disabled);
     y += 108;
   }
 
-  draw_text(gfx, "已授权软件", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "已授权软件", l_x, y, 2, p.text_primary);
   y += 28;
-  draw_card(gfx, RectF(l_x, y, l_w, 62));
-  draw_text(gfx, std::to_string(program_host::profile_count(st)) + " 个本地软件配置",
+  render::draw_card(*canvas, RectF(l_x, y, l_w, 62));
+  render::draw_text(*canvas, std::to_string(program_host::profile_count(st)) + " 个本地软件配置",
             l_x + 16, y + 10, 0, p.text_primary);
-  draw_text(gfx, "路径、参数和关闭规则仅保存在本机；修改后重启客户端生效",
+  render::draw_text(*canvas, "路径、参数和关闭规则仅保存在本机；修改后重启客户端生效",
             l_x + 16, y + 32, 5, p.text_tertiary);
   Button open_program_config;
   open_program_config.text = "打开配置";
   open_program_config.style = BtnStyle::Standard;
   open_program_config.rect = RectF(l_x + l_w - 104, y + 16, 88, 30);
-  draw_command_button(fc, open_program_config, CMD_SET_OPEN_PROGRAM_CONFIG);
+  draw_canvas_command_button(fc, open_program_config, CMD_SET_OPEN_PROGRAM_CONFIG);
   y += 76;
 
   // 云端轮询
-  draw_text(gfx, "云端轮询", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "云端轮询", l_x, y, 2, p.text_primary);
   y += 28;
-  draw_card(gfx, RectF(l_x, y, l_w, 56));
-  draw_text(gfx, "拉取间隔（秒，最低 10）", l_x + 16, y + 20, 5, p.text_tertiary);
+  render::draw_card(*canvas, RectF(l_x, y, l_w, 56));
+  render::draw_text(*canvas, "拉取间隔（秒，最低 10）", l_x + 16, y + 20, 5, p.text_tertiary);
   RectF poll_input(l_x + l_w - 156, y + 14, 64, 28);
   edit_fields::draw_frame(fc, "poll_interval", poll_input);
   Button apply_poll;
   apply_poll.text = "应用";
   apply_poll.style = BtnStyle::Standard;
   apply_poll.rect = RectF(l_x + l_w - 84, y + 14, 68, 28);
-  draw_command_button(fc, apply_poll, CMD_SET_POLL_INTERVAL);
+  draw_canvas_command_button(fc, apply_poll, CMD_SET_POLL_INTERVAL);
   y += 64;
 
   // 关于
-  draw_text(gfx, "关于", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "关于", l_x, y, 2, p.text_primary);
   y += 28;
 
   // ── 版本历史（3.14.2）：卡片高度取决于本块的折行结果，因此**先算布局再画卡片** ──
@@ -577,9 +577,9 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     std::string body_text;
     std::string note_text;
     split_trailing_note(version_history::kEntries[i].text, body_text, note_text);
-    item.body = wrap_text(body_text, kHistBodyFont, hist_avail, 4);
+    item.body = render::wrap_text(*canvas, body_text, kHistBodyFont, hist_avail, 4);
     if (!note_text.empty()) {
-      item.note = wrap_text(note_text, kHistNoteFont, hist_avail - kHistNoteIndent, 2);
+      item.note = render::wrap_text(*canvas, note_text, kHistNoteFont, hist_avail - kHistNoteIndent, 2);
     }
     hist_layout.push_back(std::move(item));
   }
@@ -595,8 +595,8 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   //              分隔线（80） / 「版本历史」标题行（92..120） / 条目（从 124 起）
   constexpr float kHistTop = 124.0f;
   const float card_h = kHistTop + hist_h + 8.0f;
-  draw_card(gfx, RectF(l_x, y, l_w, card_h));
-  draw_text(gfx, std::string("睡鼠管家 v") + DORMOUSE_VERSION + " · C++17 / Win32",
+  render::draw_card(*canvas, RectF(l_x, y, l_w, card_h));
+  render::draw_text(*canvas, std::string("睡鼠管家 v") + DORMOUSE_VERSION + " · C++17 / Win32",
             l_x + 16, y + 12, 0, p.text_primary);
 
   // 升级状态一行说清：不可用 / 升级中 / 上次失败 / 有新版 / 闲
@@ -616,8 +616,8 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   } else {
     update_desc = "启动后会自动检查；有新版本时提示，点一下即可升级";
   }
-  draw_text(gfx, ellipsize(update_desc, 5, l_w - 160), l_x + 16, y + 34, 5, update_color);
-  draw_text(gfx, "Ctrl+1..6 切换页面，Ctrl+N 新建计划", l_x + 16, y + 56, 5,
+  render::draw_text(*canvas, render::ellipsize(*canvas, update_desc, 5, l_w - 160), l_x + 16, y + 34, 5, update_color);
+  render::draw_text(*canvas, "Ctrl+1..6 切换页面，Ctrl+N 新建计划", l_x + 16, y + 56, 5,
             p.text_tertiary);
 
   Button update_btn;
@@ -630,16 +630,16 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     update_btn.icon = icons::DOWN;
     update_btn.style = BtnStyle::Accent;
     update_btn.rect = RectF(l_x + l_w - 120, y + 28, 104, 30);
-    draw_command_button(fc, update_btn, CMD_UPDATE_SHOW);
+    draw_canvas_command_button(fc, update_btn, CMD_UPDATE_SHOW);
   } else {
     update_btn.text = "检查更新";
     update_btn.rect = RectF(l_x + l_w - 120, y + 28, 104, 30);
-    draw_command_button(fc, update_btn, CMD_SET_CHECK_UPDATE);
+    draw_canvas_command_button(fc, update_btn, CMD_SET_CHECK_UPDATE);
   }
 
   // 版本历史：分隔线 + 标题 + 展开/收起（标题行与右侧按钮同一水平中心）
-  draw_hline(gfx, l_x + 16, l_x + l_w - 16, y + 80, p.stroke_control);
-  draw_text(gfx, "版本历史", l_x + 16, y + 90, 1, p.text_primary);
+  render::draw_hline(*canvas, l_x + 16, l_x + l_w - 16, y + 80, p.stroke_control);
+  render::draw_text(*canvas, "版本历史", l_x + 16, y + 90, 1, p.text_primary);
   Button hist_btn;
   hist_btn.text = st.settings.history_expanded ? "收起" : "展开全部";
   hist_btn.style = BtnStyle::Subtle;
@@ -648,21 +648,21 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
                          : std::string("显示全部 ") + std::to_string(version_history::kEntryCount) +
                                " 个版本的改动（新版本在上）";
   hist_btn.rect = RectF(l_x + l_w - 104, y + 84, 88, 28);
-  draw_command_button(fc, hist_btn, CMD_SET_HISTORY_TOGGLE);
+  draw_canvas_command_button(fc, hist_btn, CMD_SET_HISTORY_TOGGLE);
 
   float hy = y + kHistTop;
   for (std::size_t i = 0; i < hist_layout.size(); ++i) {
     const version_history::Entry& entry = version_history::kEntries[i];
     // 版本号只在条目首行画一次：续行缩进到正文列，读起来是一段而不是重复的版本号。
-    draw_text(gfx, std::string("v") + entry.version, l_x + 16, hy, 5, p.accent, true,
+    render::draw_text(*canvas, std::string("v") + entry.version, l_x + 16, hy, 5, p.accent, true,
               kHistBodyLineH);
     const std::vector<std::string>& body = hist_layout[i].body;
     if (body.empty()) {
-      draw_text(gfx, ellipsize(entry.text, kHistBodyFont, hist_avail), hist_text_x, hy,
+      render::draw_text(*canvas, render::ellipsize(*canvas, entry.text, kHistBodyFont, hist_avail), hist_text_x, hy,
                 kHistBodyFont, p.text_secondary);
     } else {
       for (std::size_t li = 0; li < body.size(); ++li) {
-        draw_text(gfx, body[li], hist_text_x, hy + static_cast<float>(li) * kHistBodyLineH,
+        render::draw_text(*canvas, body[li], hist_text_x, hy + static_cast<float>(li) * kHistBodyLineH,
                   kHistBodyFont, p.text_secondary);
       }
     }
@@ -671,7 +671,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     if (!note.empty()) {
       hy += 3.0f;
       for (std::size_t li = 0; li < note.size(); ++li) {
-        draw_text(gfx, note[li], hist_text_x + kHistNoteIndent,
+        render::draw_text(*canvas, note[li], hist_text_x + kHistNoteIndent,
                   hy + static_cast<float>(li) * kHistNoteLineH, kHistNoteFont, p.text_tertiary);
       }
       hy += static_cast<float>(note.size()) * kHistNoteLineH;

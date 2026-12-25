@@ -19,6 +19,7 @@
 #include "gui/slider_math.h"
 // 幅度条的配色分段位置（sound_lock_math::color_stop）是纯逻辑且已单测，绘制层复用它。
 #include "sound_lock_math.h"
+#include "gui/text_layout.h"
 
 namespace gui {
 
@@ -164,147 +165,18 @@ float measure_text(const std::string& text, int font) {
   return bounds.Width;
 }
 
-size_t utf8_len(const std::string& s) {
-  size_t n = 0;
-  for (unsigned char c : s) {
-    if ((c & 0xC0) != 0x80) ++n;
-  }
-  return n;
-}
-
-namespace {
-
-// 不能出现在**行首**的收尾标点（UTF-8 字面量）：断在这类标点前面会让下一行以一个孤零零的
-// 「，」或「）」开头，是中文排版里最扎眼的一种断行错误。
-const char* const kNoLineStart[] = {"，", "。", "、", "；", "：", "）", "】", "》",
-                                    "」", "』", "！", "？", "…", "·"};
-constexpr std::size_t kNoLineStartCount = sizeof(kNoLineStart) / sizeof(kNoLineStart[0]);
-
-// pos 处是否是上述标点之一。
-bool starts_with_no_line_start(const std::string& s, std::size_t pos) {
-  if (pos >= s.size()) return false;
-  for (std::size_t i = 0; i < kNoLineStartCount; ++i) {
-    const std::string mark = kNoLineStart[i];
-    if (s.compare(pos, mark.size(), mark) == 0) return true;
-  }
-  return false;
-}
-
-// 把 pos 退到「前一个 UTF-8 字符」的边界（pos <= 0 时返回 0）。
-std::size_t prev_char_boundary(const std::string& s, std::size_t pos) {
-  if (pos == 0) return 0;
-  std::size_t cut = pos - 1;
-  while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-  return cut;
-}
-
-}  // namespace
+size_t utf8_len(const std::string& s) { return text_layout::utf8_len(s); }
 
 std::vector<std::string> wrap_text(const std::string& text, int font, float max_w,
                                    std::size_t max_lines) {
-  std::vector<std::string> lines;
-  if (text.empty() || max_lines == 0) return lines;
-  bool truncated = false;  // 因 max_lines 提前收尾（最后一行补 "…"，不静默丢字）
-  // 先按换行切段，再对每段做宽度折行（按 UTF-8 字符推进，避免切断多字节序列）。
-  std::size_t pos = 0;
-  while (pos <= text.size() && lines.size() < max_lines) {
-    const std::size_t nl = text.find('\n', pos);
-    std::string para = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-    while (!para.empty() && (para.back() == '\r' || para.back() == ' ')) para.pop_back();
-    while (!para.empty() && lines.size() < max_lines) {
-      if (measure_text(para, font) <= max_w) {
-        lines.push_back(para);
-        para.clear();
-        break;
-      }
-      // 二分找最大可容纳的字节前缀（保证落在 UTF-8 边界上）
-      std::size_t lo = 1, hi = para.size(), best = 0;
-      while (lo <= hi) {
-        const std::size_t mid = lo + (hi - lo) / 2;
-        std::size_t cut = mid;
-        while (cut > 0 && (static_cast<unsigned char>(para[cut]) & 0xC0) == 0x80) --cut;
-        if (cut == 0) {
-          lo = mid + 1;
-          continue;
-        }
-        if (measure_text(para.substr(0, cut), font) <= max_w) {
-          best = cut;
-          lo = mid + 1;
-        } else {
-          hi = mid - 1;
-        }
-      }
-      if (best == 0) break;  // 单字符也放不下（宽度异常），放弃本段
-      // 断行点修正，两条都只往回收一点（收太多会让行长明显变短，反而更难看）：
-      //   ① 尽量落在空格上：中文逐字断没问题，但英文词 / 标识符（"display_host"）被劈成
-      //      "displ / ay_host" 极难读；回退到可容纳范围内的最后一个空格，但不得把这一行
-      //      砍到不足一半宽。
-      //   ② 避头尾：如果回退后的下一个字符是「，。、；：）」这类收尾标点，再退一个字符，
-      //      让标点留在本行行尾。
-      if (best < para.size() && best >= 2) {
-        const std::size_t sp = para.rfind(' ', best);
-        if (sp != std::string::npos && sp >= best / 2) best = sp + 1;
-      }
-      if (best < para.size() && starts_with_no_line_start(para, best)) {
-        const std::size_t back = prev_char_boundary(para, best);
-        if (back > 0 && back >= best / 2) best = back;
-      }
-      lines.push_back(para.substr(0, best));
-      para.erase(0, best);
-      if (para.empty()) break;
-    }
-    if (lines.size() >= max_lines) {
-      // 本段没排完（para 非空）或后面还有段落（nl 命中）都算被截断
-      if (!para.empty() || nl != std::string::npos) truncated = true;
-      break;
-    }
-    if (nl == std::string::npos) break;
-    pos = nl + 1;
-  }
-  // 被 max_lines 截断时给最后一行补省略号：原先直接丢掉剩余文字，用户看不出「还有下文」。
-  if (truncated && !lines.empty()) {
-    lines.back() = ellipsize(lines.back() + "…", font, max_w);
-  }
-  return lines;
+  return text_layout::wrap_text(
+      text, max_w, max_lines,
+      [font](const std::string& s) { return measure_text(s, font); });
 }
 
 std::string ellipsize(const std::string& text, int font, float max_w) {
-  if (measure_text(text, font) <= max_w) return text;
-  // 二分截断（UTF-8 字符边界
-  size_t lo = 0, hi = utf8_len(text);
-  while (lo < hi) {
-    size_t mid = (lo + hi + 1) / 2;
-    // 取前 mid 个字
-    size_t cnt = 0, end = 0;
-    for (size_t i = 0; i < text.size() && cnt < mid;) {
-      size_t len = 1;
-      unsigned char c = static_cast<unsigned char>(text[i]);
-      if ((c & 0xF0) == 0xF0) len = 4;
-      else if ((c & 0xE0) == 0xE0) len = 3;
-      else if ((c & 0xC0) == 0xC0) len = 2;
-      i += len;
-      end = i;
-      ++cnt;
-    }
-    if (measure_text(text.substr(0, end) + "…", font) <= max_w) {
-      lo = mid;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  // 重建截断
-  size_t cnt = 0, end = 0;
-  for (size_t i = 0; i < text.size() && cnt < lo;) {
-    size_t len = 1;
-    unsigned char c = static_cast<unsigned char>(text[i]);
-    if ((c & 0xF0) == 0xF0) len = 4;
-    else if ((c & 0xE0) == 0xE0) len = 3;
-    else if ((c & 0xC0) == 0xC0) len = 2;
-    i += len;
-    end = i;
-    ++cnt;
-  }
-  return text.substr(0, end) + "…";
+  return text_layout::ellipsize(text, max_w,
+                                [font](const std::string& s) { return measure_text(s, font); });
 }
 
 // ───────────────────────── 卡片 / 线条 ─────────────────────────

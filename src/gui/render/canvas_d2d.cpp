@@ -140,6 +140,13 @@ class D2dCanvas final : public Canvas {
         brush_.Get(), width);
   }
 
+  void draw_line(float x1, float y1, float x2, float y2, const Color& color,
+                 float width) override {
+    if (!valid_) return;
+    brush_->SetColor(to_d2d(color));
+    target_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brush_.Get(), width);
+  }
+
   void draw_text(const std::string& utf8, float x, float y, FontRole font,
                  const Color& color, bool vcenter_in, float line_h) override {
     if (!valid_ || utf8.empty()) return;
