@@ -4,6 +4,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -22,9 +23,8 @@ namespace {
 // ── 跨线程共享（全部访问都在 g_mutex 保护下） ──
 std::mutex g_mutex;
 std::condition_variable g_cv;
-std::thread g_worker;
 
-bool g_stop = false;
+bool g_stopping = false;
 HWND g_hwnd = nullptr;
 UINT g_msg_result = 0;
 
@@ -70,6 +70,9 @@ constexpr int kDeviceWatchIntervalMs = 1000;
 
 bool g_result_ready = false;
 Snapshot g_result;
+
+// 声明在全部共享状态之后：静态析构时 jthread 会先于它访问的结果槽和句柄状态销毁。
+std::jthread g_worker;
 
 Snapshot make_base(ReqKind kind) {
   Snapshot s;
@@ -402,7 +405,7 @@ Snapshot run_refresh(ReqKind kind) {
   return do_refresh();
 }
 
-void worker_main() {
+void worker_main(std::stop_token stop_token) {
   for (;;) {
     ReqKind kind = ReqKind::Refresh;
     int arg = 0;
@@ -421,10 +424,12 @@ void worker_main() {
       // 见 g_render_device_id 的说明。无超时的纯等待会让「换扬声器」这类外部变化永远
       // 没人发现 —— 它不产生任何请求。
       if (!g_cv.wait_for(lock, std::chrono::milliseconds(kDeviceWatchIntervalMs),
-                         [] { return g_stop || g_has_apply || g_has_refresh; })) {
+                         [&stop_token] {
+                           return stop_token.stop_requested() || g_has_apply || g_has_refresh;
+                         })) {
         idle_tick = true;
       }
-      if (g_stop) return;
+      if (stop_token.stop_requested()) return;
       if (!idle_tick) {
         if (g_has_apply) {
           g_has_apply = false;
@@ -451,10 +456,12 @@ void worker_main() {
       // 只认「ID 变了」：读不到端点（设备正忙 / 刚拔掉）不算变化，否则会在设备不稳定的
       // 抖动期里反复回投，把页面刷成「一直正在读取」。
       const std::string id = volume::default_render_device_id();
+      if (stop_token.stop_requested()) return;
       if (id.empty()) continue;
       bool changed = false;
       {
         std::lock_guard<std::mutex> lock(g_mutex);
+        if (stop_token.stop_requested()) return;
         if (g_render_device_id.empty()) {
           g_render_device_id = id;  // 首个基线：只记，不上报
         } else if (id != g_render_device_id) {
@@ -468,26 +475,26 @@ void worker_main() {
       snap.ok = true;
       // 换设备发生在既有请求之后，发一个新序号：结果落地层的「过期判定」因此仍然单调。
       std::lock_guard<std::mutex> lock(g_mutex);
+      if (stop_token.stop_requested()) return;
       snap.seq = ++g_req_seq;
     } else {
       // 锁外执行系统调用：DDC/CI 可能阻塞数百毫秒，holding 锁会让 UI 的入队被卡住。
       snap = is_apply ? run_apply(kind, arg, monitor_index, pid, session_id, allow_powercfg, levels,
                                   automation)
                       : run_refresh(kind);
+      if (stop_token.stop_requested()) return;
       snap.seq = seq;  // 回投产生它的请求序号（新鲜度判定的唯一依据）
     }
 
-    HWND hwnd = nullptr;
-    UINT msg = 0;
     {
       std::lock_guard<std::mutex> lock(g_mutex);
+      if (stop_token.stop_requested()) return;
       g_result = std::move(snap);
       g_result_ready = true;
-      hwnd = g_hwnd;
-      msg = g_msg_result;
+      // 与 stop() 的 request_stop 同锁串行化：停止开始后不会再回投迟到消息。
+      // 窗口可能已销毁（退出路径与 join 之间）：PostMessageW 失败即丢弃。
+      if (g_hwnd && g_msg_result) PostMessageW(g_hwnd, g_msg_result, 0, 0);
     }
-    // 窗口可能已销毁（退出路径与 join 之间）：PostMessageW 失败即丢弃。
-    if (hwnd && msg) PostMessageW(hwnd, msg, 0, 0);
   }
 }
 
@@ -498,20 +505,21 @@ void start(HWND hwnd, UINT msg_result) {
   g_hwnd = hwnd;
   g_msg_result = msg_result;
   if (g_worker.joinable()) return;  // 已在运行：只更新回投目标
-  g_stop = false;
+  g_stopping = false;
   g_has_refresh = false;
   g_refresh_kind = ReqKind::Refresh;
   g_has_apply = false;
   g_result_ready = false;
   g_result = Snapshot{};
-  g_worker = std::thread(worker_main);
+  g_worker = std::jthread([](std::stop_token token) { worker_main(token); });
 }
 
 void stop() {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_worker.joinable()) return;
-    g_stop = true;
+    g_stopping = true;
+    g_worker.request_stop();
   }
   g_cv.notify_all();
   // join 可能需要等到当前这次系统调用结束（DDC 单屏读/写最长数百毫秒），
@@ -520,7 +528,7 @@ void stop() {
   g_worker.join();
 
   std::lock_guard<std::mutex> lock(g_mutex);
-  g_stop = false;
+  g_stopping = false;
   g_has_refresh = false;
   g_refresh_kind = ReqKind::Refresh;
   g_has_apply = false;
@@ -537,7 +545,7 @@ bool running() {
 
 uint64_t request_refresh() {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_worker.joinable()) return 0;  // 未启动（离屏截图等路径）：静默忽略
+  if (!g_worker.joinable() || g_stopping) return 0;  // 未启动 / 正在停止：静默忽略
   g_refresh_kind = ReqKind::Refresh;
   g_refresh_seq = ++g_req_seq;
   g_has_refresh = true;
@@ -547,7 +555,7 @@ uint64_t request_refresh() {
 
 uint64_t request_session_refresh() {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_worker.joinable()) return 0;
+  if (!g_worker.joinable() || g_stopping) return 0;
   // 与全量刷新共用刷新槽：后到的覆盖先到的，因此「展开列表」紧跟一次「点刷新」只会做一次，
   // 反之亦然（最后一次入队的种类说了算，而它正是用户最近的意图）。
   g_refresh_kind = ReqKind::RefreshSessions;
@@ -559,7 +567,7 @@ uint64_t request_session_refresh() {
 
 uint64_t request_monitor_info_refresh() {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_worker.joinable()) return 0;
+  if (!g_worker.joinable() || g_stopping) return 0;
   g_refresh_kind = ReqKind::RefreshMonitors;
   g_refresh_seq = ++g_req_seq;
   g_has_refresh = true;
@@ -569,7 +577,7 @@ uint64_t request_monitor_info_refresh() {
 
 uint64_t request_apply(ReqKind kind, int arg, int monitor_index) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_worker.joinable()) return 0;
+  if (!g_worker.joinable() || g_stopping) return 0;
   g_apply = ApplyRequest{};
   g_apply.kind = kind;
   g_apply.arg = arg;
@@ -583,7 +591,7 @@ uint64_t request_apply(ReqKind kind, int arg, int monitor_index) {
 uint64_t request_session_apply(ReqKind kind, int arg, uint32_t pid,
                                const std::string& session_id) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_worker.joinable()) return 0;
+  if (!g_worker.joinable() || g_stopping) return 0;
   g_apply = ApplyRequest{};
   g_apply.kind = kind;
   g_apply.arg = arg;
@@ -597,7 +605,7 @@ uint64_t request_session_apply(ReqKind kind, int arg, uint32_t pid,
 
 uint64_t request_probe_activity(bool allow_powercfg) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_worker.joinable()) return 0;
+  if (!g_worker.joinable() || g_stopping) return 0;
   g_apply = ApplyRequest{};
   g_apply.kind = ReqKind::ProbeActivity;
   g_apply.allow_powercfg = allow_powercfg;
@@ -610,7 +618,7 @@ uint64_t request_probe_activity(bool allow_powercfg) {
 uint64_t request_restore_brightness(const std::vector<std::pair<int, int>>& levels) {
   if (levels.empty()) return 0;  // 没有可写回的屏：不要白占一次槽位
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_worker.joinable()) return 0;
+  if (!g_worker.joinable() || g_stopping) return 0;
   g_apply = ApplyRequest{};
   g_apply.kind = ReqKind::RestoreBrightness;
   g_apply.levels = levels;
@@ -622,7 +630,7 @@ uint64_t request_restore_brightness(const std::vector<std::pair<int, int>>& leve
 
 uint64_t request_automation_apply(const AutomationApply& request) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!g_worker.joinable()) return 0;
+  if (!g_worker.joinable() || g_stopping) return 0;
   g_apply = ApplyRequest{};
   g_apply.kind = ReqKind::ApplyAutomation;
   g_apply.automation = request;

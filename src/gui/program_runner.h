@@ -6,7 +6,7 @@
 // 整个消息循环被堵死 —— 用户看到的就是「点了关闭后窗口长时间无响应，然后才弹
 // 软件已关闭」（软件控制页的历史缺陷）。
 //
-// 线程模型（与 display_host / updater / cloud_link 同款）：
+// 线程模型（std::jthread + stop_token，与 process_probe::Worker / display_host 同款）：
 //   UI 线程：request_start() / request_stop() 入队（只碰锁保护的队列）
 //   工作线程：串行执行系统调用 → 结果写入结果队列 → PostMessage(kMsgProgramResult)
 //   UI 线程：收到消息后 take() 逐条取走结果并落到 UiState，随后 invalidate()
@@ -42,9 +42,10 @@ struct Result {
 // 幂等：重复调用只更新窗口句柄/消息号，不会起第二个线程。
 void start(HWND hwnd, UINT msg_result);
 
-// 停止并 join。必须在窗口销毁后的清理路径调用（与 updater::stop_worker /
-// display_host::stop 同处）。会置中断标志，正在轮询等待的关闭最多再等一个轮询间隔
-// （约 250ms）就放弃，避免退出时被 30s 的优雅关闭等待拖住。
+// 请求 stop_token 并 join。必须在窗口销毁后的清理路径调用（与 updater::stop_worker /
+// display_host::stop 同处）。stop_callback 会同步置中断标志，正在轮询等待的关闭最多
+// 再等一个轮询间隔（约 250ms）就放弃，避免退出时被 30s 的优雅关闭等待拖住；停止后
+// 不再发布迟到结果或回投消息。
 // 注意：提权启动中的 `ShellExecuteEx("runas")` 无法中断，此时 join 会等 UAC 结束。
 void stop();
 

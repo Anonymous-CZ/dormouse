@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 
 #include "power.h"
@@ -21,17 +22,16 @@ namespace {
 // 3 秒足够 GUI 程序处理 WM_CLOSE（弹「是否保存」的也得在这个窗口内自己弹出来）。
 constexpr int kKillGraceSec = 3;
 
-std::thread g_kill_thread;
+std::jthread g_kill_thread;
 std::mutex g_kill_mutex;
 std::atomic<bool> g_kill_in_flight{false};
 std::mutex g_kill_result_mutex;
 KillResult g_kill_result;
 bool g_kill_result_ready = false;
 
-std::thread g_thread;
-std::mutex g_mutex;                       // 保护 g_snapshot / g_revision / g_stop / g_running
+std::jthread g_thread;
+std::mutex g_mutex;                       // 保护 g_snapshot / g_revision / g_running / g_thread
 std::condition_variable g_cv;
-bool g_stop = false;
 bool g_running = false;
 uint64_t g_revision = 0;
 Snapshot g_snapshot;
@@ -164,18 +164,18 @@ void cloud_accumulate_locked(const metrics_math::SensorSample& sample,
                                     metrics_math::SortKey::Cpu);
 }
 
-void worker_main() {
+void worker_main(std::stop_token stop_token) {
   // Collector 在每次线程启动时**重新构造**：CPU 占用靠两拍增量算出来，
   // 沿用上一次运行留下的基线会让「停止采样 10 分钟后再打开页面」的第一拍算出一个
   // 跨了 10 分钟的假占用率。新实例的第一拍是「不可用」，界面显示 -- 才是诚实的。
   metrics::Collector collector;
 
   std::unique_lock<std::mutex> lock(g_mutex);
-  while (!g_stop) {
+  while (!stop_token.stop_requested()) {
     lock.unlock();
     Snapshot next = collect(collector);
     lock.lock();
-    if (g_stop) break;  // 采样期间被要求停止：丢掉这一拍，不再写状态
+    if (stop_token.stop_requested()) break;  // 采样期间被要求停止：丢掉这一拍，不再写状态
     g_snapshot = std::move(next);
     ++g_revision;
     g_revision_atomic.store(g_revision, std::memory_order_relaxed);
@@ -186,8 +186,16 @@ void worker_main() {
     // 实测抓到过一次：云端 device_metric_samples.top 全为 []，top_len = 0。
     cloud_accumulate_locked(g_snapshot.system, g_snapshot.top_cpu, power::now_epoch_ms());
     g_cv.wait_for(lock, std::chrono::milliseconds(metrics_math::kDefaultPollMs),
-                  [] { return g_stop; });
+                  [&stop_token] { return stop_token.stop_requested(); });
   }
+}
+
+void start_sampling() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_running) return;
+  std::jthread worker([](std::stop_token stop_token) { worker_main(stop_token); });
+  g_thread = std::move(worker);
+  g_running = true;
 }
 
 }  // namespace
@@ -208,12 +216,11 @@ bool request_kill(uint32_t pid, const std::string& expected_name) {
   if (g_kill_in_flight.exchange(true, std::memory_order_relaxed)) return false;
 
   // 上一个线程已结束（在途标志为真时根本不会走到这里），join 是瞬时的。
-  {
-    std::lock_guard<std::mutex> lock(g_kill_mutex);
-    if (g_kill_thread.joinable()) g_kill_thread.join();
-  }
+  // 持有 g_kill_mutex 到新 worker 落位，避免 stop() 在 join 与赋值之间漏掉它。
+  std::lock_guard<std::mutex> lock(g_kill_mutex);
+  if (g_kill_thread.joinable()) g_kill_thread.join();
 
-  g_kill_thread = std::thread([pid, expected_name] {
+  g_kill_thread = std::jthread([pid, expected_name](std::stop_token) {
     KillResult result;
     result.name = expected_name;
 
@@ -268,13 +275,7 @@ void set_cloud_wanted(bool wanted) {
   if (wanted == g_cloud_wanted.load(std::memory_order_relaxed)) return;
   g_cloud_wanted.store(wanted, std::memory_order_relaxed);
   if (wanted) {
-    {
-      std::lock_guard<std::mutex> lock(g_mutex);
-      if (g_running) return;
-      g_stop = false;
-      g_running = true;
-    }
-    g_thread = std::thread(worker_main);
+    start_sampling();
     return;
   }
   // 云端这一路关掉时，只有本地也没人要看了才真正停线程。
@@ -337,13 +338,7 @@ void set_wanted(bool wanted) {
   if (wanted == g_wanted.load(std::memory_order_relaxed)) return;
   g_wanted.store(wanted, std::memory_order_relaxed);
   if (wanted) {
-    {
-      std::lock_guard<std::mutex> lock(g_mutex);
-      if (g_running) return;  // 已经在跑（理论上不会走到：wanted 已去重）
-      g_stop = false;
-      g_running = true;
-    }
-    g_thread = std::thread(worker_main);
+    start_sampling();
     return;
   }
   // 本地这一路关掉时，只有云端也没人要看了才真正停线程。
@@ -375,26 +370,32 @@ bool find_process(uint32_t pid, metrics_math::ProcessUsage& out) {
 }
 
 void stop() {
+  std::jthread worker;
+  bool was_running = false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_running) return;
-    g_stop = true;
+    was_running = g_running;
+    if (g_thread.joinable()) {
+      g_thread.request_stop();
+      worker = std::move(g_thread);
+    }
   }
-  g_cv.notify_all();
+  if (was_running) g_cv.notify_all();
   // join 而不是 detach：采样线程里持有 Collector（含 GPU 后端的 LoadLibrary 句柄），
   // detach 会让它在进程退出阶段继续跑并触碰已销毁的驱动/COM 环境。
-  if (g_thread.joinable()) g_thread.join();
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    g_running = false;
-    g_stop = false;
-    // 停线程即「采集已关」：把最后一拍清掉，否则页面 / 悬浮条会一直停在关掉前的旧读数上
-    // （用户看到的现象就是「关了『采集系统性能数据』数据还在」）。
-    g_snapshot = Snapshot{};
-    ++g_revision;
-    g_revision_atomic.store(g_revision, std::memory_order_relaxed);
+  if (worker.joinable()) worker.join();
+  if (was_running) {
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      g_running = false;
+      // 停线程即「采集已关」：把最后一拍清掉，否则页面 / 悬浮条会一直停在关掉前的旧读数上
+      // （用户看到的现象就是「关了『采集系统性能数据』数据还在」）。
+      g_snapshot = Snapshot{};
+      ++g_revision;
+      g_revision_atomic.store(g_revision, std::memory_order_relaxed);
+    }
+    g_wanted.store(false, std::memory_order_relaxed);
   }
-  g_wanted.store(false, std::memory_order_relaxed);
 
   // 结束进程的工作线程可能正卡在 3 秒宽限里：必须等它收尾。
   // 它只碰 program_control 的 Win32 调用，与 GDI+/COM 无关，但仍要在进程退出前 join ——

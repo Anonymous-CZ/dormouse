@@ -5,7 +5,7 @@
 // powercfg；`display::monitor_off/on` 是带 2s 超时的 HWND_BROADCAST。这些一旦放在
 // 绘制帧里同步调用，整个窗口会卡住（甚至拖窗口都不跟手）。
 //
-// 线程模型（与 updater / cloud_link 同款）：
+// 线程模型（std::jthread + stop_token，与 process_probe::Worker 同款）：
 //   UI 线程：request_refresh() / request_apply() 入队（只碰锁保护的队列）
 //   工作线程：串行执行系统调用 → 把结果写进结果槽 → PostMessage(kMsgDisplayResult)
 //   UI 线程：收到消息后 take() 取走结果并落到 UiState，随后 invalidate()
@@ -142,8 +142,8 @@ struct Snapshot {
 // 幂等：重复调用只更新窗口句柄/消息号，不会起第二个线程。
 void start(HWND hwnd, UINT msg_result);
 
-// 停止并 join。必须在窗口销毁后的清理路径调用（与 updater::stop_worker 同处），
-// 否则线程可能在进程退出阶段仍访问窗口句柄。
+// 请求 stop_token 并 join。必须在窗口销毁后的清理路径调用（与 updater::stop_worker 同处），
+// 否则线程可能在进程退出阶段仍访问窗口句柄；停止后不再发布迟到结果或回投消息。
 void stop();
 
 // 工作线程是否已启动。离屏截图（--screenshot）等不建窗口的路径不会启动它，

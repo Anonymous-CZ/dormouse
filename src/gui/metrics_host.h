@@ -108,7 +108,8 @@ bool request_kill(uint32_t pid, const std::string& expected_name);
 bool take_kill_result(KillResult& out);
 
 // 停止采样线程与结束进程工作线程，并等待它们退出（退出清理时调用，
-// 必须早于 GDI+/COM 反初始化）。
+// 必须早于 GDI+/COM 反初始化）。两条 worker 均使用 std::jthread：
+// 采样先 request_stop 再唤醒并 join，结束进程 worker 也在此处兜底 join。
 void stop();
 
 // ── 云端上报（1 秒一拍 → 一分钟一条，批量取走）──

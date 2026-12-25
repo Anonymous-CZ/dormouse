@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <deque>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 #include <vector>
 
@@ -247,9 +248,8 @@ struct Job {
 std::mutex g_mutex;
 std::condition_variable g_cv;
 std::deque<Job> g_jobs;
-std::thread g_thread;
+std::jthread g_thread;
 bool g_thread_started = false;
-bool g_stopping = false;
 HWND g_msg_hwnd = nullptr;
 UINT g_msg_ready = 0;
 UINT g_msg_done = 0;
@@ -299,11 +299,6 @@ std::wstring exe_path_cached() {
   const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
   if (n == 0 || n >= MAX_PATH) return std::wstring();
   return std::wstring(exe, n);
-}
-
-bool worker_running() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  return !g_stopping;
 }
 
 void deliver_check(const CheckOutcome& oc) {
@@ -471,7 +466,7 @@ bool refresh_release(ReleaseInfo& rel) {
 }
 
 // 一次安装（工作线程）：刷新发布记录 → 下载 → 校验 → 自替换。
-void perform_install(const ReleaseInfo& cached) {
+void perform_install(const ReleaseInfo& cached, std::stop_token stop_token) {
   InstallOutcome oc;
   const std::wstring exe_path = exe_path_cached();
   if (exe_path.empty()) {
@@ -505,7 +500,7 @@ void perform_install(const ReleaseInfo& cached) {
             g_progress_done.store(done, std::memory_order_relaxed);
             if (total != 0) g_progress_total.store(total, std::memory_order_relaxed);
           },
-          [] { return !worker_running(); }, err)) {
+          [stop_token] { return stop_token.stop_requested(); }, err)) {
     oc.error = err;
     DeleteFileW(new_path.c_str());
     deliver_install(oc);
@@ -617,7 +612,7 @@ void perform_install(const ReleaseInfo& cached) {
   deliver_install(oc);
 }
 
-void worker_main() {
+void worker_main(std::stop_token stop_token) {
   int64_t next_auto_check_ms = epoch_ms() + kFirstCheckDelayMs;
   for (;;) {
     Job job;
@@ -625,7 +620,7 @@ void worker_main() {
     {
       std::unique_lock<std::mutex> lock(g_mutex);
       for (;;) {
-        if (g_stopping) return;
+        if (stop_token.stop_requested()) return;
         if (!g_jobs.empty()) break;
         const int64_t now = epoch_ms();
         if (now >= next_auto_check_ms) {
@@ -634,7 +629,8 @@ void worker_main() {
         }
         // 等到有任务入队或到达自动检查时刻（虚假唤醒由外层 for 重查条件兜住）
         g_cv.wait_until(lock, std::chrono::system_clock::now() +
-                                  std::chrono::milliseconds(next_auto_check_ms - now));
+                                  std::chrono::milliseconds(next_auto_check_ms - now),
+                        [&stop_token] { return stop_token.stop_requested() || !g_jobs.empty(); });
       }
       if (!auto_check) {
         job = std::move(g_jobs.front());
@@ -648,7 +644,7 @@ void worker_main() {
     } else if (job.type == Job::Type::Check) {
       perform_check();
     } else {
-      perform_install(job.install);
+      perform_install(job.install, stop_token);
     }
   }
 }
@@ -662,7 +658,7 @@ void start_worker(HWND msg_hwnd, UINT msg_ready, UINT msg_done) {
   g_msg_ready = msg_ready;
   g_msg_done = msg_done;
   try {
-    g_thread = std::thread(worker_main);
+    g_thread = std::jthread([](std::stop_token stop_token) { worker_main(stop_token); });
     g_thread_started = true;
   } catch (const std::system_error&) {
     // 线程创建失败：request_* 退化为空操作（返回值不通知 UI）
@@ -670,18 +666,17 @@ void start_worker(HWND msg_hwnd, UINT msg_ready, UINT msg_done) {
 }
 
 void stop_worker() {
+  std::jthread worker;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_thread_started) return;
-    g_stopping = true;
+    g_thread_started = false;  // 幂等：二次调用直接返回，不会去 join 已搬空的线程
+    if (g_thread.joinable()) {
+      g_thread.request_stop();
+      worker = std::move(g_thread);
+    }
   }
   g_cv.notify_all();
-  std::thread worker;
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    worker = std::move(g_thread);
-    g_thread_started = false;  // 幂等：二次调用直接返回，不会去 join 已搬空的线程
-  }
   if (worker.joinable()) worker.join();
 }
 

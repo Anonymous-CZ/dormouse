@@ -5,8 +5,9 @@
 // 发布记录。资产按**精确文件名**挑选（编译期 DORMOUSE_UPDATE_ASSET），因此升级通道
 // 只会拿到与自身构建变体一致的那个 EXE。仓库未编译进二进制时模块整体禁用。
 //
-// 线程模型（与 cloud_link 的 ack worker 同款）：
-//  - 单个常驻工作线程串行处理「检查」「安装」两类任务；
+// 线程模型：
+//  - 单个 std::jthread 常驻工作线程串行处理「检查」「安装」两类任务；
+//  - stop_worker() 通过 stop_token 请求停止并 join，支持幂等启停；
 //  - 自动检查：启动后延迟数秒首查，此后每 24h 一次；手动检查来自设置页按钮；
 //  - 任务完成经 PostMessage(kMsgUpdateReady / kMsgUpdateDone) 唤醒 UI 线程，
 //    结果放在互斥保护的槽位里由 UI 线程取走（take_*_result）；
@@ -137,7 +138,7 @@ bool enabled();
 // 启动（幂等）。msg_hwnd/msg_ready/msg_done 由 window.cpp 传入。
 void start_worker(HWND msg_hwnd, UINT msg_ready, UINT msg_done);
 
-// 停止并 join（幂等）。窗口销毁、消息循环结束前调用；下载在块间检查停止标志。
+// 停止并 join（幂等）。窗口销毁、消息循环结束前调用；下载在块间检查 stop_token。
 void stop_worker();
 
 // 手动请求一次检查（设置页「检查更新」按钮）。
