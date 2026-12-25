@@ -11,7 +11,7 @@
 | 软件联动 | `process_probe::Worker` | 存在进程触发流水线 | `stop_process_probe` | `runtime_scheduler::Scheduler`（单 worker，按需启停） |
 | 流水线执行 | `pipeline_host` worker | 手动或边沿触发 | `pipeline_host::stop` | `std::jthread` + `stop_token`，每条流水线独立 |
 | 程序启停 | `program_runner` worker | 页面发起启停 | `program_runner::stop` | `std::jthread` + `stop_token`，经 `stop_callback` 桥接中断标志 |
-| 性能采样 | `metrics_host` sampler | 性能监控开启 | `metrics_host::stop` | `std::jthread` + `stop_token`，按需启停 |
+| 性能采样 | `metrics_host` sampler | 性能监控开启 | `metrics_host::stop` | `runtime_scheduler::Scheduler`（单 worker，按需启停） |
 | 结束进程 | `metrics_host` kill worker | 发起结束进程 | `request_kill` / `metrics_host::stop` | `std::jthread`，退出前 join |
 | 升级 | `updater` worker | 配对版启动或手动检查 | `updater::stop_worker` | `std::jthread` + `stop_token`，下载块间检查取消 |
 | 截图 UIA | `snap::Daemon` | 元素识别请求 | `Daemon::stop` | `std::jthread` + `stop_token` |
@@ -27,8 +27,8 @@
 单个 worker 线程，`submit` 立即任务、`post_after` / `post_at` 截止时间任务、`cancel` 未开始
 任务、`stop` 拒收新任务并 join、`wait_idle` 等待排空。等待走 condition_variable 的
 `wait_until` 到最近 deadline（事件唤醒，不轮询空转）；任务只通过窗口消息或线程安全队列
-回投 UI，禁止直接操作 UiState。首批试点：`process_probe::Worker` 已改走调度器，性能采样
-等按计划分批接入。
+回投 UI，禁止直接操作 UiState。首批试点：`process_probe::Worker` 与 `metrics_host` 采样
+已改走调度器，其余按计划分批接入。
 
 ## 生命周期契约
 

@@ -4,13 +4,14 @@
 
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <stop_token>
 #include <thread>
 
 #include "power.h"
 #include "program_control.h"
+#include "runtime_scheduler.h"
 
 namespace gui {
 namespace metrics_host {
@@ -29,9 +30,8 @@ std::mutex g_kill_result_mutex;
 KillResult g_kill_result;
 bool g_kill_result_ready = false;
 
-std::jthread g_thread;
-std::mutex g_mutex;                       // 保护 g_snapshot / g_revision / g_running / g_thread
-std::condition_variable g_cv;
+std::mutex g_mutex;                       // 保护 g_snapshot / g_revision / g_running
+runtime_scheduler::Scheduler g_sampler;   // 采样任务由统一调度器的单 worker 承载，按需启停
 bool g_running = false;
 uint64_t g_revision = 0;
 Snapshot g_snapshot;
@@ -164,18 +164,12 @@ void cloud_accumulate_locked(const metrics_math::SensorSample& sample,
                                     metrics_math::SortKey::Cpu);
 }
 
-void worker_main(std::stop_token stop_token) {
-  // Collector 在每次线程启动时**重新构造**：CPU 占用靠两拍增量算出来，
-  // 沿用上一次运行留下的基线会让「停止采样 10 分钟后再打开页面」的第一拍算出一个
-  // 跨了 10 分钟的假占用率。新实例的第一拍是「不可用」，界面显示 -- 才是诚实的。
-  metrics::Collector collector;
-
-  std::unique_lock<std::mutex> lock(g_mutex);
-  while (!stop_token.stop_requested()) {
-    lock.unlock();
-    Snapshot next = collect(collector);
-    lock.lock();
-    if (stop_token.stop_requested()) break;  // 采样期间被要求停止：丢掉这一拍，不再写状态
+void sampling_step(std::shared_ptr<metrics::Collector> collector) {
+  Snapshot next = collect(*collector);
+  bool reschedule = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_running) return;  // 采样期间被要求停止：丢掉这一拍，不再写状态
     g_snapshot = std::move(next);
     ++g_revision;
     g_revision_atomic.store(g_revision, std::memory_order_relaxed);
@@ -185,17 +179,31 @@ void worker_main(std::stop_token stop_token) {
     // 于是「曲线有数据、每条的 top 都是空数组」，非常难从界面上看出来。
     // 实测抓到过一次：云端 device_metric_samples.top 全为 []，top_len = 0。
     cloud_accumulate_locked(g_snapshot.system, g_snapshot.top_cpu, power::now_epoch_ms());
-    g_cv.wait_for(lock, std::chrono::milliseconds(metrics_math::kDefaultPollMs),
-                  [&stop_token] { return stop_token.stop_requested(); });
+    reschedule = g_running;
+  }
+  if (reschedule) {
+    // 这一拍完成后把下一拍作为延迟任务排回调度器；stop() 会清掉未开始的任务并 join。
+    g_sampler.post_after(std::chrono::milliseconds(metrics_math::kDefaultPollMs),
+                         [collector = std::move(collector)]() mutable {
+                           sampling_step(std::move(collector));
+                         });
   }
 }
 
 void start_sampling() {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_running) return;
-  std::jthread worker([](std::stop_token stop_token) { worker_main(stop_token); });
-  g_thread = std::move(worker);
+  if (!g_sampler.start()) return;
   g_running = true;
+  // Collector 在每次线程启动时**重新构造**：CPU 占用靠两拍增量算出来，
+  // 沿用上一次运行留下的基线会让「停止采样 10 分钟后再打开页面」的第一拍算出一个
+  // 跨了 10 分钟的假占用率。新实例的第一拍是「不可用」，界面显示 -- 才是诚实的。
+  auto collector = std::make_shared<metrics::Collector>();
+  const auto handle = g_sampler.submit([collector] { sampling_step(collector); });
+  if (handle == 0) {
+    g_running = false;
+    g_sampler.stop();
+  }
 }
 
 }  // namespace
@@ -370,24 +378,18 @@ bool find_process(uint32_t pid, metrics_math::ProcessUsage& out) {
 }
 
 void stop() {
-  std::jthread worker;
   bool was_running = false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     was_running = g_running;
-    if (g_thread.joinable()) {
-      g_thread.request_stop();
-      worker = std::move(g_thread);
-    }
+    if (was_running) g_running = false;
   }
-  if (was_running) g_cv.notify_all();
-  // join 而不是 detach：采样线程里持有 Collector（含 GPU 后端的 LoadLibrary 句柄），
-  // detach 会让它在进程退出阶段继续跑并触碰已销毁的驱动/COM 环境。
-  if (worker.joinable()) worker.join();
+  // 请求调度器停止并 join 正在采样的一拍（会持有 Collector，含 GPU 后端的 LoadLibrary
+  // 句柄），清掉未开始的延迟任务；绝不能让线程活过进程退出阶段触碰已销毁的驱动/COM。
+  g_sampler.stop();
   if (was_running) {
     {
       std::lock_guard<std::mutex> lock(g_mutex);
-      g_running = false;
       // 停线程即「采集已关」：把最后一拍清掉，否则页面 / 悬浮条会一直停在关掉前的旧读数上
       // （用户看到的现象就是「关了『采集系统性能数据』数据还在」）。
       g_snapshot = Snapshot{};
