@@ -30,6 +30,10 @@
 回投 UI，禁止直接操作 UiState。首批试点：`process_probe::Worker` 与 `metrics_host` 采样
 已改走调度器，其余按计划分批接入。
 
+`display_host` 的 worker 是「两个覆盖式请求槽 + 1s 空闲设备观察拍 + 序号新鲜度」的状态机，
+不是任务队列：逐请求 `submit` 会退化成排队并破坏序号契约，硬套需另造 pump 状态机。
+本轮评估后暂保留现有 `std::jthread` + 条件变量，风险大于收益。
+
 ## 生命周期契约
 
 - `start()` 可重复调用，不能重复创建线程。
