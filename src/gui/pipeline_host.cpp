@@ -7,6 +7,7 @@
 #include <exception>
 #include <map>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 #include "gui/automation_effects.h"
 
@@ -16,12 +17,11 @@ using namespace automation_pipeline;
 std::mutex g_mutex;
 std::condition_variable g_cv;
 bool g_started = false;
-std::atomic<bool> g_abort{false};
 HWND g_hwnd = nullptr;
 UINT g_msg = 0;
 uint64_t g_run_id = 0;
 ActivePipelines g_active;
-std::map<std::string, std::thread> g_workers;
+std::map<std::string, std::jthread> g_workers;
 std::deque<Result> g_results;
 std::optional<std::vector<program_store::ProgramProfile>> g_profiles;
 std::vector<program_store::ManagedLaunch> g_launches;
@@ -86,8 +86,8 @@ void refresh_programs(program_store::Store& programs) {
 }
 
 NodeOutcome execute_program(const Node& node, program_store::Store& programs,
-                            program_runner::Result& result) {
-  if (g_abort.load()) return {false, "执行已中断"};
+                            program_runner::Result& result, const std::atomic<bool>& abort) {
+  if (abort.load()) return {false, "执行已中断"};
   refresh_programs(programs);
   const auto profile = std::find_if(programs.profiles.begin(), programs.profiles.end(),
                                    [&](const auto& p) { return p.id == node.program_id && p.enabled; });
@@ -100,15 +100,23 @@ NodeOutcome execute_program(const Node& node, program_store::Store& programs,
     return {result.launch.ok, result.launch.message};
   }
   result.kind = program_runner::Kind::Stop;
-  result.stop = program_control::stop(api, *profile, programs.launches, &g_abort);
+  result.stop = program_control::stop(api, *profile, programs.launches, &abort);
   const bool closed = result.stop.mode == program_control::StopMode::Graceful ||
                       result.stop.mode == program_control::StopMode::Forced;
   return {closed, result.stop.message};
 }
 
-void worker(Pipeline pipeline, program_store::Store programs, LeigodAdapter leigod, uint64_t run_id) {
+void worker(std::stop_token stop_token, Pipeline pipeline, program_store::Store programs,
+            LeigodAdapter leigod, uint64_t run_id) {
+  // program_control / automation_effects / 雷神适配器仍以 atomic<bool> 为中断接口。
+  // stop_callback 把 jthread 的 stop_token 桥接成本次执行自己的中断标志：每条流水线
+  // 各有一份，stop() 对任一 worker 的 request_stop 只中止它自己。
+  std::atomic<bool> abort{false};
+  std::stop_callback on_stop(stop_token, [&abort] {
+    abort.store(true, std::memory_order_relaxed);
+  });
   automation_effects::Snapshot snapshot;
-  const auto outcome = execute_nodes(pipeline, [] { return g_abort.load(); }, [&](const Node& node) {
+  const auto outcome = execute_nodes(pipeline, [&abort] { return abort.load(); }, [&](const Node& node) {
     publish({EventKind::NodeStarted, pipeline.id, run_id, {RunStatus::Running, node.id, ""}, {}, false});
     NodeOutcome node_outcome;
     std::optional<program_runner::Result> program;
@@ -119,27 +127,27 @@ void worker(Pipeline pipeline, program_store::Store programs, LeigodAdapter leig
       if (node.kind == NodeKind::Delay) {
         std::unique_lock<std::mutex> lock(g_mutex);
         const bool interrupted = g_cv.wait_for(lock, std::chrono::milliseconds(node.value),
-                                               [] { return g_abort.load(); });
+                                               [&abort] { return abort.load(); });
         node_outcome = {!interrupted, interrupted ? "执行已中断" : ""};
       } else if (system) {
-        node_outcome = automation_effects::execute(node, snapshot, g_abort);
+        node_outcome = automation_effects::execute(node, snapshot, abort);
       } else if (node.kind == NodeKind::StartProgram || node.kind == NodeKind::StopProgram) {
         program_turn.lock();
-        if (g_abort.load()) node_outcome = {false, "执行已中断"};
+        if (abort.load()) node_outcome = {false, "执行已中断"};
         else {
           program.emplace();
-          node_outcome = execute_program(node, programs, *program);
+          node_outcome = execute_program(node, programs, *program, abort);
         }
       } else {
         refresh_programs(programs);
-        node_outcome = leigod ? leigod(node, programs, program, g_abort) : NodeOutcome{false, "雷神适配器未配置"};
+        node_outcome = leigod ? leigod(node, programs, program, abort) : NodeOutcome{false, "雷神适配器未配置"};
       }
     } catch (const std::exception& ex) {
       node_outcome = {false, ex.what()};
     } catch (...) {
       node_outcome = {false, "节点执行异常"};
     }
-    const auto status = g_abort.load() ? RunStatus::Cancelled :
+    const auto status = abort.load() ? RunStatus::Cancelled :
         (node_outcome.ok ? RunStatus::Succeeded : RunStatus::Failed);
     if (program && !program->program_id.empty()) program_effect_id = remember_program_effect(*program);
     publish({EventKind::NodeFinished, pipeline.id, run_id, {status, node.id, node_outcome.message},
@@ -157,17 +165,18 @@ void start(HWND hwnd, UINT msg_result) {
   g_hwnd = hwnd;
   g_msg = msg_result;
   g_started = true;
-  g_abort.store(false);
 }
 
 void stop() {
-  std::map<std::string, std::thread> workers;
+  std::map<std::string, std::jthread> workers;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_started = false;
-    g_abort.store(true);
     workers.swap(g_workers);
   }
+  // request_stop 同步触发每个 worker 的 stop_callback（把各自的 abort 置位），
+  // 再唤醒条件变量，等待在 Delay 节点上的线程会立即醒来。
+  for (auto& entry : workers) entry.second.request_stop();
   g_cv.notify_all();
   for (auto& entry : workers) entry.second.join();
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -207,8 +216,8 @@ TriggerResult trigger(Pipeline pipeline, program_store::Store programs, LeigodAd
   g_active.try_start(id);
   try {
     auto inserted = g_workers.try_emplace(id);
-    inserted.first->second = std::thread(worker, std::move(pipeline), std::move(programs),
-                                         std::move(leigod), run_id);
+    inserted.first->second = std::jthread(worker, std::move(pipeline), std::move(programs),
+                                          std::move(leigod), run_id);
   } catch (const std::exception& ex) {
     g_workers.erase(id);
     g_active.finish(id);

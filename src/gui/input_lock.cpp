@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 
 #include "gui/input_lock_math.h"
@@ -46,7 +47,6 @@ struct LockState {
 
   // ── 线程与句柄。**只有钩子线程碰 HHOOK**，因此不需要原子量；
   //    需要跨线程读的「是否已挂载」用 published_* 发布出去。
-  std::thread thread;
   std::atomic<DWORD> thread_id{0};
   std::atomic<bool> thread_running{false};
   HHOOK mouse_hook = nullptr;
@@ -67,6 +67,9 @@ struct LockState {
   // 装钩失败原因。钩子线程写、UI 线程读 → 需要锁（低频，不在热路径上）。
   std::mutex error_mutex;
   std::string last_error;
+
+  // 声明在全部共享状态之后：静态析构时 jthread 会先于它访问的状态销毁。
+  std::jthread thread;
 };
 
 LockState g;
@@ -239,8 +242,14 @@ void uninstall_all() {
   g.key_u_down = false;
 }
 
-void hook_thread_main(HANDLE ready) {
+void hook_thread_main(HANDLE ready, std::stop_token stop_token) {
   g.thread_id.store(::GetCurrentThreadId(), std::memory_order_relaxed);
+  // stop_token -> 钩子线程消息循环的退出消息。request_stop() 同步触发这里；
+  // 若请求早在回调注册前就已发出，stop_callback 构造时也会立刻执行同一条投递。
+  std::stop_callback quit_on_stop(stop_token, [] {
+    const DWORD tid = g.thread_id.load(std::memory_order_relaxed);
+    if (tid != 0) PostThreadMessageW(tid, kMsgQuit, 0, 0);
+  });
   // 线程起来先按当前掩码同步一次：apply() 可能在 start() 之前就被调用
   //（云端指令比建窗早、或测试路径），那时只写了原子量，钩子还没人装。
   sync_hooks();
@@ -285,7 +294,9 @@ void start(HWND hwnd, UINT msg_unlock, UINT msg_status) {
   // 用事件等 thread_id 发布，而不是 Sleep 轮询：stop() 依赖 thread_id 一定能拿到，
   // 否则 PostThreadMessage 会失败并把 join 拖成永久阻塞。
   HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  g.thread = std::thread(hook_thread_main, ready);
+  g.thread = std::jthread([ready](std::stop_token stop_token) {
+    hook_thread_main(ready, stop_token);
+  });
   if (ready != nullptr) {
     WaitForSingleObject(ready, 2000);
     CloseHandle(ready);
@@ -296,6 +307,7 @@ void stop() {
   // 先解除锁定再收线程：即便线程卡在消息循环里，系统的钩子链上也不会留下「还在挡」的钩子。
   release();
   if (g.thread.joinable()) {
+    g.thread.request_stop();  // stop_callback 向线程消息队列投递 kMsgQuit
     const DWORD tid = g.thread_id.load(std::memory_order_relaxed);
     if (tid != 0) PostThreadMessageW(tid, kMsgQuit, 0, 0);
     g.thread.join();

@@ -6,15 +6,15 @@
 |---|---|---|---|---|
 | 主调度 | `main.cpp` scheduler | 正常 GUI / 调度模式 | `stop_scheduler` | `std::jthread` + `stop_token` |
 | 热键 | `hotkey_host` hook thread | 热键功能启用 | `hotkey_host::stop` | Win32 消息线程；日志 worker 已用 `jthread` |
-| 输入锁 | `input_lock` hook thread | 输入锁启用 | `input_lock::stop` | 保留钩子线程，后续迁移统一消息线程基类 |
+| 输入锁 | `input_lock` hook thread | 输入锁启用 | `input_lock::stop` | `std::jthread` + `stop_token`（钩子线程仍走 Win32 消息循环） |
 | 显示 | `display_host` worker | 显示后台请求 | `display_host::stop` | `std::jthread` + `stop_token` |
 | 软件联动 | `process_probe::Worker` | 存在进程触发流水线 | `stop_process_probe` | 已复用 worker，使用可停止线程 |
-| 流水线执行 | `pipeline_host` worker | 手动或边沿触发 | `pipeline_host::stop` | 保留每条流水线隔离 |
+| 流水线执行 | `pipeline_host` worker | 手动或边沿触发 | `pipeline_host::stop` | `std::jthread` + `stop_token`，每条流水线独立 |
 | 程序启停 | `program_runner` worker | 页面发起启停 | `program_runner::stop` | `std::jthread` + `stop_token`，经 `stop_callback` 桥接中断标志 |
 | 性能采样 | `metrics_host` sampler | 性能监控开启 | `metrics_host::stop` | `std::jthread` + `stop_token`，按需启停 |
 | 结束进程 | `metrics_host` kill worker | 发起结束进程 | `request_kill` / `metrics_host::stop` | `std::jthread`，退出前 join |
 | 升级 | `updater` worker | 配对版启动或手动检查 | `updater::stop_worker` | `std::jthread` + `stop_token`，下载块间检查取消 |
-| 截图 UIA | `snap::Daemon` | 元素识别请求 | `Daemon::stop` | 待迁移 `jthread` |
+| 截图 UIA | `snap::Daemon` | 元素识别请求 | `Daemon::stop` | `std::jthread` + `stop_token` |
 | 托盘 | `tray` thread | 托盘初始化 | `tray::stop` | 保留线程亲和性 |
 | 声音锁 | `sound_lock` worker | 声音锁开启 | `sound_lock::stop` | 待迁移统一 worker |
 | 任务栏提示 | `taskbar_tip` worker | 功能开启 | `taskbar_tip::stop` | 待迁移统一 worker |

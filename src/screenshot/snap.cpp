@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
+#include <stop_token>
 #include <thread>
 
 #include "gui/debug_log.h"
@@ -425,10 +426,9 @@ std::vector<Candidate> chain_at(POINT pt, Level level, int budget_ms, HWND exclu
 // ───────────────────────── Daemon ─────────────────────────
 
 struct Daemon::Impl {
-  std::thread thread;
   std::mutex mu;
   std::condition_variable cv;
-  bool stop = false;
+  bool stopping = false;
   bool pending = false;
   bool running = false;
   POINT pt{};
@@ -438,6 +438,8 @@ struct Daemon::Impl {
   UINT msg = 0;
   std::vector<Candidate> result;
   bool has_result = false;
+  // 声明在全部共享状态之后：析构时 jthread 先于它访问的结果槽和句柄状态销毁。
+  std::jthread thread;
 };
 
 Daemon::~Daemon() { stop(); }
@@ -454,11 +456,11 @@ void Daemon::start(HWND notify, UINT msg_ready) {
     std::lock_guard<std::mutex> lock(impl_->mu);
     impl_->notify = notify;
     impl_->msg = msg_ready;
-    impl_->stop = false;
+    impl_->stopping = false;
     impl_->pending = false;
     impl_->running = true;
   }
-  impl_->thread = std::thread([this]() { run(); });
+  impl_->thread = std::jthread([this](std::stop_token stop_token) { run(stop_token); });
 }
 
 void Daemon::stop() {
@@ -471,7 +473,8 @@ void Daemon::stop() {
       impl_->msg = 0;
       return;
     }
-    impl_->stop = true;
+    impl_->stopping = true;
+    impl_->thread.request_stop();
   }
   impl_->cv.notify_all();
   if (impl_->thread.joinable()) impl_->thread.join();
@@ -494,6 +497,7 @@ void Daemon::request(POINT pt, Level level, HWND exclude) {
   if (impl_ == nullptr || !impl_->running) return;
   {
     std::lock_guard<std::mutex> lock(impl_->mu);
+    if (impl_->stopping) return;
     // 覆盖写而不是排队：只关心「最新光标位置」，中间位置的结果没有意义。
     impl_->pt = pt;
     impl_->level = level;
@@ -512,7 +516,7 @@ bool Daemon::take(std::vector<Candidate>& out) {
   return true;
 }
 
-void Daemon::run() {
+void Daemon::run(std::stop_token stop_token) {
   // UIA 是 COM 组件，线程必须自己初始化。MTA 是有意的：覆盖层的 UI 线程是 STA，
   // 在 STA 上等跨进程调用会把整条消息队列卡住（正是「鼠标一动就卡」的成因）。
   const HRESULT co = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -526,8 +530,10 @@ void Daemon::run() {
     UINT msg = 0;
     {
       std::unique_lock<std::mutex> lock(impl_->mu);
-      impl_->cv.wait(lock, [this]() { return impl_->stop || impl_->pending; });
-      if (impl_->stop) break;
+      impl_->cv.wait(lock, [this, &stop_token] {
+        return stop_token.stop_requested() || impl_->pending;
+      });
+      if (stop_token.stop_requested()) break;
       impl_->pending = false;
       pt = impl_->pt;
       level = impl_->level;
@@ -539,15 +545,18 @@ void Daemon::run() {
     // UIA 实例整场会话复用：首次需要 Elements 时创建，线程退出时释放。
     if (level == Level::Elements && uia == nullptr && SUCCEEDED(co)) uia = create_uia();
     std::vector<Candidate> chain = chain_at_with_uia(pt, level, 150, exclude, uia);
+    if (stop_token.stop_requested()) break;
 
     {
       std::lock_guard<std::mutex> lock(impl_->mu);
+      if (stop_token.stop_requested()) break;
       impl_->result = std::move(chain);
       impl_->has_result = true;
       notify = impl_->notify;
       msg = impl_->msg;
+      // 与 stop() 的 request_stop 同锁串行化：停止开始后不会再回投迟到消息。
+      if (notify != nullptr && msg != 0) ::PostMessageW(notify, msg, 0, 0);
     }
-    if (notify != nullptr && msg != 0) ::PostMessageW(notify, msg, 0, 0);
   }
 
   if (uia != nullptr) uia->Release();

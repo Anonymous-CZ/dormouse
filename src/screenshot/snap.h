@@ -24,6 +24,7 @@
 
 #include <windows.h>
 
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -102,9 +103,9 @@ struct Candidate {
 // budget_ms 为 0 表示不限。返回结果按面积**从大到小**排列（索引 0 = 整个窗口）。
 std::vector<Candidate> chain_at(POINT pt, Level level, int budget_ms, HWND exclude);
 
-// UIA 档的后台识别线程。start/stop 幂等；stop 会 join（与 hotkey_host / display_host
-// 同款清理顺序，必须早于 GdiplusShutdown —— 它不碰 GDI+，但线程活过窗口销毁会
-// 往已释放的 HWND 投消息）。
+// UIA 档的后台识别线程。start/stop 幂等；stop 会 request_stop 并 join（与 hotkey_host /
+// display_host 同款清理顺序，必须早于 GdiplusShutdown —— 它不碰 GDI+，但线程活过窗口
+// 销毁会往已释放的 HWND 投消息）。
 class Daemon {
  public:
   Daemon() = default;
@@ -124,7 +125,7 @@ class Daemon {
   bool take(std::vector<Candidate>& out);
 
  private:
-  void run();
+  void run(std::stop_token stop_token);
 
   struct Impl;
   Impl* impl_ = nullptr;

@@ -256,8 +256,8 @@
 #pragma once
 
 // 3.41.0  升级 C++20，加入进程资源基线采样工具，统一已迁移后台 worker 的停止契约并清点线程生命周期
-// 3.41.x  显示、性能采样、软件启停和升级后台线程改用可停止 jthread，停止期间拒收新请求并避免迟到结果回投
-#define DORMOUSE_VERSION "3.41.1"
+// 3.41.x  显示、性能采样、软件启停和升级后台线程改用可停止 jthread，停止期间拒收新请求并避免迟到结果回投；流水线、输入锁和元素识别 worker 也统一到可停止线程
+#define DORMOUSE_VERSION "3.41.2"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"
