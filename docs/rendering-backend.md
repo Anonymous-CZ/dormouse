@@ -1,0 +1,60 @@
+# 渲染后端抽象（阶段 1 地基）
+
+本阶段不是把现有页面一次性改成 Direct2D，而是先把「字体规格 -> 文本测量/绘制」和
+「一张可绘制的画布」收口成可替换接口。现有 GDI+ 页面继续走原路径，行为不变；
+后续阶段 2 才能按页面逐步迁移，并用同一份离屏像素对照验收。
+
+## 代码位置
+
+- `src/gui/render/font_spec.h`
+  - 全工程唯一的 font 编号映射（`0=正文13 … 7=小号加粗11`）。
+  - 不 include `<windows.h>` / gdiplus / d2d，可直接在纯单测里验证。
+- `src/gui/render/canvas.h`
+  - `TextEngine` 最小契约：`measure_text` / `draw_text`。
+  - `Canvas` 继承 `TextEngine`，再加 `clear` / `fill_rect` / `fill_rounded_rect`。
+  - 坐标全部是 96-DPI 逻辑单位；`measure_text` 返回逻辑宽度，不乘 DPI 缩放。
+- `src/gui/render/canvas_gdi.cpp`
+  - `GdiCanvas`：包装现有 `Gdiplus::Graphics`，字体表从 `font_spec.h` 取。
+  - 文字渲染提示与现有 `window.cpp` 规则一致（≥150% DPI 用灰度抗锯齿，否则 ClearType）。
+- `src/gui/render/canvas_d2d.cpp`
+  - `D2dCanvas`：Direct2D `ID2D1DCRenderTarget` + DirectWrite `IDWriteTextFormat`。
+  - 只实现最小可用集合；创建失败返回 `valid()==false` 的对象，调用方可无感回退 GDI+。
+- `test/test_render_canvas.cpp`
+  - 在离屏 GDI+ Bitmap / 32bpp DIB 上分别验证：字体表映射、非零测量、真正写入像素、
+    非法参数安全空操作，以及 GDI / D2D 测量宽度处于同一数量级。
+
+## 为什么用 DC render target
+
+主窗口当前是「内存 DC 双缓冲 + `BitBlt`」：`on_paint` 建好内存 DC，GDI+ 画完再整幅贴到窗口。
+`ID2D1DCRenderTarget` 可以直接绑定同一块内存 DC，不需要改窗口生命周期；换成
+`ID2D1HwndRenderTarget` 会把 DPI、呈现和窗口销毁顺序一起重写。后者更适合阶段 2 全量迁移时
+再评估，不是这一版的最小改动。
+
+## 当前边界（刻意保留）
+
+- `Canvas` 只覆盖「矩形、圆角矩形、单行文本」，不覆盖图标、渐变、图片、裁剪、世界变换栈。
+  现有页面的图标/图片/控件仍由 GDI+ 绘制。
+- 生产主窗口**尚未**切换到 `Canvas`。原因是所有页面的绘制函数都直接接收
+  `Gdiplus::Graphics*`，一次切换会同时改变布局、命中、截图离屏渲染和输入框避让，属于阶段 2
+  的完整重写，不应塞进这一版。
+- 同一次布局计算内不能混用 GDI / D2D 的测量结果：两套字体的字距与 hinting 不同，实测
+  同一串中文宽度比约为 `0.93`。迁移时必须整页切换后端，而不是一半 GDI 测量、一半 D2D 绘制。
+
+## 验证
+
+```powershell
+cmake --build build --config Release --target test_render_canvas --parallel
+ctest --test-dir build -C Release -R test_render_canvas --output-on-failure
+```
+
+正常输出应包含两类断言：GDI / D2D 都「测量返回非零宽高」且「draw_text 真的写入像素」，
+以及 `D2D 参数非法时返回 invalid 对象，调用方可回退 GDI`。测试不创建窗口，可在 CI 的
+无桌面环境运行。
+
+## 阶段 2 的接入顺序
+
+1. 让 `FrameContext` 持有一个 `Canvas`（先固定 `GdiCanvas`，行为与现在完全一致）。
+2. 按页面逐个把 `draw_text` / 矩形绘制改成 `Canvas` 调用，先选静态页（设置、软件控制）。
+3. 每迁完一页，用 `--screenshot-page=NAME` 的离屏 PNG 做逐像素对照，并保留 GDI 后端回退。
+4. 全部页面迁完后，再把 `FrameContext` 的 `gfx()` 依赖从页面 API 中移除，最后评估是否继续
+   使用 `ID2D1DCRenderTarget` 或切换到窗口渲染目标。

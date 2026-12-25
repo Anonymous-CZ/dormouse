@@ -15,6 +15,7 @@
 #include "gui/dpi.h"
 #include "gui/icons.h"
 #include "gui/profiler.h"
+#include "gui/render/font_spec.h"
 #include "gui/slider_math.h"
 // 幅度条的配色分段位置（sound_lock_math::color_stop）是纯逻辑且已单测，绘制层复用它。
 #include "sound_lock_math.h"
@@ -90,30 +91,8 @@ void stroke_rounded(Gdiplus::Graphics* g, const RectF& r, const Color& c, float 
 
 // ---- 字体 ----
 
-// font 编号: 0=正文13 1=次级12 2=标题16 3=大标20 4=等宽20 5=小号11 6=等宽14 7=小号加粗11
-struct FontSpec {
-  const wchar_t* family;
-  float size;
-  bool bold;
-};
-
-FontSpec font_spec(int font) {
-  switch (font) {
-    case 1: return {L"Segoe UI", 12.0f, false};
-    case 2: return {L"Segoe UI", 16.0f, false};
-    case 3: return {L"Segoe UI", 20.0f, false};
-    case 4: return {L"Consolas", 20.0f, true};
-    case 5: return {L"Segoe UI", 11.0f, false};
-    case 6: return {L"Consolas", 14.0f, true};
-    // 7：与 5 同字号同族，只多一个字重。悬停占用提示的标题用它 —— 标题与参数行同字号
-    // 才能把卡片压薄（原先标题是 4 号，20 号字把卡片撑到 76px 高）。
-    case 7: return {L"Segoe UI", 11.0f, true};
-    default: return {L"Segoe UI", 13.0f, false};
-  }
-}
-
 Gdiplus::Font* make_font(int font) {
-  FontSpec s = font_spec(font);
+  render::FontSpec s = render::font_spec(font);
   return new Gdiplus::Font(s.family, s.size, s.bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
                            Gdiplus::UnitPixel);
 }

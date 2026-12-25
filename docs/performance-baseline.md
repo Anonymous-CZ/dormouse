@@ -57,7 +57,7 @@ text_measure_avg_us,page_switch_count,page_switch_avg_us,page_switch_max_us
 
 ## 本轮不包含的指标
 
-以下仍留给后续阶段，不阻塞 Direct2D 抽象验证：
+以下仍留给后续阶段，不阻塞 [渲染后端抽象](rendering-backend.md) 的验证：
 
 - 每个后台线程的唤醒次数（需要给各 worker 统一打点）。
 - 文本布局 / 字体回退 / 命中测试的独立耗时。

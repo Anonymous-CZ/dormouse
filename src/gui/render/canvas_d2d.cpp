@@ -1,0 +1,161 @@
+// Direct2D + DirectWrite Canvas：最小可用后端，供阶段 2 的页面迁移做像素对照。
+//
+// 这里刻意用 DC render target（不是 HwndRenderTarget）：主窗口当前已经是
+// 「内存 DC 双缓冲 + BitBlt」的结构，DC target 能直接绑定同一块位图，不要求改窗口
+// 生命周期。失败路径全部返回 valid()==false，调用方继续走 GDI+。
+#include "gui/render/canvas.h"
+
+#include <algorithm>
+#include <cfloat>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <windows.h>
+#include <d2d1.h>
+#include <dwrite.h>
+#include <wrl/client.h>
+
+namespace gui::render {
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+
+std::wstring to_wide(const std::string& s) {
+  if (s.empty()) return std::wstring();
+  const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+  if (n <= 0) return std::wstring();
+  std::wstring out(static_cast<std::size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
+  return out;
+}
+
+D2D1_COLOR_F to_d2d(const Color& c) {
+  return D2D1::ColorF(static_cast<float>(c.r) / 255.0f, static_cast<float>(c.g) / 255.0f,
+                      static_cast<float>(c.b) / 255.0f, static_cast<float>(c.a) / 255.0f);
+}
+
+class D2dCanvas final : public Canvas {
+ public:
+  D2dCanvas(void* hdc, int width, int height, float scale) {
+    if (hdc == nullptr || width <= 0 || height <= 0) return;
+
+    HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d_factory_.GetAddressOf());
+    if (FAILED(hr) || !d2d_factory_) return;
+
+    hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                             reinterpret_cast<IUnknown**>(dwrite_factory_.GetAddressOf()));
+    if (FAILED(hr) || !dwrite_factory_) return;
+
+    const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f,
+        D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
+    hr = d2d_factory_->CreateDCRenderTarget(&props, target_.GetAddressOf());
+    if (FAILED(hr) || !target_) return;
+
+    RECT rc{0, 0, width, height};
+    hr = target_->BindDC(static_cast<HDC>(hdc), &rc);
+    if (FAILED(hr)) return;
+
+    const float s = scale > 0.0f ? scale : 1.0f;
+    target_->SetTransform(D2D1::Matrix3x2F::Scale(s, s));
+    hr = target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), brush_.GetAddressOf());
+    if (FAILED(hr) || !brush_) return;
+
+    for (std::size_t i = 0; i < formats_.size(); ++i) {
+      const FontSpec spec = font_spec(static_cast<int>(i));
+      hr = dwrite_factory_->CreateTextFormat(
+          spec.family, nullptr,
+          spec.bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, spec.size, L"zh-cn",
+          formats_[i].GetAddressOf());
+      if (FAILED(hr) || !formats_[i]) return;
+      formats_[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+      formats_[i]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+      formats_[i]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    }
+
+    target_->BeginDraw();
+    drawing_ = true;
+    valid_ = true;
+  }
+
+  ~D2dCanvas() override {
+    if (drawing_ && target_) target_->EndDraw();
+  }
+
+  bool valid() const override { return valid_; }
+
+  void clear(const Color& color) override {
+    if (valid_) target_->Clear(to_d2d(color));
+  }
+
+  void fill_rect(const CanvasRect& r, const Color& color) override {
+    if (!valid_) return;
+    brush_->SetColor(to_d2d(color));
+    target_->FillRectangle(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), brush_.Get());
+  }
+
+  void fill_rounded_rect(const CanvasRect& r, const Color& color, float radius) override {
+    if (!valid_) return;
+    brush_->SetColor(to_d2d(color));
+    const float d = std::min({radius * 2.0f, r.w, r.h});
+    if (d <= 0.0f) {
+      fill_rect(r, color);
+      return;
+    }
+    target_->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), d / 2.0f, d / 2.0f),
+        brush_.Get());
+  }
+
+  void draw_text(const std::string& utf8, float x, float y, FontRole font,
+                 const Color& color) override {
+    if (!valid_ || utf8.empty()) return;
+    ComPtr<IDWriteTextLayout> layout;
+    if (!make_layout(utf8, font, layout)) return;
+    brush_->SetColor(to_d2d(color));
+    target_->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(), brush_.Get(),
+                            D2D1_DRAW_TEXT_OPTIONS_NONE);
+  }
+
+  TextMetrics measure_text(const std::string& utf8, FontRole font) override {
+    if (!valid_ || utf8.empty()) return {};
+    ComPtr<IDWriteTextLayout> layout;
+    if (!make_layout(utf8, font, layout)) return {};
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetMetrics(&metrics))) return {};
+    return {metrics.width, metrics.height};
+  }
+
+ private:
+  bool make_layout(const std::string& utf8, FontRole font, ComPtr<IDWriteTextLayout>& out) {
+    const auto idx = static_cast<std::size_t>(static_cast<int>(font));
+    IDWriteTextFormat* format = idx < formats_.size() ? formats_[idx].Get() : formats_[0].Get();
+    if (!format) return false;
+    const std::wstring text = to_wide(utf8);
+    if (text.empty()) return false;
+    return SUCCEEDED(dwrite_factory_->CreateTextLayout(
+        text.c_str(), static_cast<UINT32>(text.size()), format, FLT_MAX, FLT_MAX,
+        out.GetAddressOf()));
+  }
+
+  ComPtr<ID2D1Factory> d2d_factory_;
+  ComPtr<IDWriteFactory> dwrite_factory_;
+  ComPtr<ID2D1DCRenderTarget> target_;
+  ComPtr<ID2D1SolidColorBrush> brush_;
+  std::vector<ComPtr<IDWriteTextFormat>> formats_ =
+      std::vector<ComPtr<IDWriteTextFormat>>(static_cast<std::size_t>(FontRole::Count));
+  bool drawing_ = false;
+  bool valid_ = false;
+};
+
+}  // namespace
+
+std::unique_ptr<Canvas> make_d2d_canvas(void* hdc, int width, int height, float scale) {
+  return std::make_unique<D2dCanvas>(hdc, width, height, scale);
+}
+
+}  // namespace gui::render

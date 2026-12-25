@@ -130,6 +130,10 @@ set(DORMOUSE_SOURCES
   src/gui/widgets.cpp
   src/gui/window.cpp
   src/gui/dpi.cpp
+  # 渲染抽象（3.41.x）：先收口字体表与 Canvas 契约，为阶段 2 的 D2D 页面迁移留出后端。
+  # GdiCanvas 保持现有 GDI+ 语义，D2dCanvas 只实现清屏 / 矩形 / 圆角矩形 / 单行文本。
+  src/gui/render/canvas_gdi.cpp
+  src/gui/render/canvas_d2d.cpp
   src/gui/app_icon.cpp
   src/gui/process_integrity.cpp
   # 阶段 0 内置性能基线：重绘次数 / 帧耗时 / 文本测量 / 页面切换延迟（默认关闭）
@@ -343,6 +347,9 @@ target_include_directories(dormouse PRIVATE
 # wtsapi32：WTSRegisterSessionNotification（锁屏 / 注销 / 切换用户时自动解除键鼠禁用，3.21.0）。
 # 少链它会在链接期才暴露，而漏掉那条通知的后果是「锁屏界面上键鼠动不了」——必须在构建期钉住。
 target_link_libraries(dormouse PRIVATE bcrypt crypt32 winhttp advapi32 powrprof gdiplus user32 shell32 comctl32 ole32 mmdevapi dxva2 wbemuuid oleaut32 version comdlg32 dwmapi psapi uiautomationcore wtsapi32
+  # Direct2D / DirectWrite：3.41.x 起的渲染抽象后端。两者是系统自带组件
+  # （Win7 起随系统提供），不增加分发体积；只有显式使用 D2dCanvas 时才创建对象。
+  d2d1 dwrite
   # 截图（3.23.0）：DXGI 桌面复制的可选后端。系统自带库，不算第三方依赖；
   # 失败一律回退 GDI，因此这两个库只影响「快一点」而不影响「能不能用」。
   dxgi d3d11)
@@ -1396,6 +1403,29 @@ else()
   target_compile_options(test_canvas_view PRIVATE -O2 -Wall -static)
 endif()
 
+# 渲染画布抽象冒烟测试（3.41.x）：GDI+ 与 Direct2D/DirectWrite 两套后端都必须在
+# 离屏位图上完成「测量 + 真正落墨」，并且非法参数返回 invalid 对象而不是崩溃。
+# 使用 DIB / GDI+ Bitmap，不需要窗口，CI 无桌面环境也能跑。
+add_executable(test_render_canvas
+  test/test_render_canvas.cpp
+  src/gui/render/canvas_gdi.cpp
+  src/gui/render/canvas_d2d.cpp
+  src/gui/dpi.cpp
+)
+target_include_directories(test_render_canvas PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(test_render_canvas PRIVATE gdiplus d2d1 dwrite user32 gdi32 ole32)
+if(MSVC)
+  target_compile_options(test_render_canvas PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_render_canvas PRIVATE
+    _CRT_SECURE_NO_WARNINGS
+    WIN32_LEAN_AND_MEAN
+    NOMINMAX
+  )
+else()
+  target_compile_options(test_render_canvas PRIVATE -O2 -Wall -static)
+  target_compile_definitions(test_render_canvas PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+endif()
+
 # 设置页命令归属：is_settings_command 必须认远程能力 63–67。
 # 旧闭区间停在 CMD_SET_CHECK_UPDATE(62)，点击被计划中心兜底吃掉，
 # 实机表现是「远程能力」开关有 hover、点击没反应。ui_ids.h 含 windows.h，本测试只调用谓词。
@@ -1469,6 +1499,7 @@ if(BUILD_TESTING)
   add_test(NAME test_home_presets COMMAND test_home_presets)
   add_test(NAME test_home_actions COMMAND test_home_actions)
   add_test(NAME test_canvas_view COMMAND test_canvas_view)
+  add_test(NAME test_render_canvas COMMAND test_render_canvas)
   add_test(NAME test_settings_command COMMAND test_settings_command)
   add_test(NAME test_cloud_poll_config COMMAND test_cloud_poll_config)
   add_test(NAME test_input_lock_math COMMAND test_input_lock_math)
