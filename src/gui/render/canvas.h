@@ -40,7 +40,7 @@ class TextEngine {
 
   // 单行文本，坐标是文本左上角（与 GDI+ DrawString 的 PointF 语义一致）。
   virtual void draw_text(const std::string& utf8, float x, float y, FontRole font,
-                         const Color& color) = 0;
+                         const Color& color, bool vcenter_in = false, float line_h = 0) = 0;
   virtual TextMetrics measure_text(const std::string& utf8, FontRole font) = 0;
 };
 
@@ -52,6 +52,11 @@ class Canvas : public TextEngine {
   virtual void clear(const Color& color) = 0;
   virtual void fill_rect(const CanvasRect& rect, const Color& color) = 0;
   virtual void fill_rounded_rect(const CanvasRect& rect, const Color& color, float radius) = 0;
+
+  // Lucide 24×24 路径图标，center + size（正方形）。stroke 是 24×24 viewBox 下的
+  // 描边宽度（默认 2，Lucide 标准）；调用方传 icons::XXX 的 path 数据。
+  virtual void draw_icon(const char* path_d, float cx, float cy, float size, const Color& color,
+                         float stroke = 2.0f) = 0;
 };
 
 // GDI+ 后端。gdiplus_graphics 由调用方持有，生命周期必须覆盖 Canvas。

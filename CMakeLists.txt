@@ -134,6 +134,8 @@ set(DORMOUSE_SOURCES
   # GdiCanvas 保持现有 GDI+ 语义，D2dCanvas 只实现清屏 / 矩形 / 圆角矩形 / 单行文本。
   src/gui/render/canvas_gdi.cpp
   src/gui/render/canvas_d2d.cpp
+  # GDI+ 字体缓存：widgets 与 GdiCanvas 共用，避免两份缓存各自析构。
+  src/gui/render/gdi_font_cache.cpp
   src/gui/app_icon.cpp
   src/gui/process_integrity.cpp
   # 阶段 0 内置性能基线：重绘次数 / 帧耗时 / 文本测量 / 页面切换延迟（默认关闭）
@@ -1410,6 +1412,8 @@ add_executable(test_render_canvas
   test/test_render_canvas.cpp
   src/gui/render/canvas_gdi.cpp
   src/gui/render/canvas_d2d.cpp
+  src/gui/render/gdi_font_cache.cpp
+  src/gui/svg_path.cpp
   src/gui/dpi.cpp
 )
 target_include_directories(test_render_canvas PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

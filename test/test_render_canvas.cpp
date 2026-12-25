@@ -165,6 +165,47 @@ void test_invalid_backend() {
         "invalid Canvas 的所有绘制/测量调用安全空操作");
 }
 
+void test_icon_gdi() {
+  Gdiplus::Bitmap bmp(100, 100, PixelFormat32bppARGB);
+  Gdiplus::Graphics g(&bmp);
+  auto canvas = render::make_gdi_canvas(&g);
+  canvas->clear(gui::Color(255, 255, 255));
+  canvas->draw_icon("M4 6h16M4 12h16M4 18h16", 50, 50, 64, gui::Color(0, 0, 0));
+  CHECK(count_ink_gdi(bmp) > 20, "GDI draw_icon 真的写入像素（Lucide 路径能落到画布）");
+}
+
+void test_icon_d2d() {
+  constexpr int kW = 100;
+  constexpr int kH = 100;
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = kW;
+  bmi.bmiHeader.biHeight = -kH;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+  void* bits = nullptr;
+  HBITMAP dib = CreateDIBSection(nullptr, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!dib || !bits) {
+    CHECK(false, "创建 D2D 图标测试 DIB");
+    return;
+  }
+  HDC mem = CreateCompatibleDC(nullptr);
+  HGDIOBJ old = SelectObject(mem, dib);
+  {
+    auto canvas = render::make_d2d_canvas(mem, kW, kH, 1.0f);
+    if (canvas && canvas->valid()) {
+      canvas->clear(gui::Color(255, 255, 255));
+      canvas->draw_icon("M4 6h16M4 12h16M4 18h16", 50, 50, 64, gui::Color(0, 0, 0));
+    }
+  }
+  CHECK(count_ink_dib(static_cast<const std::uint32_t*>(bits), kW, kH) > 20,
+        "D2D draw_icon 真的写入像素");
+  SelectObject(mem, old);
+  DeleteDC(mem);
+  DeleteObject(dib);
+}
+
 }  // namespace
 
 int main() {
@@ -181,6 +222,8 @@ int main() {
   const float gdi_w = test_gdi();
   const float d2d_w = test_d2d();
   test_invalid_backend();
+  test_icon_gdi();
+  test_icon_d2d();
 
   if (gdi_w > 0.0f && d2d_w > 0.0f) {
     const double ratio = static_cast<double>(d2d_w) / static_cast<double>(gdi_w);

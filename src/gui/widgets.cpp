@@ -15,7 +15,7 @@
 #include "gui/dpi.h"
 #include "gui/icons.h"
 #include "gui/profiler.h"
-#include "gui/render/font_spec.h"
+#include "gui/render/gdi_font_cache.h"
 #include "gui/slider_math.h"
 // 幅度条的配色分段位置（sound_lock_math::color_stop）是纯逻辑且已单测，绘制层复用它。
 #include "sound_lock_math.h"
@@ -89,32 +89,6 @@ void stroke_rounded(Gdiplus::Graphics* g, const RectF& r, const Color& c, float 
   g->DrawPath(&pen, &path);
 }
 
-// ---- 字体 ----
-
-Gdiplus::Font* make_font(int font) {
-  render::FontSpec s = render::font_spec(font);
-  return new Gdiplus::Font(s.family, s.size, s.bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
-                           Gdiplus::UnitPixel);
-}
-
-// 字体缓存：8 种字号各一个 Gdiplus::Font，跨帧复用。原先每帧每处 draw_text /
-// measure_text 都 new + delete 一个 Font（一帧上百次），在 4K 下既费 CPU 又制造
-// 大量 GDI+ 临时对象。世界变换（ScaleTransform）已统一负责缩放，字体本身只需按
-// 96-DPI 逻辑字号创建一次，无需随 DPI 重建。
-// 这些对象有意留到进程退出由系统回收（reset_font_cache 仅在 GdiplusShutdown 前
-// 显式清理一次），避免 CRT 静态析构阶段销毁 GDI+ 对象导致崩溃。
-std::vector<Gdiplus::Font*>& font_cache() {
-  static std::vector<Gdiplus::Font*> cache(8, nullptr);
-  return cache;
-}
-
-Gdiplus::Font* cached_font(int font) {
-  auto& cache = font_cache();
-  if (font < 0 || font >= static_cast<int>(cache.size())) font = 0;
-  if (!cache[font]) cache[font] = make_font(font);
-  return cache[font];
-}
-
 // UTF-8 -> UTF-16
 std::wstring to_w(const std::string& s) {
   if (s.empty()) return std::wstring();
@@ -127,12 +101,9 @@ std::wstring to_w(const std::string& s) {
 }  // namespace
 
 // 释放字体缓存（namespace gui 级，供 window.cpp 在 GdiplusShutdown 前调用）。
-// 字体是 GDI+ 对象；缓存本身在上面的匿名命名空间内（内部链接），这里只负责删除。
+// 字体缓存已收口到 gui/render/gdi_font_cache.cpp，GdiCanvas 与 widgets 共用一份。
 void reset_font_cache() {
-  for (auto*& f : font_cache()) {
-    delete f;
-    f = nullptr;
-  }
+  render::reset_gdi_font_cache();
 }
 
 // ───────────────────────── 文本 ─────────────────────────
@@ -142,7 +113,7 @@ float draw_text(void* gfx_, const std::string& text, float x, float y, int font,
   Graphics* g_ = g(gfx_);
   if (text.empty()) return 0;
   const std::wstring w = to_w(text);
-  Gdiplus::Font* f = cached_font(font);
+  Gdiplus::Font* f = render::cached_gdi_font(font);
   Gdiplus::SolidBrush brush(to_gp(color));
   Gdiplus::RectF bounds;
   // 一次 MeasureString 同时服务于垂直居中偏移与返回宽度，避免原实现测 2~3 次。
@@ -185,7 +156,7 @@ float measure_text(const std::string& text, int font) {
                                               : Gdiplus::TextRenderingHintClearTypeGridFit);
   }
 
-  Gdiplus::Font* f = cached_font(font);
+  Gdiplus::Font* f = render::cached_gdi_font(font);
   Gdiplus::RectF bounds;
   const std::uint64_t profile_measure = profiler::text_begin();
   measure_g->MeasureString(to_w(text).c_str(), -1, f, Gdiplus::PointF(0, 0), &bounds);

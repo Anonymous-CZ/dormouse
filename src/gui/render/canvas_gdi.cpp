@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <objbase.h>
@@ -11,6 +13,8 @@
 #include <gdiplus.h>
 
 #include "gui/dpi.h"
+#include "gui/render/gdi_font_cache.h"
+#include "gui/svg_path.h"
 
 namespace gui::render {
 
@@ -43,6 +47,18 @@ void rounded_path(Gdiplus::GraphicsPath& path, const CanvasRect& r, float radius
   path.CloseFigure();
 }
 
+// 图标路径缓存：path_d 来自 icons.h 的字符串字面量（地址稳定），按地址缓存即可。
+const svg_path::Polylines& cached_polys(const char* path_d) {
+  using Cache = std::unordered_map<const char*, std::shared_ptr<svg_path::Polylines>>;
+  static Cache cache;
+  auto it = cache.find(path_d);
+  if (it != cache.end()) return *it->second;
+  auto parsed = std::make_shared<svg_path::Polylines>(svg_path::parse(path_d));
+  auto& slot = cache[path_d];
+  slot = parsed;
+  return *parsed;
+}
+
 class GdiCanvas final : public Canvas {
  public:
   explicit GdiCanvas(void* target)
@@ -50,19 +66,6 @@ class GdiCanvas final : public Canvas {
         measure_bitmap_(1, 1, PixelFormat32bppARGB),
         measure_graphics_(&measure_bitmap_) {
     apply_measure_hint();
-    for (std::size_t i = 0; i < fonts_.size(); ++i) {
-      const FontSpec spec = font_spec(static_cast<int>(i));
-      fonts_[i] = new Gdiplus::Font(spec.family, spec.size,
-                                    spec.bold ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular,
-                                    Gdiplus::UnitPixel);
-    }
-  }
-
-  ~GdiCanvas() override {
-    for (auto*& f : fonts_) {
-      delete f;
-      f = nullptr;
-    }
   }
 
   bool valid() const override { return target_ != nullptr; }
@@ -90,11 +93,15 @@ class GdiCanvas final : public Canvas {
   }
 
   void draw_text(const std::string& utf8, float x, float y, FontRole font,
-                 const Color& color) override {
+                 const Color& color, bool vcenter_in, float line_h) override {
     if (!target_ || utf8.empty()) return;
-    Gdiplus::SolidBrush brush(to_gp(color));
+    Gdiplus::Font* f = cached_gdi_font(static_cast<int>(font));
+    Gdiplus::RectF bounds;
     const std::wstring text = to_wide(utf8);
-    target_->DrawString(text.c_str(), -1, cached_font(font), Gdiplus::PointF(x, y), &brush);
+    target_->MeasureString(text.c_str(), -1, f, Gdiplus::PointF(0, 0), &bounds);
+    if (vcenter_in && line_h > 0) y += (line_h - bounds.Height) / 2.0f;
+    Gdiplus::SolidBrush brush(to_gp(color));
+    target_->DrawString(text.c_str(), -1, f, Gdiplus::PointF(x, y), &brush);
   }
 
   TextMetrics measure_text(const std::string& utf8, FontRole font) override {
@@ -103,17 +110,36 @@ class GdiCanvas final : public Canvas {
     // 否则 ellipsize 会认为放得下、实际却画越界（3.14.x 性能监控页的旧问题）。
     apply_measure_hint();
     Gdiplus::RectF bounds;
-    measure_graphics_.MeasureString(to_wide(utf8).c_str(), -1, cached_font(font),
+    measure_graphics_.MeasureString(to_wide(utf8).c_str(), -1,
+                                    cached_gdi_font(static_cast<int>(font)),
                                     Gdiplus::PointF(0, 0), &bounds);
     return {bounds.Width, bounds.Height};
   }
 
- private:
-  Gdiplus::Font* cached_font(FontRole font) {
-    const auto idx = static_cast<std::size_t>(static_cast<int>(font));
-    return idx < fonts_.size() ? fonts_[idx] : fonts_[0];
+  void draw_icon(const char* path_d, float cx, float cy, float size, const Color& color,
+                 float stroke) override {
+    if (!target_ || !path_d) return;
+    constexpr float kView = 24.0f;
+    const float s = size / kView;
+    const float org_x = cx - size / 2.0f;
+    const float org_y = cy - size / 2.0f;
+    const auto& polys = cached_polys(path_d);
+    Gdiplus::Pen pen(to_gp(color), std::max(0.75f, stroke * s));
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    for (const auto& poly : polys) {
+      if (poly.size() < 2) continue;
+      std::vector<Gdiplus::PointF> pts;
+      pts.reserve(poly.size());
+      for (const auto& pt : poly) {
+        pts.push_back(Gdiplus::PointF(org_x + pt.first * s, org_y + pt.second * s));
+      }
+      target_->DrawLines(&pen, pts.data(), static_cast<INT>(pts.size()));
+    }
   }
 
+ private:
   void apply_measure_hint() {
     const int hint = dpi::scale() >= 1.5f ? 1 : 0;
     if (hint == measure_hint_) return;
@@ -126,8 +152,6 @@ class GdiCanvas final : public Canvas {
   Gdiplus::Bitmap measure_bitmap_;
   Gdiplus::Graphics measure_graphics_;
   int measure_hint_ = -1;
-  std::vector<Gdiplus::Font*> fonts_ =
-      std::vector<Gdiplus::Font*>(static_cast<std::size_t>(FontRole::Count), nullptr);
 };
 
 }  // namespace

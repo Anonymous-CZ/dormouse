@@ -47,17 +47,20 @@ int power_active_count(const std::vector<scheduler::ScheduleOut>& snap) {
 void draw_page_nav(FrameContext& fc, const UiState& st) {
   const Palette& p = fc.palette();
   const Layout& l = fc.layout();
-  void* gfx = fc.gfx();
+  render::Canvas* canvas = fc.canvas();
+  const auto cr = [](const RectF& r) {
+    return render::CanvasRect(r.x, r.y, r.w, r.h);
+  };
 
   // 侧栏底
-  fill_rect(gfx, RectF(0, 0, l.nav_w, l.y + l.h + 20), p.bg_mica);
+  canvas->fill_rect(cr(RectF(0, 0, l.nav_w, l.y + l.h + 20)), p.bg_mica);
 
   // 折叠按钮（先画图标再叠 hover 底色，与既有观感一致）
   RectF btn(12, 16, 32, 32);
   fc.register_hit(btn, CMD_NAV_TOGGLE);
-  draw_icon(gfx, icons::MENU, btn.x + 16, btn.y + 16, 18, p.text_primary);
+  canvas->draw_icon(icons::MENU, btn.x + 16, btn.y + 16, 18, p.text_primary);
   if (fc.hover_id() == CMD_NAV_TOGGLE) {
-    fill_rounded_safe(gfx, btn, p.control_hover, 4);
+    canvas->fill_rounded_rect(cr(btn), p.control_hover, 4);
   }
 
   const bool collapsed = fc.state().nav_collapsed;
@@ -73,20 +76,20 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
 
     const bool selected = (current == item.page);
     if (selected) {
-      fill_rounded_safe(gfx, r, p.control_alt, 4);
+      canvas->fill_rounded_rect(cr(r), p.control_alt, 4);
       // 左侧选中指示条
-      fill_rounded_safe(gfx, RectF(r.x, r.y + 10, 3, 20), p.accent, 1.5f);
+      canvas->fill_rounded_rect(cr(RectF(r.x, r.y + 10, 3, 20)), p.accent, 1.5f);
     } else if (fc.hover_id() == item.cmd) {
-      fill_rounded_safe(gfx, r, p.control_hover, 4);
+      canvas->fill_rounded_rect(cr(r), p.control_hover, 4);
     }
 
     const float icon_x = collapsed ? r.x + r.w / 2 : r.x + 14;
-    draw_icon(gfx, item.icon, icon_x, r.y + r.h / 2, 20,
-              selected ? p.accent : p.text_secondary);
+    canvas->draw_icon(item.icon, icon_x, r.y + r.h / 2, 20,
+                      selected ? p.accent : p.text_secondary);
 
     if (!collapsed) {
-      draw_text(gfx, item.label, r.x + 44, r.y, 0,
-                selected ? p.text_primary : p.text_secondary, true, r.h);
+      canvas->draw_text(item.label, r.x + 44, r.y, render::FontRole::Body,
+                        selected ? p.text_primary : p.text_secondary, true, r.h);
 
       // 计划中心角标：待执行计划数（**两类来源合计** —— 电源计划从本帧快照数，
       // 软件计划读 program_host 维护的原子计数，那里在每次增删改后重算，
@@ -97,14 +100,17 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
         if (active > 0) {
           char buf[8];
           std::snprintf(buf, sizeof(buf), "%d", active);
-          const float tw = measure_text(buf, 5);
-          draw_chip(gfx, RectF(r.x + r.w - tw - 20, r.y + 11, tw + 12, 18),
-                    Chip{buf, Tone::Accent});
+          const float tw = canvas->measure_text(buf, render::FontRole::Small).width;
+          const RectF chip_rect(r.x + r.w - tw - 20, r.y + 11, tw + 12, 18);
+          canvas->fill_rounded_rect(cr(chip_rect), p.tone_soft(Tone::Accent),
+                                    chip_rect.h / 2);
+          canvas->draw_text(buf, chip_rect.x + 10, chip_rect.y, render::FontRole::Small,
+                            p.tone_fg(Tone::Accent), true, chip_rect.h);
         }
       }
       // 唤醒页提示点：已布防
       if (item.page == Page::Wake && fc.wake()) {
-        fill_rounded_safe(gfx, RectF(r.x + r.w - 22, r.y + 14, 8, 8), p.caution, 4);
+        canvas->fill_rounded_rect(cr(RectF(r.x + r.w - 22, r.y + 14, 8, 8)), p.caution, 4);
       }
     }
     y += 48;

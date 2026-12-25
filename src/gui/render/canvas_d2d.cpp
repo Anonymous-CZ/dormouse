@@ -8,13 +8,17 @@
 #include <algorithm>
 #include <cfloat>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <windows.h>
 #include <d2d1.h>
 #include <dwrite.h>
 #include <wrl/client.h>
+
+#include "gui/svg_path.h"
 
 namespace gui::render {
 
@@ -34,6 +38,17 @@ std::wstring to_wide(const std::string& s) {
 D2D1_COLOR_F to_d2d(const Color& c) {
   return D2D1::ColorF(static_cast<float>(c.r) / 255.0f, static_cast<float>(c.g) / 255.0f,
                       static_cast<float>(c.b) / 255.0f, static_cast<float>(c.a) / 255.0f);
+}
+
+const svg_path::Polylines& cached_polys(const char* path_d) {
+  using Cache = std::unordered_map<const char*, std::shared_ptr<svg_path::Polylines>>;
+  static Cache cache;
+  auto it = cache.find(path_d);
+  if (it != cache.end()) return *it->second;
+  auto parsed = std::make_shared<svg_path::Polylines>(svg_path::parse(path_d));
+  auto& slot = cache[path_d];
+  slot = parsed;
+  return *parsed;
 }
 
 class D2dCanvas final : public Canvas {
@@ -112,10 +127,16 @@ class D2dCanvas final : public Canvas {
   }
 
   void draw_text(const std::string& utf8, float x, float y, FontRole font,
-                 const Color& color) override {
+                 const Color& color, bool vcenter_in, float line_h) override {
     if (!valid_ || utf8.empty()) return;
     ComPtr<IDWriteTextLayout> layout;
     if (!make_layout(utf8, font, layout)) return;
+    if (vcenter_in && line_h > 0) {
+      DWRITE_TEXT_METRICS metrics{};
+      if (SUCCEEDED(layout->GetMetrics(&metrics))) {
+        y += (line_h - metrics.height) / 2.0f;
+      }
+    }
     brush_->SetColor(to_d2d(color));
     target_->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(), brush_.Get(),
                             D2D1_DRAW_TEXT_OPTIONS_NONE);
@@ -128,6 +149,26 @@ class D2dCanvas final : public Canvas {
     DWRITE_TEXT_METRICS metrics{};
     if (FAILED(layout->GetMetrics(&metrics))) return {};
     return {metrics.width, metrics.height};
+  }
+
+  void draw_icon(const char* path_d, float cx, float cy, float size, const Color& color,
+                 float stroke) override {
+    if (!valid_ || !path_d) return;
+    constexpr float kView = 24.0f;
+    const float s = size / kView;
+    const float org_x = cx - size / 2.0f;
+    const float org_y = cy - size / 2.0f;
+    brush_->SetColor(to_d2d(color));
+    const float width = std::max(0.75f, stroke * s);
+    for (const auto& poly : cached_polys(path_d)) {
+      if (poly.size() < 2) continue;
+      for (std::size_t i = 1; i < poly.size(); ++i) {
+        target_->DrawLine(
+            D2D1::Point2F(org_x + poly[i - 1].first * s, org_y + poly[i - 1].second * s),
+            D2D1::Point2F(org_x + poly[i].first * s, org_y + poly[i].second * s), brush_.Get(),
+            width);
+      }
+    }
   }
 
  private:
