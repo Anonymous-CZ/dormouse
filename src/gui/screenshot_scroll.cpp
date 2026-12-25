@@ -134,6 +134,14 @@ struct Session {
   // 下一拍抓帧缓冲（w*h BGRA）：tick 里与 st.last_frame 交换，最新一帧始终在
   // st.last_frame；这样省掉每拍整帧 memcpy，绘图取样也必须读 st.last_frame。
   std::vector<uint32_t> frame_buf;
+  // 抓帧用 DIB / 内存 DC：会话期间复用，避免 30ms / 10ms 一拍反复创建销毁最多
+  // 32MiB 的 DIB section 与 DC。BitBlt 后仍拷进 frame_buf（owned 交换需要 vector）。
+  HDC cap_dc = nullptr;
+  HBITMAP cap_bmp = nullptr;
+  HGDIOBJ cap_old = nullptr;
+  void* cap_bits = nullptr;
+  int cap_w = 0;
+  int cap_h = 0;
   std::vector<uint32_t> thumb;      // 缩略图（tw × trows，0x00RRGGBB）
   int tw = 0;
   int trows = 0;
@@ -310,10 +318,28 @@ void invalidate_view() {
 // 直接 GDI BitBlt 选区（不走 screenshot::take：整虚屏 20~60ms，30ms 轮询下
 // 会卡 UI 线程；选区 BitBlt 只要 2~5ms）。CAPTUREBLT 保留 —— 分层窗口
 // （Discord 覆盖层等）必须靠它才抓得到。
-bool grab_frame() {
-  if (g.w <= 0 || g.h <= 0) return false;
-  HDC scr = ::GetDC(nullptr);
-  if (scr == nullptr) return false;
+void destroy_capture_dib() {
+  if (g.cap_dc != nullptr) {
+    if (g.cap_bmp != nullptr && g.cap_old != nullptr) ::SelectObject(g.cap_dc, g.cap_old);
+    ::DeleteDC(g.cap_dc);
+    g.cap_dc = nullptr;
+  }
+  if (g.cap_bmp != nullptr) {
+    ::DeleteObject(g.cap_bmp);
+    g.cap_bmp = nullptr;
+  }
+  g.cap_old = nullptr;
+  g.cap_bits = nullptr;
+  g.cap_w = 0;
+  g.cap_h = 0;
+}
+
+bool ensure_capture_dib() {
+  if (g.cap_dc != nullptr && g.cap_bmp != nullptr && g.cap_bits != nullptr &&
+      g.cap_old != nullptr && g.cap_w == g.w && g.cap_h == g.h) {
+    return true;
+  }
+  destroy_capture_dib();
   BITMAPINFO bi{};
   bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
   bi.bmiHeader.biWidth = g.w;
@@ -322,24 +348,46 @@ bool grab_frame() {
   bi.bmiHeader.biBitCount = 32;
   bi.bmiHeader.biCompression = BI_RGB;
   void* bits = nullptr;
-  HBITMAP dib = ::CreateDIBSection(scr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-  HDC mem = (dib != nullptr) ? ::CreateCompatibleDC(scr) : nullptr;
-  bool ok = false;
-  if (dib != nullptr && mem != nullptr) {
-    ::SelectObject(mem, dib);
-    // 标注层是分层窗口：WDA_EXCLUDEFROMCAPTURE 成功时由系统排除，失败时靠**去掉
-    // CAPTUREBLT** 兜底 —— 这个标志正是「把分层窗口也画进来」的开关，去掉它标注层
-    // 就不会入镜。只在确实有标注时去掉，平时仍然保留（Discord 覆盖层等要靠它才抓得到）。
-    const bool has_annot = !g.doc.empty() || g.annot_active;
-    const DWORD rop = (has_annot && !g.anno_capture_safe) ? SRCCOPY : (SRCCOPY | CAPTUREBLT);
-    ::BitBlt(mem, 0, 0, g.w, g.h, scr, g.sel.left, g.sel.top, rop);
-    std::memcpy(g.frame_buf.data(), bits, static_cast<std::size_t>(g.w) * g.h * 4);
-    ok = true;
+  HDC screen = ::GetDC(nullptr);
+  if (screen == nullptr) return false;
+  HBITMAP bmp = ::CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  HDC dc = (bmp != nullptr) ? ::CreateCompatibleDC(screen) : nullptr;
+  ::ReleaseDC(nullptr, screen);
+  if (bmp == nullptr || bits == nullptr || dc == nullptr) {
+    if (dc != nullptr) ::DeleteDC(dc);
+    if (bmp != nullptr) ::DeleteObject(bmp);
+    return false;
   }
-  if (mem != nullptr) ::DeleteDC(mem);
-  if (dib != nullptr) ::DeleteObject(dib);
+  HGDIOBJ old = ::SelectObject(dc, bmp);
+  if (old == nullptr || old == HGDI_ERROR) {
+    ::DeleteDC(dc);
+    ::DeleteObject(bmp);
+    return false;
+  }
+  g.cap_dc = dc;
+  g.cap_bmp = bmp;
+  g.cap_old = old;
+  g.cap_bits = bits;
+  g.cap_w = g.w;
+  g.cap_h = g.h;
+  return true;
+}
+
+bool grab_frame() {
+  if (g.w <= 0 || g.h <= 0) return false;
+  if (!ensure_capture_dib()) return false;
+  HDC scr = ::GetDC(nullptr);
+  if (scr == nullptr) return false;
+  // 标注层是分层窗口：WDA_EXCLUDEFROMCAPTURE 成功时由系统排除，失败时靠**去掉
+  // CAPTUREBLT** 兜底 —— 这个标志正是「把分层窗口也画进来」的开关，去掉它标注层
+  // 就不会入镜。只在确实有标注时去掉，平时仍然保留（Discord 覆盖层等要靠它才抓得到）。
+  const bool has_annot = !g.doc.empty() || g.annot_active;
+  const DWORD rop = (has_annot && !g.anno_capture_safe) ? SRCCOPY : (SRCCOPY | CAPTUREBLT);
+  const BOOL blt = ::BitBlt(g.cap_dc, 0, 0, g.w, g.h, scr, g.sel.left, g.sel.top, rop);
   ::ReleaseDC(nullptr, scr);
-  return ok;
+  if (!blt) return false;
+  std::memcpy(g.frame_buf.data(), g.cap_bits, static_cast<std::size_t>(g.w) * g.h * 4);
+  return true;
 }
 
 // ── 缩略图 ──
@@ -912,6 +960,7 @@ void tick() {
 // 留下一块「已拼接 N 行」的提示条和一个缩略图条，永久不被回收。
 void release_pixel_buffers() {
   screenshot::stitch::free_all(g.st);
+  destroy_capture_dib();
   // 会话已结束：最新帧随 free_all 释放，这里归还下一拍抓帧缓冲与缩略图；
   // 4K 的 frame_buf 一份就约 32MiB。
   std::vector<uint32_t>().swap(g.frame_buf);
