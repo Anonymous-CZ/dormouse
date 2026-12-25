@@ -34,6 +34,7 @@
 #include "power_remind.h"
 #include "scheduler.h"
 #include "version.h"
+#include "gui/profiler.h"
 
 #if !defined(DORMOUSE_NO_GUI)
 #include "gui/window.h"
@@ -95,6 +96,7 @@ void print_help() {
       "选项:\n"
       "  --tray               启动即隐藏到托盘（仅 GUI 模式）\n"
       "  --updated            内部使用：升级后自动重启时带上，用于提示已升级\n"
+      "  --profile            启用内置性能基线采样（写 <app_data>\\profile.csv，默认关闭）\n"
       "  --help               显示帮助\n"
       "  --version            显示版本\n"
       "\n"
@@ -249,6 +251,10 @@ int run_cli(int argc, char** argv) {
     }
     if (arg == "--tray") {
       start_tray = true;
+      continue;
+    }
+    if (arg == "--profile") {
+      gui::profiler::set_enabled(true);
       continue;
     }
     if (arg == "--updated") {
@@ -519,4 +525,3 @@ int main(int argc, char** argv) {
   return run_cli(argc, argv);
 }
 #endif
-

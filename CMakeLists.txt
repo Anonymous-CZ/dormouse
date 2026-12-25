@@ -132,6 +132,8 @@ set(DORMOUSE_SOURCES
   src/gui/dpi.cpp
   src/gui/app_icon.cpp
   src/gui/process_integrity.cpp
+  # 阶段 0 内置性能基线：重绘次数 / 帧耗时 / 文本测量 / 页面切换延迟（默认关闭）
+  src/gui/profiler.cpp
 )
 
 # 远控实现按后端开关二选一：官方 v2 插件（cloud_link.cpp）或纯离线的空实现（stub）。

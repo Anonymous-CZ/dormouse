@@ -142,16 +142,16 @@ void apply_time_picker(UiState& st) {
 void on_nav_command(Cmd id, UiState& st) {
   switch (id) {
     case CMD_NAV_TOGGLE: st.nav_collapsed = !st.nav_collapsed; break;
-    case CMD_NAV_HOME: st.page = Page::Home; break;
-    case CMD_NAV_PLANS: st.page = Page::Plans; break;
-    case CMD_NAV_WAKE: st.page = Page::Wake; break;
-    case CMD_NAV_PROGRAMS: st.page = Page::Programs; break;
-    case CMD_NAV_SETTINGS: st.page = Page::Settings; break;
-    case CMD_NAV_DISPLAY: st.page = Page::Display; break;
+    case CMD_NAV_HOME: st.set_page(Page::Home); break;
+    case CMD_NAV_PLANS: st.set_page(Page::Plans); break;
+    case CMD_NAV_WAKE: st.set_page(Page::Wake); break;
+    case CMD_NAV_PROGRAMS: st.set_page(Page::Programs); break;
+    case CMD_NAV_SETTINGS: st.set_page(Page::Settings); break;
+    case CMD_NAV_DISPLAY: st.set_page(Page::Display); break;
     case CMD_NAV_METRICS:
-      if (st.metrics.metrics_enabled) st.page = Page::Metrics;
+      if (st.metrics.metrics_enabled) st.set_page(Page::Metrics);
       break;
-    case CMD_NAV_SCREENSHOT: st.page = Page::Screenshot; break;
+    case CMD_NAV_SCREENSHOT: st.set_page(Page::Screenshot); break;
     default: break;
   }
   // 用显式谓词而不是区间比较：CMD_NAV_DISPLAY(7) 落在旧的
@@ -194,7 +194,7 @@ void on_home_command(Cmd id, UiState& st, scheduler::SchedulerApp& app) {
     case CMD_HOME_HIB30: quick_hibernate(app, 30); break;
     case CMD_HOME_HIB60: quick_hibernate(app, 60); break;
     case CMD_HOME_HIB120: quick_hibernate(app, 120); break;
-    case CMD_HOME_SET_WAKE: st.page = Page::Wake; break;
+    case CMD_HOME_SET_WAKE: st.set_page(Page::Wake); break;
     case CMD_HOME_NOW_HIB: begin_power_countdown(st, "hibernate"); break;
     case CMD_HOME_NOW_SLEEP: begin_power_countdown(st, "sleep"); break;
     case CMD_HOME_WAKE_8H: create_wake(st, app, now_ms() + 8 * 3600000, ""); break;
@@ -2878,19 +2878,19 @@ void on_hotkey_command(Cmd id, UiState& st) {
 bool dispatch_shortcut(int vk, bool ctrl, UiState& st) {
   if (!ctrl) return false;
   switch (vk) {
-    case '1': st.page = Page::Home; return true;
-    case '2': st.page = Page::Plans; return true;
-    case '3': st.page = Page::Wake; return true;
-    case '4': st.page = Page::Programs; return true;
-    case '5': st.page = Page::Settings; return true;
+    case '1': st.set_page(Page::Home); return true;
+    case '2': st.set_page(Page::Plans); return true;
+    case '3': st.set_page(Page::Wake); return true;
+    case '4': st.set_page(Page::Programs); return true;
+    case '5': st.set_page(Page::Settings); return true;
     // Ctrl+6 = 显示与音量（侧栏顺序排在设置之前，但号段沿用递增，避免改掉既有肌肉记忆）
-    case '6': st.page = Page::Display; return true;
+    case '6': st.set_page(Page::Display); return true;
     // Ctrl+7 = 性能监控（3.20.0）。页面开关关着时不认这个键（侧栏里也没有入口）。
     case '7':
       if (!st.metrics.metrics_enabled) return false;
-      st.page = Page::Metrics;
+      st.set_page(Page::Metrics);
       return true;
-    case 'N': st.page = Page::Plans; st.plan_center.open = true; return true;
+    case 'N': st.set_page(Page::Plans); st.plan_center.open = true; return true;
     default: return false;
   }
 }

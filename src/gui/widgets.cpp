@@ -14,6 +14,7 @@
 
 #include "gui/dpi.h"
 #include "gui/icons.h"
+#include "gui/profiler.h"
 #include "gui/slider_math.h"
 // 幅度条的配色分段位置（sound_lock_math::color_stop）是纯逻辑且已单测，绘制层复用它。
 #include "sound_lock_math.h"
@@ -166,7 +167,9 @@ float draw_text(void* gfx_, const std::string& text, float x, float y, int font,
   Gdiplus::SolidBrush brush(to_gp(color));
   Gdiplus::RectF bounds;
   // 一次 MeasureString 同时服务于垂直居中偏移与返回宽度，避免原实现测 2~3 次。
+  const std::uint64_t profile_measure = profiler::text_begin();
   g_->MeasureString(w.c_str(), -1, f, Gdiplus::PointF(0, 0), &bounds);
+  profiler::text_end(profile_measure);
   Gdiplus::PointF pos(x, y);
   if (vcenter_in && line_h > 0) {
     pos.Y = y + (line_h - bounds.Height) / 2.0f;
@@ -205,7 +208,9 @@ float measure_text(const std::string& text, int font) {
 
   Gdiplus::Font* f = cached_font(font);
   Gdiplus::RectF bounds;
+  const std::uint64_t profile_measure = profiler::text_begin();
   measure_g->MeasureString(to_w(text).c_str(), -1, f, Gdiplus::PointF(0, 0), &bounds);
+  profiler::text_end(profile_measure);
   return bounds.Width;
 }
 

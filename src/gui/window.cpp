@@ -57,6 +57,7 @@
 #include "gui/taskbar_tip.h"
 #include "gui/pages.h"
 #include "gui/paint_cadence.h"
+#include "gui/profiler.h"
 #include "gui/power_alert.h"
 #include "gui/osd.h"
 #include "gui/bright_schedule_host.h"
@@ -736,6 +737,7 @@ void on_paint() {
     EndPaint(hwnd, &ps);
     return;
   }
+  const std::uint64_t profile_frame = profiler::frame_begin();
 
   // 防止漏掉 WM_DPICHANGED：每次重绘复核一次 DPI（仅一次 syscall，开销极低）。
   // 缩放系数由 render_frame 内部读取，这里只需保证缓存是最新的。
@@ -764,6 +766,7 @@ void on_paint() {
 
   BitBlt(hdc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
   EndPaint(hwnd, &ps);
+  profiler::frame_end(profile_frame, static_cast<int>(g_ui.page));
 }
 
 // 单帧绘制（窗口 on_paint 与离屏截图共用）。W/H 为物理像素；内部按当前 DPI 做
@@ -1350,11 +1353,11 @@ void handle_tray_action(TrayAction action, LPARAM param) {
       begin_power_countdown(g_ui, "sleep");
       break;
     case TrayAction::GotoWake:
-      g_ui.page = Page::Wake;
+      g_ui.set_page(Page::Wake);
       runtime::invalidate();
       break;
     case TrayAction::GotoSettings:
-      g_ui.page = Page::Settings;
+      g_ui.set_page(Page::Settings);
       runtime::invalidate();
       break;
     case TrayAction::CheckUpdate:
@@ -2025,6 +2028,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 重绘门控 + 动态调档（原 needs_live_repaint 的唯一调用点，契约见 gui/paint_cadence.h）：
       // 前台仅亚秒内容每拍重绘、纯秒级页跨秒才重绘；后台/隐藏降空闲档。倒计时到期、
       // 对话框、Toast、远程指令等仍会经 runtime::invalidate() 即时重绘，不受门控影响。
+      profiler::tick();
       if (tick_paint_cadence(hwnd)) runtime::invalidate();
       return 0;
     }
@@ -2311,7 +2315,7 @@ int run(GuiContext ctx) {
         if (com_initialized) CoUninitialize();
         return 2;
       }
-      g_ui.page = *page;
+      g_ui.set_page(*page);
       // 一并把「上一页」也设成它，免得渲染帧里再走一次换页副作用（重置滚动、入队探测）。
       g_ui.scroll.last_page = *page;
       // 性能页要同步采一拍真实数据：离屏路径没有采样线程，不采的话截图上永远停在

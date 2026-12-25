@@ -39,6 +39,10 @@
 
 namespace gui {
 
+namespace profiler {
+void note_page_request();
+}
+
 // 「计划中心」列表里一行指向的实体：点击行内「取消」时按 source 分派到各自的接口
 // （电源 → scheduler::cancel_schedule，软件 → program_host::delete_program_schedule）。
 // 两边的 id 空间互不相干，只记 id 不记来源必然删错对象。
@@ -757,6 +761,13 @@ inline int display_brightness_row_shown(const DisplayPageState& dp,
 
 struct UiState {
   Page page = Page::Home;
+  // 所有页面切换都走这里：既改页面，又给内置基线记录「导航 → 首帧」的起点。
+  // 直接写 page 字段会绕过采样，后续排查页面切换耗时时会得到空数据。
+  void set_page(Page value) {
+    if (page == value) return;
+    page = value;
+    profiler::note_page_request();
+  }
   bool nav_collapsed = false;
 
   // 当前鼠标悬停的命令 ID。跨帧保留（不是每帧数据），故放在 UiState 而非 FrameContext；
