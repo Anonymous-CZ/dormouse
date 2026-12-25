@@ -84,6 +84,27 @@ inline void draw_toggle_cell(FrameContext& fc, const RectF& r, Cmd id, const std
             selected ? p.accent : p.text_primary, true, r.h);
 }
 
+// 迁移中的页面用这条：与 draw_toggle_cell 同几何、同三态，绘制走 Canvas。
+inline void draw_canvas_toggle_cell(FrameContext& fc, const RectF& r, Cmd id,
+                                    const std::string& text, bool selected,
+                                    const std::string& tooltip = {}, int font = 5) {
+  fc.register_hit(r, id, tooltip);
+  const Palette& p = fc.palette();
+  render::Canvas* canvas = fc.canvas();
+  const bool hovered = fc.hover_id() == id;
+  if (selected) {
+    canvas->fill_rounded_rect(render::CanvasRect(r.x, r.y, r.w, r.h), p.accent_subtle, 4);
+  } else if (hovered) {
+    canvas->fill_rounded_rect(render::CanvasRect(r.x, r.y, r.w, r.h), p.control_hover, 4);
+  }
+  canvas->stroke_rounded_rect(render::CanvasRect(r.x, r.y, r.w, r.h),
+                              selected ? p.accent : (hovered ? p.stroke_strong : p.stroke_control),
+                              4, 1.0f);
+  const float tw = canvas->measure_text(text, static_cast<render::FontRole>(font)).width;
+  render::draw_text(*canvas, text, r.x + (r.w - tw) / 2.0f, r.y, font,
+                    selected ? p.accent : p.text_primary, true, r.h);
+}
+
 // 「注册命中 → 按 hover 绘制」三连。原先这四行模板在四个页面里重复了约 30 次。
 // 禁用态（btn.enabled == false）不注册命中：命中表里的目标会一直留到下一帧，
 // 若照旧注册，点上去仍会派发命令（例如软件页已停用配置的「启动/关闭」按钮）。
