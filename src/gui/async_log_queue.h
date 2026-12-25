@@ -10,6 +10,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <stop_token>
 #include <thread>
 #include <utility>
 
@@ -28,7 +29,7 @@ class AsyncWriter {
     if (thread_.joinable()) return true;
     stopping_ = false;
     accepting_ = true;
-    try { thread_ = std::thread([this] { run(); }); }
+    try { thread_ = std::jthread([this](std::stop_token token) { run(token); }); }
     catch (...) { accepting_ = false; return false; }
     return true;
   }
@@ -54,6 +55,7 @@ class AsyncWriter {
       std::lock_guard<std::mutex> lock(mutex_);
       accepting_ = false;
       stopping_ = true;
+      if (thread_.joinable()) thread_.request_stop();
     }
     cv_.notify_one();
     if (thread_.joinable()) thread_.join();
@@ -68,12 +70,14 @@ class AsyncWriter {
     std::string record;
   };
 
-  void run() {
+  void run(std::stop_token stop_token) {
     for (;;) {
       Record record;
       {
         std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait(lock, [this] { return stopping_ || count_ != 0; });
+        cv_.wait(lock, [this, &stop_token] {
+          return stopping_ || stop_token.stop_requested() || count_ != 0;
+        });
         if (count_ == 0) return;
         record = std::move(records_[head_]);
         head_ = (head_ + 1) % kCapacity;
@@ -87,7 +91,7 @@ class AsyncWriter {
   std::array<Record, kCapacity> records_{};
   std::mutex mutex_;
   std::condition_variable cv_;
-  std::thread thread_;
+  std::jthread thread_;
   std::size_t head_ = 0;
   std::size_t count_ = 0;
   bool accepting_ = false;

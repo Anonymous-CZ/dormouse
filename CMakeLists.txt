@@ -5,10 +5,13 @@ project(dormouse CXX)
 
 include(CTest)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  # 项目内部 UTF-8 契约仍是 std::string。先关闭 C++20 的 char8_t 强类型转换，
+  # 让 C++20 升级与后续 UTF-8 边界清理分开，避免一次改动触及配置/远控/文件名全链路。
+  add_compile_options(/Zc:char8_t- /D_SILENCE_CXX20_U8PATH_DEPRECATION_WARNING)
 endif()
 
 # 云端设备控制端点（可选；留空则构建本地离线版本）。
@@ -268,6 +271,17 @@ add_executable(dormouse
   src/app.manifest
   "${CMAKE_CURRENT_BINARY_DIR}/app.rc"
 )
+
+# 本地资源基线工具：只读采样指定进程的 CPU、私有内存、提交内存、线程和句柄，
+# 用于 Argus / ETW 之外的可重复场景对照，不随用户程序发布。
+add_executable(resource_baseline tools/resource_baseline.cpp)
+target_link_libraries(resource_baseline PRIVATE psapi)
+if(MSVC)
+  target_compile_options(resource_baseline PRIVATE /W4 /utf-8)
+  target_compile_definitions(resource_baseline PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(resource_baseline PRIVATE -O2 -Wall -static)
+endif()
 
 # DORMOUSE_REMOTE：云控代码是否编译进二进制（none 后端为纯离线构建，
 # cloud_link.cpp 不参与编译，stub 提供同名空实现）。

@@ -441,18 +441,17 @@ int run_cli(int argc, char** argv) {
   // 改为可停止 + 退出前 join：原先 detach() 之后再用 std::exit() 收尾，本线程会在 CRT
   // 静态析构期间继续 tick() / sleep_for()，属未定义行为（退出码同样可能变成 0xC0000005）。
   // sleep 切成 5×100ms 分段，保证停止信号 100ms 内被响应。
-  std::atomic<bool> scheduler_stop{false};
-  std::thread scheduler_thread([&app, &scheduler_stop]() {
-    while (!scheduler_stop.load(std::memory_order_relaxed)) {
+  std::jthread scheduler_thread([&app](std::stop_token stop_token) {
+    while (!stop_token.stop_requested()) {
       app.tick();
-      for (int i = 0; i < 5 && !scheduler_stop.load(std::memory_order_relaxed); ++i) {
+      for (int i = 0; i < 5 && !stop_token.stop_requested(); ++i) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
       }
     }
   });
   const auto stop_scheduler = [&]() {
-    scheduler_stop.store(true, std::memory_order_relaxed);
-    if (scheduler_thread.joinable()) scheduler_thread.join();
+    scheduler_thread.request_stop();
+    scheduler_thread.join();
   };
 
 #if !defined(DORMOUSE_NO_GUI)

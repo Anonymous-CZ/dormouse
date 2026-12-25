@@ -255,7 +255,8 @@
 //        滑块拖动时实时调节亮度
 #pragma once
 
-#define DORMOUSE_VERSION "3.40.16"
+// 3.41.0  升级 C++20，加入进程资源基线采样工具，统一已迁移后台 worker 的停止契约并清点线程生命周期
+#define DORMOUSE_VERSION "3.41.0"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"

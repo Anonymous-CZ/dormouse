@@ -1,0 +1,28 @@
+# 后台线程生命周期清单
+
+本清单是第一阶段资源基线的一部分。线程必须有明确启动条件、停止信号和 join；结果不能在宿主生命周期结束后回投。
+
+| 模块 | 线程 / worker | 启动条件 | 停止入口 | 本阶段状态 |
+|---|---|---|---|---|
+| 主调度 | `main.cpp` scheduler | 正常 GUI / 调度模式 | `stop_scheduler` | `std::jthread` + `stop_token` |
+| 热键 | `hotkey_host` hook thread | 热键功能启用 | `hotkey_host::stop` | Win32 消息线程；日志 worker 已用 `jthread` |
+| 输入锁 | `input_lock` hook thread | 输入锁启用 | `input_lock::stop` | 保留钩子线程，后续迁移统一消息线程基类 |
+| 显示 | `display_host` worker | 显示后台请求 | `display_host::stop` | 待迁移统一 worker |
+| 软件联动 | `process_probe::Worker` | 存在进程触发流水线 | `stop_process_probe` | 已复用 worker，使用可停止线程 |
+| 流水线执行 | `pipeline_host` worker | 手动或边沿触发 | `pipeline_host::stop` | 保留每条流水线隔离 |
+| 程序启停 | `program_runner` worker | 页面发起启停 | `program_runner::stop` | 待迁移统一 worker |
+| 性能采样 | `metrics_host` sampler | 性能监控开启 | `metrics_host::stop` | 待迁移统一 worker |
+| 升级 | `updater` worker | 配对版启动或手动检查 | `updater::stop` | 待迁移统一 worker |
+| 截图 UIA | `snap::Daemon` | 元素识别请求 | `Daemon::stop` | 待迁移 `jthread` |
+| 托盘 | `tray` thread | 托盘初始化 | `tray::stop` | 保留线程亲和性 |
+| 声音锁 | `sound_lock` worker | 声音锁开启 | `sound_lock::stop` | 待迁移统一 worker |
+| 任务栏提示 | `taskbar_tip` worker | 功能开启 | `taskbar_tip::stop` | 待迁移统一 worker |
+| 日志 | `debug_log::AsyncWriter` | 热键钩子启用 | `stop` | `jthread`，停止时排空队列 |
+
+## 生命周期契约
+
+- `start()` 可重复调用，不能重复创建线程。
+- `stop()` 可重复调用，必须阻塞到线程退出。
+- 先禁止生产者，再请求停止、唤醒、join，最后释放结果和句柄。
+- worker 不直接持有 UI 对象，只通过消息或结果队列回投。
+- 新增线程必须同步更新本清单，并增加停止和重复启动测试。

@@ -8,6 +8,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <stop_token>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -35,7 +36,7 @@ class Worker {
     if (profiles.empty()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     if (busy_ || ready_ || stopping_) return false;
-    if (!thread_.joinable()) thread_ = std::thread([this] { run(); });
+    if (!thread_.joinable()) thread_ = std::jthread([this](std::stop_token token) { run(token); });
     profiles_ = std::move(profiles);
     busy_ = pending_ = true;
     cv_.notify_one();
@@ -55,6 +56,7 @@ class Worker {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       stopping_ = true;
+      if (thread_.joinable()) thread_.request_stop();
     }
     cv_.notify_one();
     if (thread_.joinable()) thread_.join();
@@ -65,20 +67,20 @@ class Worker {
   }
 
  private:
-  void run() {
+  void run(std::stop_token stop_token) {
     for (;;) {
       Profiles profiles;
       {
         std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait(lock, [this] { return stopping_ || pending_; });
-        if (stopping_) return;
+        cv_.wait(lock, [this, &stop_token] { return stopping_ || stop_token.stop_requested() || pending_; });
+        if (stopping_ || stop_token.stop_requested()) return;
         profiles = std::move(profiles_);
         pending_ = false;
       }
       Observations result;
       try { result = sampler_(profiles); } catch (...) { /* 读取失败不合成退出边沿。 */ }
       std::lock_guard<std::mutex> lock(mutex_);
-      if (stopping_) return;
+      if (stopping_ || stop_token.stop_requested()) return;
       result_ = std::move(result);
       ready_ = true;
       busy_ = false;
@@ -88,7 +90,7 @@ class Worker {
   Sampler sampler_;
   std::mutex mutex_;
   std::condition_variable cv_;
-  std::thread thread_;
+  std::jthread thread_;
   Profiles profiles_;
   Observations result_;
   bool busy_ = false;
