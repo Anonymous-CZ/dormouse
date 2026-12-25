@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cwchar>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <thread>
 
@@ -2421,7 +2422,9 @@ int run(GuiContext ctx) {
   const bool tray_ready = tray::start(tcbs);
 
   runtime::claim_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  std::thread cloud_thread([]() { cloud_link::cloud_worker(g_ui); });
+  std::jthread cloud_thread([](std::stop_token stop_token) {
+    cloud_link::cloud_worker(g_ui, stop_token);
+  });
 
   // 升级推送工作线程：启动后延迟数秒首查，此后每 24h 一次；手动检查另走队列。
   // 与云端链路一样，结果经 PostMessage 回到 UI 线程消费，工作线程不碰 UiState。
@@ -2563,6 +2566,7 @@ int run(GuiContext ctx) {
   if (runtime::stop_event) SetEvent(runtime::stop_event);  // 立即唤醒云端线程
   KillTimer(hwnd, kTimerUI);
   tray::stop();
+  if (cloud_thread.joinable()) cloud_thread.request_stop();
   if (cloud_thread.joinable()) cloud_thread.join();
   // 云端线程已 join，不再有人等待该事件，此时关闭是安全的（句柄只有这一份持有者）
   if (runtime::claim_event) {

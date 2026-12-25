@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <queue>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -56,7 +57,6 @@ struct TrayState {
   HWND wnd = nullptr;
   NOTIFYICONDATAW nid = {};
   HICON icon = nullptr;
-  std::thread thread;
   std::atomic<bool> running{false};
   // 图标已由托盘线程注册成功（NIM_ADD 返回真）。start() 靠它判断托盘是否可用，
   // 调用方据此决定 --tray 启动时能否真的把主窗口藏起来。
@@ -80,6 +80,9 @@ struct TrayState {
   // 注册失败原因。与 notify_queue 共用 queue_mutex（都是低频、只在 UI↔托盘线程间传一次），
   // 不为此新增锁对象 —— 锁越多越容易忘了哪把配哪把。
   std::string last_error;
+
+  // 声明在全部共享状态之后：静态析构时 jthread 先于它访问的状态销毁。
+  std::jthread thread;
 };
 
 TrayState g_state;
@@ -411,7 +414,7 @@ std::wstring to_w(const std::string& s) {
   return w;
 }
 
-void tray_thread_main() {
+void tray_thread_main(std::stop_token stop_token) {
   WNDCLASSW wc = {};
   wc.lpfnWndProc = tray_wndproc;
   wc.hInstance = GetModuleHandleW(nullptr);
@@ -461,6 +464,13 @@ void tray_thread_main() {
   // 注意：g_state.ready 已由 add_tray_icon 在NIM_ADD 成功后发布（唯一出口），
   // 这里不要再重复赋值 —— 两处各写一遍的状态迟早会漂，而漂了的表现是
   // 「start() 说托盘可用、界面上却提示没有图标」。
+
+  // stop_token -> 托盘消息循环的 WM_CLOSE。stop() 的 request_stop() 同步触发这里；
+  // 若请求早在回调注册前就已发出，stop_callback 构造时也会立刻执行同一条投递。
+  const HWND tray_wnd = g_state.wnd;
+  std::stop_callback close_on_stop(stop_token, [tray_wnd] {
+    if (tray_wnd != nullptr) PostMessageW(tray_wnd, WM_CLOSE, 0, 0);
+  });
 
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
@@ -515,7 +525,7 @@ bool start(const Callbacks& cbs) {
   g_state.cbs = cbs;
   g_state.ready = false;
   g_state.running = true;
-  g_state.thread = std::thread(tray_thread_main);
+  g_state.thread = std::jthread(tray_thread_main);
   // 等托盘线程把图标注册完（或明确失败）再返回：调用方据此决定 --tray 启动时
   // 能否藏起主窗口——托盘失败又藏窗口，进程就彻底看不见了。
   // 正常路径几十毫秒内就绪；资源管理器无响应时最多等 1.5s 后按失败处理。
@@ -526,11 +536,12 @@ bool start(const Callbacks& cbs) {
 }
 
 void stop() {
+  if (g_state.thread.joinable()) g_state.thread.request_stop();
   if (g_state.wnd) {
     PostMessageW(g_state.wnd, WM_CLOSE, 0, 0);
   }
   // 不能按 running 提前返回：托盘线程注册失败时会自行把 running 置 false 并退出，
-  // 此处若直接 return，线程对象仍是 joinable，静态析构时 std::thread 会 terminate。
+  // 此处若直接 return，线程对象仍是 joinable，静态析构时 jthread 会先 request_stop 再 join。
   if (g_state.thread.joinable()) {
     g_state.thread.join();
   }

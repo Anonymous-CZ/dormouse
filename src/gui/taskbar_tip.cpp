@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstdio>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <vector>
@@ -71,7 +72,6 @@ Hit g_hit;
 std::mutex g_forced_mutex;
 std::wstring g_forced_name;  // 非空 = 调试强制显示
 std::atomic<bool> g_running{false};
-std::atomic<bool> g_stop{false};
 // 通知区第三方托盘图标是否也弹占用（3.20.6）。UI 线程每拍写、检测线程读。
 // 与 g_running 分开：主开关关掉时整条链路都不存在（无线程、无窗口），这个是「已经跑着，
 // 但托盘图标那一类放不放行」。
@@ -82,7 +82,6 @@ std::atomic<bool> g_trace{false};
 std::mutex g_trace_mutex;
 FILE* g_trace_file = nullptr;  // 懒打开；进程退出由 CRT 收尾，不必显式 fclose
 bool g_trace_open_failed = false;
-std::thread g_thread;
 HANDLE g_wake = nullptr;
 
 // ── 提示窗状态 ──
@@ -652,7 +651,7 @@ uint32_t match_pid(const std::string& tip_name_utf8) {
 }
 
 // ── 检测线程 ──
-void worker_main() {
+void worker_main(std::stop_token stop_token) {
   // UIA 需要 COM；本线程独立初始化（主线程用的是 STA，UIA 在 MTA 下更省心）。
   const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
   IUIAutomation* automation = nullptr;
@@ -671,7 +670,7 @@ void worker_main() {
   // 只在检测线程读写，不需要锁。
   bool right_latch = false;
   POINT right_latch_pt{-1, -1};
-  while (!g_stop.load(std::memory_order_relaxed)) {
+  while (!stop_token.stop_requested()) {
     POINT pt{};
     GetCursorPos(&pt);
     const bool over = cursor_over_taskbar(pt);
@@ -1087,6 +1086,9 @@ RECT fake_button_rect() {
   return fake;
 }
 
+// 声明在全部共享状态之后：静态析构时 jthread 先于它访问的状态销毁。
+std::jthread g_thread;
+
 }  // namespace
 
 void set_enabled(bool enabled) {
@@ -1096,11 +1098,10 @@ void set_enabled(bool enabled) {
   if (!enabled && g_trace.load(std::memory_order_relaxed)) return;
   if (enabled == g_running.load(std::memory_order_relaxed)) return;
   if (!enabled) {
-    g_stop.store(true, std::memory_order_relaxed);
+    if (g_thread.joinable()) g_thread.request_stop();
     if (g_wake) SetEvent(g_wake);
     if (g_thread.joinable()) g_thread.join();
     g_running.store(false, std::memory_order_relaxed);
-    g_stop.store(false, std::memory_order_relaxed);
     hide();
     if (g.hwnd) {
       DestroyWindow(g.hwnd);
@@ -1116,9 +1117,8 @@ void set_enabled(bool enabled) {
     return;
   }
   if (!g_wake) g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  g_stop.store(false, std::memory_order_relaxed);
   g_running.store(true, std::memory_order_relaxed);
-  g_thread = std::thread(worker_main);
+  g_thread = std::jthread(worker_main);
 }
 
 bool enabled() { return g_running.load(std::memory_order_relaxed); }

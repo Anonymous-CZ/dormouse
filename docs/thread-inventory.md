@@ -15,9 +15,10 @@
 | 结束进程 | `metrics_host` kill worker | 发起结束进程 | `request_kill` / `metrics_host::stop` | `std::jthread`，退出前 join |
 | 升级 | `updater` worker | 配对版启动或手动检查 | `updater::stop_worker` | `std::jthread` + `stop_token`，下载块间检查取消 |
 | 截图 UIA | `snap::Daemon` | 元素识别请求 | `Daemon::stop` | `std::jthread` + `stop_token` |
-| 托盘 | `tray` thread | 托盘初始化 | `tray::stop` | 保留线程亲和性 |
-| 声音锁 | `sound_lock` worker | 声音锁开启 | `sound_lock::stop` | 待迁移统一 worker |
-| 任务栏提示 | `taskbar_tip` worker | 功能开启 | `taskbar_tip::stop` | 待迁移统一 worker |
+| 托盘 | `tray` thread | 托盘初始化 | `tray::stop` | `std::jthread` + `stop_token`，保留线程亲和性 |
+| 声音锁 | `sound_lock` worker | 声音锁开启 | `sound_lock::stop` | `std::jthread` + `stop_token` |
+| 任务栏提示 | `taskbar_tip` worker | 功能开启 | `taskbar_tip::stop` | `std::jthread` + `stop_token` |
+| 云控 | `window.cpp` 的 `cloud_thread` | 主窗口启动 | `cloud_thread.request_stop()` + join | `std::jthread` + `stop_token` |
 | 日志 | `debug_log::AsyncWriter` | 热键钩子启用 | `stop` | `jthread`，停止时排空队列 |
 
 ## 生命周期契约

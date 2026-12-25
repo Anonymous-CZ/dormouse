@@ -585,7 +585,7 @@ void disable() {
   if (runtime::claim_event) SetEvent(runtime::claim_event);
 }
 
-void cloud_worker(UiState& state) {
+void cloud_worker(UiState& state, std::stop_token stop_token) {
   // 自开本线程真句柄：GetCurrentThread() 的伪句柄只在持有它的线程内有效，
   // 设置页要从 UI 线程读 CPU 时间，必须拿一个可跨线程使用的真句柄。
   HANDLE handle = OpenThread(THREAD_QUERY_INFORMATION, FALSE, GetCurrentThreadId());
@@ -595,7 +595,7 @@ void cloud_worker(UiState& state) {
   g_thread_handle.store(handle, std::memory_order_release);
   int64_t last_pull_ms = 0;  // 上次走完整轮询（拉命令）的时刻
   int64_t last_push_ms = 0;  // 上次向云端同步能力状态的时刻
-  while (runtime::running.load()) {
+  while (runtime::running.load() && !stop_token.stop_requested()) {
     const int pull_sec = std::clamp(state.settings.cloud_poll_interval_sec.load(),
                                     cloud_poll_config::kMinIntervalSec, 86400);
     const int push_sec = std::clamp(state.settings.cloud_push_interval_sec.load(),
@@ -606,6 +606,7 @@ void cloud_worker(UiState& state) {
         handles[1] ? 2 : 1, handles, FALSE,
         cloud_poll_config::next_cycle_sec(pull_sec, push_sec) * 1000);
     if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) break;
+    if (stop_token.stop_requested()) break;
     const int64_t now = now_ms();
     // claim_event（能力开关刚拨动）无条件走一轮：能力状态必须即时同步，不等节拍。
     const bool claim_wake = wait == WAIT_OBJECT_0 + 1;

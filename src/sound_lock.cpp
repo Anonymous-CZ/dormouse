@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 #include <utility>
@@ -181,11 +182,10 @@ std::atomic<bool> g_level_silent{true};
 std::atomic<uint32_t> g_level_over_mask{0};
 std::atomic<float> g_level_atten_db{0.0f};
 
-std::atomic<bool> g_stop{false};
 std::atomic<bool> g_running{false};
 std::atomic<HANDLE> g_wake_event{nullptr};
 std::mutex g_thread_mutex;
-std::thread g_thread;
+std::jthread g_thread;
 
 void set_reason(const std::string& text) {
   {
@@ -334,7 +334,7 @@ struct VolumeMemory {
 
 class Engine {
  public:
-  void run();
+  void run(std::stop_token stop_token);
 
  private:
   bool open_capture(std::string& reason);
@@ -431,6 +431,8 @@ class Engine {
   int idle_passes_ = 0;  // 连续「没东西可写」的下发轮数（≥kPushIdlePassesBeforeBackoff 就退到慢节拍）
   uint32_t pass_counter_ = 0;
   int rebind_countdown_ = kRebindTicks;
+  // 所在 worker 的停止信号（start() 的 jthread 注入，run() 开头保存）。
+  std::stop_token stop_token_;
 };
 
 // ───────────────────────── 采集 ─────────────────────────
@@ -667,7 +669,7 @@ bool Engine::drain() {
   const UINT32 sane_max = static_cast<UINT32>(format_.sample_rate * 10.0f) + 1;
 
   bool got = false;
-  while (!g_stop.load()) {
+  while (!stop_token_.stop_requested()) {
     UINT32 packet = 0;
     if (FAILED(capture_->GetNextPacketSize(&packet)) || packet == 0) break;
 
@@ -1176,7 +1178,8 @@ void Engine::publish_zero() {
 
 // ───────────────────────── 主循环 ─────────────────────────
 
-void Engine::run() {
+void Engine::run(std::stop_token stop_token) {
+  stop_token_ = std::move(stop_token);
   ScopedCom com;
   wake_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   g_wake_event.store(wake_event_);
@@ -1193,7 +1196,7 @@ void Engine::run() {
     return;
   }
 
-  while (!g_stop.load()) {
+  while (!stop_token_.stop_requested()) {
     if (!g_enabled.load()) {
       // 关闭态：不采集、不压制。之前压过的一律写回基准值后再释放采集，
       // 免得「关掉声音锁」之后系统里还留着一堆半音量的会话。
@@ -1261,12 +1264,11 @@ void Engine::run() {
 void start() {
   std::lock_guard<std::mutex> lock(g_thread_mutex);
   if (g_running.load()) return;
-  g_stop.store(false);
   g_running.store(true);
   try {
-    g_thread = std::thread([] {
+    g_thread = std::jthread([](std::stop_token stop_token) {
       Engine engine;
-      engine.run();
+      engine.run(stop_token);
     });
   } catch (...) {
     // 线程创建失败（资源耗尽）：降级为「不可用」，绝不让异常冒到 UI 线程把程序带走。
@@ -1278,7 +1280,7 @@ void start() {
 void stop() {
   std::lock_guard<std::mutex> lock(g_thread_mutex);
   if (!g_running.load() && !g_thread.joinable()) return;
-  g_stop.store(true);
+  if (g_thread.joinable()) g_thread.request_stop();
   if (const HANDLE event = g_wake_event.load()) SetEvent(event);
   if (g_thread.joinable()) g_thread.join();
   g_running.store(false);

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stop_token>
 #include <windows.h>
 #include <string>
 #include "gui/ui_state.h"
@@ -9,7 +10,7 @@ namespace gui::cloud_link {
 void pair_from_clipboard(HWND owner);
 void disable();
 std::string status_text();
-void cloud_worker(UiState& state);
+void cloud_worker(UiState& state, std::stop_token stop_token);
 
 // 云端线程的资源占用采样（设置页「远程能力」的占用展示行）。
 // CPU 是该线程的累计 CPU 时间（GetThreadTimes，内核 + 用户，秒）；

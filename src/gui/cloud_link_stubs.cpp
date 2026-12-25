@@ -11,7 +11,7 @@ namespace gui::cloud_link {
 void pair_from_clipboard(HWND) {}
 void disable() {}
 std::string status_text() { return "离线模式 · 当前构建未启用远控"; }
-void cloud_worker(UiState&) {}
+void cloud_worker(UiState&, std::stop_token) {}
 
 // 能力组开关：离线构建没有远控，恒未授权、开关 no-op。
 bool paired() { return false; }
