@@ -80,6 +80,9 @@ class Scheduler {
 
   void worker_main(std::stop_token stop_token);
 
+  // 串行化 start() / stop() 的整体过程（含 join）：不允许并发 stop 还在等待时 start 又看到
+  // 旧的 running_ 状态。worker 任务本身不会取这把锁。
+  std::mutex lifecycle_mutex_;
   mutable std::mutex mutex_;
   std::condition_variable cv_;
   std::vector<Entry> tasks_;  // 按 due 找最早的一条，未按顺序存放
@@ -93,6 +96,7 @@ class Scheduler {
 inline Scheduler::~Scheduler() { stop(); }
 
 inline bool Scheduler::start() {
+  std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
   std::lock_guard<std::mutex> lock(mutex_);
   if (running_) return true;
   running_ = true;
@@ -118,7 +122,9 @@ inline TaskHandle Scheduler::post_at(Clock::time_point due, Task task) {
   if (!running_ || stopping_) return 0;
   const TaskHandle handle = next_handle_++;
   tasks_.push_back(Entry{handle, due, std::move(task)});
-  cv_.notify_one();
+  // 用 notify_all 而不是 notify_one：wait_idle() 与 worker 共用同一个 cv_，
+  // notify_one 可能把唯一的唤醒交给 wait_idle 的等待者，worker 反而继续睡着。
+  cv_.notify_all();
   return handle;
 }
 
@@ -145,6 +151,7 @@ inline bool Scheduler::cancel(TaskHandle handle) {
 }
 
 inline void Scheduler::stop() {
+  std::lock_guard<std::mutex> lifecycle_lock(lifecycle_mutex_);
   std::jthread worker;
   {
     std::lock_guard<std::mutex> lock(mutex_);

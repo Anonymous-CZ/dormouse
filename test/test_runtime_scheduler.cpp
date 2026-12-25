@@ -160,5 +160,40 @@ int main() {
     s.stop();
   }
 
+  // wait_idle 与 worker 共用一个 condition_variable：notify_one 可能把唤醒交给
+  // wait_idle 的等待者，worker 反而继续睡 —— 任务永远轮不到。多个 wait_idle 等待者
+  // 同时在场时也必须把 worker 叫醒。
+  {
+    Scheduler s;
+    CHECK(s.start(), "wait_idle contention start");
+    std::atomic<bool> stop_waiters{false};
+    std::vector<std::thread> waiters;
+    for (int i = 0; i < 4; ++i) {
+      waiters.emplace_back([&] {
+        while (!stop_waiters.load(std::memory_order_relaxed)) {
+          s.wait_idle(milliseconds(20));
+        }
+      });
+    }
+    std::this_thread::sleep_for(milliseconds(30));
+    std::atomic<int> done{0};
+    bool all_ok = true;
+    for (int round = 0; round < 20; ++round) {
+      s.submit([&] { done.fetch_add(1); });
+      const auto deadline = steady_clock::now() + milliseconds(500);
+      while (done.load() < round + 1 && steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(milliseconds(1));
+      }
+      if (done.load() < round + 1) {
+        all_ok = false;
+        break;
+      }
+    }
+    CHECK(all_ok, "wait_idle waiters cannot steal the worker wakeup");
+    stop_waiters.store(true);
+    for (auto& waiter : waiters) waiter.join();
+    s.stop();
+  }
+
   return g_fail != 0;
 }

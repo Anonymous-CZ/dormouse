@@ -191,19 +191,24 @@ void sampling_step(std::shared_ptr<metrics::Collector> collector) {
 }
 
 void start_sampling() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_running) return;
-  if (!g_sampler.start()) return;
-  g_running = true;
-  // Collector 在每次线程启动时**重新构造**：CPU 占用靠两拍增量算出来，
-  // 沿用上一次运行留下的基线会让「停止采样 10 分钟后再打开页面」的第一拍算出一个
-  // 跨了 10 分钟的假占用率。新实例的第一拍是「不可用」，界面显示 -- 才是诚实的。
-  auto collector = std::make_shared<metrics::Collector>();
-  const auto handle = g_sampler.submit([collector] { sampling_step(collector); });
-  if (handle == 0) {
-    g_running = false;
-    g_sampler.stop();
+  bool stop_scheduler = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_running) return;
+    if (!g_sampler.start()) return;
+    g_running = true;
+    // Collector 在每次线程启动时**重新构造**：CPU 占用靠两拍增量算出来，
+    // 沿用上一次运行留下的基线会让「停止采样 10 分钟后再打开页面」的第一拍算出一个
+    // 跨了 10 分钟的假占用率。新实例的第一拍是「不可用」，界面显示 -- 才是诚实的。
+    auto collector = std::make_shared<metrics::Collector>();
+    const auto handle = g_sampler.submit([collector] { sampling_step(collector); });
+    if (handle == 0) {
+      g_running = false;
+      stop_scheduler = true;
+    }
   }
+  // 不在 g_mutex 内调 scheduler.stop(): 它在等任务收尾时可能先要 g_mutex。
+  if (stop_scheduler) g_sampler.stop();
 }
 
 }  // namespace
