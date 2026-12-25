@@ -10,8 +10,13 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 
 #include "screenshot/annot.h"
+#include "screenshot/dib_math.h"
+
+static_assert(sizeof(BITMAPINFOHEADER) == screenshot::dib::kHeaderBytes,
+              "dib_math.h 的头部长度必须与 Windows BITMAPINFOHEADER 一致");
 
 namespace screenshot::image_io {
 namespace {
@@ -124,74 +129,85 @@ std::vector<uint8_t> region_to_bgra(const screenshot::Snapshot& snap,
 
 namespace {
 
-// 把一段内存装进剪贴板（GlobalAlloc + 所有权转移）。
-bool put_clipboard_block(UINT format, const void* data, std::size_t size) {
-  HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, size);
-  if (mem == nullptr) return false;
-  void* dst = ::GlobalLock(mem);
-  if (dst == nullptr) {
-    ::GlobalFree(mem);
-    return false;
+// 剪贴板全局块 RAII：SetClipboardData 成功后所有权归系统，失败时析构负责 GlobalFree。
+struct GlobalBlock {
+  HGLOBAL handle = nullptr;
+  GlobalBlock() = default;
+  explicit GlobalBlock(HGLOBAL h) : handle(h) {}
+  ~GlobalBlock() {
+    if (handle != nullptr) ::GlobalFree(handle);
   }
-  std::memcpy(dst, data, size);
-  ::GlobalUnlock(mem);
-  if (::SetClipboardData(format, mem) == nullptr) {
-    ::GlobalFree(mem);
-    return false;
+  GlobalBlock(const GlobalBlock&) = delete;
+  GlobalBlock& operator=(const GlobalBlock&) = delete;
+
+  bool put(UINT format) {
+    if (handle == nullptr) return false;
+    if (::SetClipboardData(format, handle) == nullptr) return false;
+    handle = nullptr;  // 成功后所有权归剪贴板，不能再 GlobalFree
+    return true;
   }
-  // 成功后所有权归剪贴板，不能再 GlobalFree。
-  return true;
+};
+
+void release_stream_global(IStream* stream) {
+  if (stream == nullptr) return;
+  HGLOBAL glob = nullptr;
+  const HRESULT hr = ::GetHGlobalFromStream(stream, &glob);
+  stream->Release();
+  if (SUCCEEDED(hr) && glob != nullptr) ::GlobalFree(glob);
 }
 
-// 编码一份 PNG 字节（剪贴板用的高保真格式）。
-std::vector<uint8_t> encode_png_bytes(const void* bgra, int w, int h, int pitch) {
-  std::vector<uint8_t> out;
+// 编码一份 PNG 到 HGLOBAL（剪贴板用的高保真格式）。流用 fDeleteOnRelease=FALSE，
+// 保存完把流内部的 HGLOBAL 直接交给剪贴板：不再拷进 vector 再拷进剪贴板块，
+// 4K 复制少一次整块 PNG 复制，峰值也少一份 PNG 字节。
+HGLOBAL encode_png_global(const void* bgra, int w, int h, int pitch) {
   CLSID clsid{};
-  if (!encoder_clsid(L"image/png", clsid)) return out;
+  if (!encoder_clsid(L"image/png", clsid)) return nullptr;
   Gdiplus::Bitmap bmp(w, h, pitch, PixelFormat32bppRGB,
                       const_cast<BYTE*>(static_cast<const BYTE*>(bgra)));
-  if (bmp.GetLastStatus() != Gdiplus::Ok) return out;
+  if (bmp.GetLastStatus() != Gdiplus::Ok) return nullptr;
 
   IStream* stream = nullptr;
-  if (FAILED(::CreateStreamOnHGlobal(nullptr, TRUE, &stream)) || stream == nullptr) return out;
+  if (FAILED(::CreateStreamOnHGlobal(nullptr, FALSE, &stream)) || stream == nullptr) return nullptr;
   if (bmp.Save(stream, &clsid, nullptr) != Gdiplus::Ok) {
-    stream->Release();
-    return out;
+    release_stream_global(stream);
+    return nullptr;
   }
   HGLOBAL glob = nullptr;
-  if (SUCCEEDED(::GetHGlobalFromStream(stream, &glob)) && glob != nullptr) {
-    const SIZE_T size = ::GlobalSize(glob);
-    const void* src = ::GlobalLock(glob);
-    if (src != nullptr) {
-      out.resize(static_cast<std::size_t>(size));
-      std::memcpy(out.data(), src, static_cast<std::size_t>(size));
-      ::GlobalUnlock(glob);
-    }
+  if (FAILED(::GetHGlobalFromStream(stream, &glob)) || glob == nullptr) {
+    release_stream_global(stream);
+    return nullptr;
   }
-  stream->Release();
-  return out;
+  stream->Release();  // fDeleteOnRelease=FALSE：HGLOBAL 不随流释放，所有权转给调用方
+  return glob;
 }
 
 // CF_DIB 的位必须是**自底向上**（biHeight 为正）。我们的画布是自顶向下，
-// 这里逐行倒着拷 —— 直接用负高度写进 CF_DIB 的话，粘贴到画图里会是上下颠倒的。
-std::vector<uint8_t> encode_dib_bytes(const void* bgra, int w, int h, int pitch) {
-  const std::size_t row = static_cast<std::size_t>(w) * 4u;
-  std::vector<uint8_t> out(sizeof(BITMAPINFOHEADER) + row * static_cast<std::size_t>(h));
-  auto* hdr = reinterpret_cast<BITMAPINFOHEADER*>(out.data());
-  hdr->biSize = sizeof(BITMAPINFOHEADER);
-  hdr->biWidth = w;
-  hdr->biHeight = h;
-  hdr->biPlanes = 1;
-  hdr->biBitCount = 32;
-  hdr->biCompression = BI_RGB;
-  hdr->biSizeImage = static_cast<DWORD>(row * static_cast<std::size_t>(h));
-  const auto* src = static_cast<const uint8_t*>(bgra);
-  for (int y = 0; y < h; ++y) {
-    std::memcpy(out.data() + sizeof(BITMAPINFOHEADER) +
-                    static_cast<std::size_t>(h - 1 - y) * row,
-                src + static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch), row);
+// 这里直接把头和逐行倒序的像素写进 GlobalAlloc 块 —— 不先建 vector 再拷一次。
+HGLOBAL make_dib_global(const void* bgra, int w, int h, int pitch) {
+  if (!screenshot::dib::dimensions_valid(w, h)) return nullptr;
+  const std::size_t pixels = screenshot::dib::pixel_bytes(w, h);
+  if (pixels > std::numeric_limits<DWORD>::max()) return nullptr;
+  HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, screenshot::dib::total_bytes(w, h));
+  if (mem == nullptr) return nullptr;
+  void* raw = ::GlobalLock(mem);
+  if (raw == nullptr) {
+    ::GlobalFree(mem);
+    return nullptr;
   }
-  return out;
+  BITMAPINFOHEADER hdr{};
+  hdr.biSize = sizeof(BITMAPINFOHEADER);
+  hdr.biWidth = w;
+  hdr.biHeight = h;
+  hdr.biPlanes = 1;
+  hdr.biBitCount = 32;
+  hdr.biCompression = BI_RGB;
+  hdr.biSizeImage = static_cast<DWORD>(pixels);
+  std::memcpy(raw, &hdr, sizeof(hdr));
+  screenshot::dib::copy_bgra_bottom_up(
+      static_cast<uint8_t*>(raw) + sizeof(BITMAPINFOHEADER),
+      static_cast<const uint8_t*>(bgra), w, h, pitch);
+  ::GlobalUnlock(mem);
+  return mem;
 }
 
 }  // namespace
@@ -204,18 +220,21 @@ bool copy_bgra(HWND owner, const void* bgra, int w, int h, int pitch, std::strin
   }
   // 先编码再开剪贴板：PNG 编码 4K 图要几十到一百多毫秒，占着剪贴板会让别的程序
   // 的复制操作在这期间失败（OpenClipboard 有超时）。
-  const std::vector<uint8_t> png = encode_png_bytes(bgra, w, h, pitch);
-  const std::vector<uint8_t> dib = encode_dib_bytes(bgra, w, h, pitch);
+  GlobalBlock png(encode_png_global(bgra, w, h, pitch));
+  GlobalBlock dib(make_dib_global(bgra, w, h, pitch));
+  if (png.handle == nullptr && dib.handle == nullptr) {
+    error = "生成剪贴板位图失败（内存不足？）";
+    return false;
+  }
 
   if (!::OpenClipboard(owner)) {
     error = "打开剪贴板失败（被其它程序占用）";
     return false;
   }
   ::EmptyClipboard();
-  const bool dib_ok = put_clipboard_block(CF_DIB, dib.data(), dib.size());
   const UINT png_format = ::RegisterClipboardFormatW(L"PNG");
-  const bool png_ok =
-      png.empty() ? false : put_clipboard_block(png_format, png.data(), png.size());
+  const bool dib_ok = dib.put(CF_DIB);
+  const bool png_ok = png_format != 0 && png.put(png_format);
   ::CloseClipboard();
 
   if (!dib_ok && !png_ok) {

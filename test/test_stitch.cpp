@@ -115,6 +115,9 @@ void test_start() {
   CHECK(s.sw == std::max((200 - 2 * s.x0) / st::kStrips, 1), "条宽按 8 等分");
   CHECK(s.canvas.empty(), "start() 不再按 max_rows 预分配画布（3.40.10 按需增长）");
   CHECK((s.chash.size() == static_cast<std::size_t>(s.max_rows) * st::kStrips), "画布哈希表按 max_rows 预分配");
+  CHECK(st::output_rows(s) == 0, "尚未入帧时只读输出高度为 0");
+  st::stitch_finish(s);
+  CHECK(s.rows == 0, "尚未入帧时 stitch_finish 不补零行");
 
   CHECK(!st::start(s, 16, 100), "过窄选区被拒绝（长截图没意义）");
   CHECK(!st::start(s, 100, 16), "过矮选区被拒绝");
@@ -177,6 +180,10 @@ void test_canvas_blocks_keep_addresses_and_limit() {
   std::vector<uint32_t> copied(source.size());
   s.canvas.copy_rows_to(copied.data(), 130);
   CHECK(copied == source, "跨两个块边界的输出逐像素保持一致");
+  std::vector<uint32_t> appended;
+  appended.reserve(source.size());
+  s.canvas.append_rows_to(appended, 130);
+  CHECK(appended == source, "直接追加到输出 vector 与 copy_rows_to 逐像素一致");
   s.canvas.write_rows(63, source.data(), 65);
   CHECK(std::equal(source.begin(), source.begin() + W, s.canvas.row_data(63)),
         "非块起点写入保持正确");
@@ -281,10 +288,12 @@ void test_footer_hold() {
 
   st::stitch_frame(s, p.frame(16).data());
   CHECK(s.rows == H + 16 - FOOT, "继续滚动继续只追加正文");
+  CHECK(st::output_rows(s) == H + 16, "只读输出高度包含扣住的页脚（另存为预检用）");
 
   // 结束：补上扣住的页脚。
   st::stitch_finish(s);
   CHECK(s.rows == H + 16, "stitch_finish 补上页脚（画布完整）");
+  CHECK(st::output_rows(s) == s.rows, "页脚并入后只读输出高度不再重复加尾");
 }
 
 // ───────────────────────── lost ─────────────────────────
@@ -304,6 +313,7 @@ void test_lost() {
   st::stitch_frame(s, alien.data());
   CHECK(s.lost, "跳变帧 lost 状态置位（提示用户回滚）");
   CHECK(s.rows == rows_before, "lost 帧不改动画布");
+  CHECK(st::output_rows(s) == rows_before, "lost 帧不补尾（只读输出高度等于画布行数）");
 
   // 回滚到原页面：lost 复位，继续拼接。
   st::stitch_frame(s, p.frame(0).data());
@@ -593,6 +603,67 @@ void test_max_rows() {
   CHECK(s.rows <= st::kMaxRows, "不超过全局行数上限");
   CHECK(s.canvas.size() == static_cast<std::size_t>(s.max_rows) * W,
         "到顶时按需扩容到 max_rows 封顶");
+  CHECK(st::output_rows(s) <= s.max_rows, "满行时只读输出高度不超过 max_rows");
+
+  st::State edge;
+  st::start(edge, 64, 32);
+  edge.rows = edge.max_rows;
+  edge.pos = edge.max_rows - 10;  // rest=10 < h：旧公式会把尾部补出 max_rows
+  CHECK(st::output_rows(edge) == edge.max_rows,
+        "满行边界：被扣住的页脚按 max_rows 封顶，不把输出顶出上限");
+  st::free_all(edge);
+}
+
+// 持续抓帧时调用方用同一个 vector 反复抓帧；owned 版本必须与普通指针版本输出完全一致，
+// 且每次交换后 last_frame 都要是最新帧（页脚补全 / 标注取样都靠它），调用方拿回的
+// 缓冲区保持 w*h 大小、与 last_frame 不共用内存，下一拍才能安全覆盖。
+void test_owned_frame_swap() {
+  const int W = 64, H = 48, foot = 8;
+  FooterPage p(W, 400, H, foot);
+  st::State fast, ref;
+  st::start(fast, W, H);
+  st::start(ref, W, H);
+  std::vector<uint32_t> buf = p.frame(0);
+  CHECK(st::stitch_frame_owned(fast, buf), "owned 首帧入画布");
+  CHECK(fast.last_frame == p.frame(0), "交换后 last_frame 保存首帧");
+  CHECK(buf.size() == static_cast<std::size_t>(W) * H,
+        "调用方拿回的缓冲区仍为 w*h（下一拍可直接抓帧）");
+  CHECK(buf.data() != fast.last_frame.data(), "调用方缓冲与 last_frame 不共用同一块内存");
+  st::stitch_frame(ref, p.frame(0).data());
+  for (int d = 8; d <= 64; d += 8) {
+    const std::vector<uint32_t> next = p.frame(d);
+    std::copy(next.begin(), next.end(), buf.begin());
+    CHECK(st::stitch_frame_owned(fast, buf), "owned 滚动帧返回有变化");
+    st::stitch_frame(ref, next.data());
+    CHECK(fast.last_frame == next, "每拍交换后 last_frame 是最新帧（供页脚与标注取样）");
+    CHECK(buf.size() == static_cast<std::size_t>(W) * H &&
+              buf.data() != fast.last_frame.data(),
+          "每拍交换后缓冲区尺寸不变且不别名");
+  }
+  const std::vector<uint32_t> still = p.frame(64);
+  std::copy(still.begin(), still.end(), buf.begin());
+  CHECK(!st::stitch_frame_owned(fast, buf), "owned 静止帧返回 false（与普通路径去重一致）");
+  st::stitch_frame(ref, still.data());
+  CHECK(fast.last_frame == still && ref.last_frame == still,
+        "owned 静止帧后 last_frame 仍为当前帧");
+  CHECK(fast.rows == ref.rows && fast.pos == ref.pos, "owned 路径的定位与行数与普通路径一致");
+  st::stitch_finish(fast);
+  st::stitch_finish(ref);
+  CHECK(fast.rows == ref.rows, "owned 路径的页脚补全行数一致");
+  std::vector<uint32_t> a(static_cast<std::size_t>(fast.rows) * W);
+  std::vector<uint32_t> b(static_cast<std::size_t>(ref.rows) * W);
+  fast.canvas.copy_rows_to(a.data(), fast.rows);
+  ref.canvas.copy_rows_to(b.data(), ref.rows);
+  CHECK(a == b, "owned 路径最终画布逐像素一致");
+
+  std::vector<uint32_t> wrong(1, 0);
+  CHECK(!st::stitch_frame_owned(fast, wrong), "尺寸不匹配的 owned 缓冲被拒绝");
+  st::free_all(fast);
+  st::free_all(ref);
+  CHECK(fast.last_frame.capacity() == 0 && fast.chash.capacity() == 0 &&
+            fast.fhash.capacity() == 0 && fast.phash.capacity() == 0 &&
+            fast.table.capacity() == 0 && fast.vote.capacity() == 0,
+        "free_all 用 swap 归还全部拼接辅助缓冲容量");
 }
 
 }  // namespace
@@ -617,6 +688,7 @@ int main() {
   run("test_top_fixed_detect", test_top_fixed_detect);
   run("test_side_fixed", test_side_fixed);
   run("test_max_rows", test_max_rows);
+  run("test_owned_frame_swap", test_owned_frame_swap);
 
   if (g_fail != 0) {
     std::fprintf(stderr, "\n%d check(s) FAILED\n", g_fail);

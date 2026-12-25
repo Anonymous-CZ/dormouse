@@ -1201,8 +1201,9 @@ bool build_canvas_image(std::vector<uint8_t>& out, std::string& error) {
     error = "长图为空";
     return false;
   }
-  out.resize(static_cast<std::size_t>(pitch) * static_cast<std::size_t>(h));
-  std::memcpy(out.data(), g.canvas_px, out.size());
+  // assign 直接拷入，不走 resize 的整图清零（长图标注输出最多 160MB）。
+  const std::size_t total = static_cast<std::size_t>(pitch) * static_cast<std::size_t>(h);
+  out.assign(g.canvas_px, g.canvas_px + total);
   if (!screenshot::draw_shapes_on_bgra(out.data(), w, h, pitch, canvas_context(0, 0),
                                        doc().shapes())) {
     error = "标注合成失败";
@@ -1305,7 +1306,7 @@ void finish_pin_canvas() {
   g.diag.captured = true;
   destroy_overlay();
   std::string error;
-  if (!pin_window::show_pin(buf.data(), w, h, w * 4, pos, opt, error)) {
+  if (!pin_window::show_pin_owned(std::move(buf), w, h, pos, opt, error)) {
     if (cb != nullptr) cb(ctx, false, false);
     return;
   }
@@ -1404,7 +1405,7 @@ void finish_pin() {
   const POINT pos{sel.left, sel.top};
   destroy_overlay();
   std::string error;
-  if (!pin_window::show_pin(pixels.data(), w, h, w * 4, pos, opt, error)) {
+  if (!pin_window::show_pin_owned(std::move(pixels), w, h, pos, opt, error)) {
     notify_finish(error.empty() ? "贴图失败" : error, true);
     return;
   }

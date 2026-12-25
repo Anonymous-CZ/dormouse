@@ -10,14 +10,29 @@
   `free_snapshot()`。
 - 长截图 `Session` 拥有 `frame_buf`、`thumb` 与 `stitch::State` 画布；会话结束走
   `release_pixel_buffers()`（`stitch::free_all` + swap）。
-- 一次输出操作临时拥有最终图像 `img`，复制 / 保存 / 贴图完成后随局部变量析构；贴图窗口
-  自己持有副本（`Pin::pixels`）。
+- 一次输出操作临时拥有最终图像 `img`，复制 / 保存完成后随局部变量析构；贴图窗口接管
+  这块像素缓冲（`Pin::pixels8` / `pixels32`，由 `show_pin_owned` 移入），不再复制一份。
 - 性能采样的 `Collector` 由当前调度任务用 `shared_ptr` 持有；`stop()` 先停调度器并 join，
   再清快照与云端聚合队列。
 - 升级 worker 的投递在 `g_thread_started` 为假时直接丢弃；`stop_worker()` 清队列 / 窗口
   句柄 / 待取结果，避免停后迟到回投。
 
 ## 本轮已落地
+
+- 长截图抓帧改走 `stitch_frame_owned()`：与 `State::last_frame` 交换缓冲，省掉每拍一次
+  整帧 `memcpy`；`RowCanvas` 新块不再先清零，`build_final_image()` 用 reserve + 分块追加
+  避免整图清零，标注画布输出改用 `assign` 直接拷贝。
+- 贴图 `show_pin_owned()` 接管调用方的 `uint8` / `uint32` 像素缓冲（长截图、覆盖层、
+  剪贴板三路），不再在 `Pin` 内复制整图；`Pin::bytes()` 统一两种存储。
+- 长截图「另存为」先弹对话框，选定路径后才合成最终图；模态等待期间不再持有整图。
+  标注在弹框前取快照，`g.busy` 期间低级鼠标钩子放行（不吞对话框点击、也不产生新标注），
+  避免对话框期间的状态变化混进保存图。
+- 剪贴板复制改为直接写 HGLOBAL：CF_DIB 头与倒序像素直接落块，PNG 编码流的全局块直接
+  转交剪贴板（`GlobalBlock` RAII 管失败路径），去掉 DIB/PNG 的 vector 中转与整图副本。
+- 新增 `screenshot/dib_math.h` 与 `test_dib_math`，钉死 CF_DIB 自底向上行序、pitch 与
+  总字节计算；`test_stitch` 补 owned 缓冲交换与输出追加的一致性断言。
+
+### 上一轮（3.41.9）
 
 - `screenshot::dxgi::shutdown()` 释放进程内缓存的 D3D11 设备与上下文，由
   `screenshot_host::shutdown()` 调用。
@@ -29,8 +44,11 @@
 
 ## 仍可继续优化
 
-- 长截图输出仍会：把画布整拷到 `img` → 剪贴板再建 PNG 与 CF_DIB → 贴图再拷一份
-  `Pin::pixels`。4K 时峰值可叠加多份整图；后续可加 rvalue 移动重载 / DIB 直写 /
-  `do_save_as` 不跨模态对话框持图。
-- `stitch.h` 每拍仍整帧拷贝 `last_frame`，`free_all` 的 `shrink_to_fit` 可改 swap（语义
-  等价，收益依赖实现）。
+- `grab_frame()` 仍每拍 `CreateDIBSection` 后把 DIB 像素 `memcpy` 到 `frame_buf`；
+  可考虑常驻 DIB section 或直接复用其 bits，但需同时保住 owned 交换的缓冲尺寸契约。
+- `stitch::start()` 仍为 `last_frame` 预分配并清零 `w*h`（4K 约 32MB）；首次抓帧前
+  其实可以延迟分配，但 owned 交换要求调用方与状态各有一块同尺寸缓冲。
+- 普通截图 `region_to_bgra()` 仍先分配零初始化临时缓冲再交给 GDI+ 绘制；4K 单次输出
+  可再省一次清零，但当前路径只持有一份临时图，已不是主要峰值来源。
+- `Pin` 的 GDI+ `Bitmap` 仍由 GDI+ 内部持有绘制缓存（不归我们控制）；贴图窗口的
+  `mem_bmp` 只在尺寸增长时重建，已复用。

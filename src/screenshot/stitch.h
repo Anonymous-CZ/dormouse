@@ -58,7 +58,9 @@ class RowCanvas {
     if (rows < 0 || rows > max_rows_ || width_ <= 0) return false;
     while (allocated_rows_ < rows) {
       const int count = std::min(block_rows_, max_rows_ - allocated_rows_);
-      auto block = std::make_unique<uint32_t[]>(static_cast<std::size_t>(count) * width_);
+      // 只扩容、不初始化：新块的全部已提交行都会由 write_rows 覆盖，调用方也只读
+      // [0, rows) 的已提交行。make_unique<T[]> 会先把最多 1MiB 清零再立刻覆写，纯浪费。
+      std::unique_ptr<uint32_t[]> block(new uint32_t[static_cast<std::size_t>(count) * width_]);
       blocks_.push_back(std::move(block));
       allocated_rows_ += count;
     }
@@ -91,6 +93,18 @@ class RowCanvas {
       const std::size_t pixels = static_cast<std::size_t>(n) * width_;
       std::memcpy(target, row_data(row), pixels * sizeof(uint32_t));
       target += pixels;
+      row += n;
+    }
+  }
+
+  // 追加到 vector 尾部。调用方先 reserve 后，这里不会 reallocate，也不会像 resize
+  // 那样先把整张长图清零再覆写；build_final_image 用它把分块画布直接拼进输出。
+  void append_rows_to(std::vector<uint32_t>& out, int count) const {
+    for (int row = 0; row < count;) {
+      const int n = std::min(count - row, block_rows_);
+      const std::size_t pixels = static_cast<std::size_t>(n) * width_;
+      const uint32_t* src = row_data(row);
+      out.insert(out.end(), src, src + pixels);
       row += n;
     }
   }
@@ -181,17 +195,12 @@ inline bool ensure_canvas_rows(State& st, int need_rows) {
 
 inline void free_all(State& st) {
   st.canvas.clear();
-  st.chash.clear();
-  st.chash.shrink_to_fit();
-  st.fhash.clear();
-  st.fhash.shrink_to_fit();
-  st.phash.clear();
-  st.phash.shrink_to_fit();
+  std::vector<uint32_t>().swap(st.chash);
+  std::vector<uint32_t>().swap(st.fhash);
+  std::vector<uint32_t>().swap(st.phash);
   std::vector<uint32_t>().swap(st.last_frame);
-  st.table.clear();
-  st.table.shrink_to_fit();
-  st.vote.clear();
-  st.vote.shrink_to_fit();
+  std::vector<Slot>().swap(st.table);
+  std::vector<int>().swap(st.vote);
 }
 
 // 一行的一块的哈希：两个乘法链交错（乘法重叠，流水线友好），取高 32 位。
@@ -357,68 +366,107 @@ inline void append(State& st, const uint32_t* frame, int y, int n) {
   inherit_sides(st, from_row);
 }
 
-// 放一帧。返回 true 表示画布有变化（第一帧 / 定位成功并追加）。
-// 与上一帧哈希完全相同则返回 false（页面没动，整帧跳过）。
-inline bool stitch_frame(State& st, const uint32_t* frame) {
+// stitch_frame 的实现。owned_frame 非空时，函数末尾把调用方缓冲区与 last_frame 交换，
+// 省掉每拍一次整帧 memcpy；交换后 frame 指针指向旧 last_frame，不能再读。
+inline bool stitch_frame_impl(State& st, const uint32_t* frame,
+                              std::vector<uint32_t>* owned_frame) {
   hash_frame(st, frame);
   // 先定顶部固定区再定位：本帧的投票要跳过它（见 detect_top_fixed 的注释）。
   st.head = detect_top_fixed(st);
-  st.last_frame.assign(frame, frame + static_cast<std::size_t>(st.w) * st.h);
+  bool changed = true;
   if (st.first) {
     st.first = false;
     append(st, frame, 0, st.h);
-    std::swap(st.fhash, st.phash); // 与后续分支一致：首帧也要交换，否则
-    return true;                   // 第二帧拿去重时比的是全 0 的 phash
-  }
-  {
+    // 与后续分支一致：首帧也要交换，否则第二帧拿去重时比的是全 0 的 phash
+    std::swap(st.fhash, st.phash);
+  } else {
     const bool same = std::equal(st.fhash.begin(), st.fhash.end(), st.phash.begin());
-    if (same) return false;
-  }
-  int at = 0;
-  st.lost = !place(st, &at);
-  if (st.lost) {
-    // 全画布重定位（3.33.6）：lost 的典型场景是「一拍内页面走过一屏」，此后 place() 只在
-    // pos±h 的窗口里找，用户往回滚一点点就落在窗口外，于是永远接不上、只能一路滚回去找。
-    // 这里在整个画布上再找一次：找到就把视口挪过去（画布不动），继续正常拼接。
-    int wide = 0;
-    if (place_window(st, 0, st.rows, &wide)) {
-      st.lost = false;
-      at = wide;
+    if (same) {
+      changed = false;
+    } else {
+      int at = 0;
+      st.lost = !place(st, &at);
+      if (st.lost) {
+        // 全画布重定位（3.33.6）：lost 的典型场景是「一拍内页面走过一屏」，此后 place() 只在
+        // pos±h 的窗口里找，用户往回滚一点点就落在窗口外，于是永远接不上、只能一路滚回去找。
+        // 这里在整个画布上再找一次：找到就把视口挪过去（画布不动），继续正常拼接。
+        int wide = 0;
+        if (place_window(st, 0, st.rows, &wide)) {
+          st.lost = false;
+          at = wide;
+        }
+      }
+      if (!st.lost && at != st.pos) {
+        // 页脚扣留：底部与上一帧相同的行（页脚不随页面移动），先扣住不追加。
+        int foot = 0;
+        while (foot < st.h / 2 &&
+               std::memcmp(st.fhash.data() + static_cast<std::size_t>(st.h - 1 - foot) * kStrips,
+                           st.phash.data() + static_cast<std::size_t>(st.h - 1 - foot) * kStrips,
+                           kStrips * sizeof(uint32_t)) == 0) {
+          ++foot;
+        }
+        const int keep = st.pos + st.h - foot;
+        if (foot > 0 && st.rows > keep && st.rows <= st.pos + st.h && keep > 0) {
+          // 上一轮把页脚当正文追加了：回滚。
+          st.rows = keep;
+        }
+        st.pos = at;
+        // 追加起点两个钳制：
+        //   · rows - at：帧顶之前的行画布已有（往回滚时是负数 = 帧顶还在画布下方，不追加）；
+        //   · st.head：帧顶固定区（表头）在画布顶部已经有一份，再追加就是长图中间的重复块。
+        const int to = st.h - foot;
+        int from = st.rows - at;
+        if (from >= 0 && from < st.head) from = st.head;
+        if (from >= 0 && to > from) append(st, frame, from, to - from);
+      }
+      std::swap(st.fhash, st.phash);
     }
   }
-  if (!st.lost && at != st.pos) {
-    // 页脚扣留：底部与上一帧相同的行（页脚不随页面移动），先扣住不追加。
-    int foot = 0;
-    while (foot < st.h / 2 &&
-           std::memcmp(st.fhash.data() + static_cast<std::size_t>(st.h - 1 - foot) * kStrips,
-                       st.phash.data() + static_cast<std::size_t>(st.h - 1 - foot) * kStrips,
-                       kStrips * sizeof(uint32_t)) == 0) {
-      ++foot;
-    }
-    const int keep = st.pos + st.h - foot;
-    if (foot > 0 && st.rows > keep && st.rows <= st.pos + st.h && keep > 0) {
-      // 上一轮把页脚当正文追加了：回滚。
-      st.rows = keep;
-    }
-    st.pos = at;
-    // 追加起点两个钳制：
-    //   · rows - at：帧顶之前的行画布已有（往回滚时是负数 = 帧顶还在画布下方，不追加）；
-    //   · st.head：帧顶固定区（表头）在画布顶部已经有一份，再追加就是长图中间的重复块。
-    const int to = st.h - foot;
-    int from = st.rows - at;
-    if (from >= 0 && from < st.head) from = st.head;
-    if (from >= 0 && to > from) append(st, frame, from, to - from);
+  if (owned_frame != nullptr) {
+    st.last_frame.swap(*owned_frame);
+  } else {
+    st.last_frame.assign(frame, frame + static_cast<std::size_t>(st.w) * st.h);
   }
-  std::swap(st.fhash, st.phash);
-  return true;
+  return changed;
+}
+
+// 放一帧。返回 true 表示画布有变化（第一帧 / 定位成功并追加）。
+// 与上一帧哈希完全相同则返回 false（页面没动，整帧跳过）。
+inline bool stitch_frame(State& st, const uint32_t* frame) {
+  return stitch_frame_impl(st, frame, nullptr);
+}
+
+// 零拷贝版本：frame 必须恰好是 w*h 个 BGRA 像素。函数返回后它与 st.last_frame
+// 交换了底层存储，调用方拿回的旧缓冲可直接作为下一拍的抓帧目标（尺寸不变）。
+// 适合持续抓帧会话；不会减少峰值（本来就需要最近一帧），但省掉每拍整帧 memcpy。
+inline bool stitch_frame_owned(State& st, std::vector<uint32_t>& frame) {
+  if (st.w <= 0 || st.h <= 0 ||
+      frame.size() != static_cast<std::size_t>(st.w) * static_cast<std::size_t>(st.h)) {
+    return false;
+  }
+  return stitch_frame_impl(st, frame.data(), &frame);
 }
 
 // 结束：把扣住的页脚补上（最后一帧在画布下方还有 h-rest 行）。
 inline void stitch_finish(State& st) {
+  if (st.rows <= 0) return;
   const int rest = st.rows - st.pos;
   if (!st.lost && rest >= 0 && rest < st.h) {
     append(st, st.last_frame.data(), rest, st.h - rest);
   }
+}
+
+// 只读输出高度：画布已提交行 + 仍被扣住的页脚（stitch_finish 的只读等价）。
+// 另存为前用它预检行数，避免先分配整图再弹模态对话框。lost / 空画布不补尾；
+// 满行时尾部同样按 max_rows 封顶，不能比画布上限多出半屏。
+inline int output_rows(const State& st) {
+  if (st.rows <= 0) return 0;
+  const int rest = st.rows - st.pos;
+  if (!st.lost && rest >= 0 && rest < st.h) {
+    const int room = std::max(0, st.max_rows - st.rows);
+    return st.rows + std::min(st.h - rest, room);
+  }
+  return st.rows;
 }
 
 // 注意：不提供「把页脚并入画布」的接口。页脚不属于画布的增长序列 —— 一旦并入，

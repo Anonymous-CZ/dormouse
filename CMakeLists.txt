@@ -1310,6 +1310,19 @@ else()
   target_compile_options(test_stitch PRIVATE -O2 -Wall -static)
 endif()
 
+# CF_DIB 剪贴板布局单测（3.41.x）：src/screenshot/dib_math.h 不依赖 windows.h。
+# 防 CF_DIB 上下颠倒、行距错位、总字节少算；这些错粘到画图/Word 才暴露。
+add_executable(test_dib_math
+  test/test_dib_math.cpp
+)
+target_include_directories(test_dib_math PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_dib_math PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_dib_math PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_dib_math PRIVATE -O2 -Wall -static)
+endif()
+
 # 标注编辑纯逻辑单测（3.23.0）：src/gui/annot_math.h 不依赖 windows.h / gdiplus。
 # 撤销栈、命中的顶层优先、序号自增、画笔轨迹的点到线段距离都在这里钉死 ——
 # 这些语义若混进 GDI+ 绘制函数就再也测不了。
@@ -1448,6 +1461,7 @@ if(BUILD_TESTING)
   add_test(NAME test_screenshot_math COMMAND test_screenshot_math)
   add_test(NAME test_screenshot_naming COMMAND test_screenshot_naming)
   add_test(NAME test_stitch COMMAND test_stitch)
+  add_test(NAME test_dib_math COMMAND test_dib_math)
   add_test(NAME test_annot_math COMMAND test_annot_math)
   add_test(NAME test_shot_toolbar COMMAND test_shot_toolbar)
   add_test(NAME test_home_presets COMMAND test_home_presets)

@@ -26,7 +26,11 @@ constexpr int kMaxZoomPercent = 400;
 struct Pin {
   HWND hwnd = nullptr;
   int index = 0;
-  std::vector<uint8_t> pixels;  // 自顶向下 BGRA（原图，不随缩放变化）
+  // 自顶向下 BGRA（原图，不随缩放变化）。两条所有权路径二选一：
+  // pixels8 来自普通复制 / 剪贴板字节缓冲，pixels32 来自长截图的 uint32 输出；
+  // 接管调用方缓冲区后不再整图复制一份。
+  std::vector<uint8_t> pixels8;
+  std::vector<uint32_t> pixels32;
   int w = 0;
   int h = 0;
   int zoom_percent = 100;
@@ -42,6 +46,13 @@ struct Pin {
   HBITMAP mem_bmp = nullptr;
   int mem_w = 0;
   int mem_h = 0;
+
+  uint8_t* bytes() {
+    return !pixels8.empty() ? pixels8.data() : reinterpret_cast<uint8_t*>(pixels32.data());
+  }
+  const uint8_t* bytes() const {
+    return !pixels8.empty() ? pixels8.data() : reinterpret_cast<const uint8_t*>(pixels32.data());
+  }
 };
 
 std::vector<Pin*> g_pins;
@@ -188,7 +199,7 @@ void show_menu(Pin* pin) {
     switch (slot) {
       case kPinSlotCopy: {
         std::string error;
-        screenshot::image_io::copy_bgra(target->hwnd, target->pixels.data(), target->w, target->h,
+        screenshot::image_io::copy_bgra(target->hwnd, target->bytes(), target->w, target->h,
                                         target->w * 4, error);
         break;
       }
@@ -200,7 +211,7 @@ void show_menu(Pin* pin) {
             target->hwnd, suggested, screenshot::image_io::Format::Png);
         if (!path.empty()) {
           std::string error;
-          screenshot::image_io::save_bgra(path, target->pixels.data(), target->w, target->h,
+          screenshot::image_io::save_bgra(path, target->bytes(), target->w, target->h,
                                           target->w * 4, screenshot::image_io::Format::Png, 90,
                                           error);
         }
@@ -365,15 +376,7 @@ bool ensure_class() {
   return true;
 }
 
-}  // namespace
-
-bool show_pin(const void* bgra, int w, int h, int pitch, POINT screen_pos, const Options& opt,
-              std::string& error) {
-  error.clear();
-  if (bgra == nullptr || w <= 0 || h <= 0 || pitch < w * 4) {
-    error = "位图参数非法";
-    return false;
-  }
+bool pin_slot_available(std::string& error) {
   if (!ensure_class()) {
     error = "注册贴图窗口类失败";
     return false;
@@ -382,19 +385,17 @@ bool show_pin(const void* bgra, int w, int h, int pitch, POINT screen_pos, const
     error = "贴图数量已达上限（32 张）";
     return false;
   }
+  return true;
+}
 
-  auto pin = std::make_unique<Pin>();
+// 接管已经填好像素的 Pin 并建窗。像素存储由调用方按字节或 uint32 向量准备好，
+// 这里不再复制；失败时 unique_ptr 负责释放。
+bool create_pin(std::unique_ptr<Pin> pin, int w, int h, POINT screen_pos, const Options& opt,
+                std::string& error) {
   pin->w = w;
   pin->h = h;
-  pin->pixels.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u);
-  for (int y = 0; y < h; ++y) {
-    std::memcpy(pin->pixels.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u,
-                static_cast<const uint8_t*>(bgra) +
-                    static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch),
-                static_cast<std::size_t>(w) * 4u);
-  }
   pin->bitmap = std::make_unique<Gdiplus::Bitmap>(w, h, w * 4, PixelFormat32bppRGB,
-                                                  pin->pixels.data());
+                                                  pin->bytes());
   if (pin->bitmap->GetLastStatus() != Gdiplus::Ok) {
     error = "创建贴图位图失败";
     return false;
@@ -441,6 +442,56 @@ bool show_pin(const void* bgra, int w, int h, int pitch, POINT screen_pos, const
   if (pin->hover) track_mouse_leave(hwnd);  // 已经在上面了，同样要能收到「离开」
   g_pins.push_back(pin.release());
   return true;
+}
+
+}  // namespace
+
+bool show_pin(const void* bgra, int w, int h, int pitch, POINT screen_pos, const Options& opt,
+              std::string& error) {
+  error.clear();
+  if (bgra == nullptr || w <= 0 || h <= 0 || pitch < w * 4) {
+    error = "位图参数非法";
+    return false;
+  }
+  if (!pin_slot_available(error)) return false;
+
+  auto pin = std::make_unique<Pin>();
+  pin->pixels8.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u);
+  for (int y = 0; y < h; ++y) {
+    std::memcpy(pin->pixels8.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4u,
+                static_cast<const uint8_t*>(bgra) +
+                    static_cast<std::size_t>(y) * static_cast<std::size_t>(pitch),
+                static_cast<std::size_t>(w) * 4u);
+  }
+  return create_pin(std::move(pin), w, h, screen_pos, opt, error);
+}
+
+bool show_pin_owned(std::vector<uint8_t>&& pixels, int w, int h, POINT screen_pos,
+                    const Options& opt, std::string& error) {
+  error.clear();
+  if (w <= 0 || h <= 0 ||
+      pixels.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u) {
+    error = "位图参数非法";
+    return false;
+  }
+  if (!pin_slot_available(error)) return false;
+  auto pin = std::make_unique<Pin>();
+  pin->pixels8 = std::move(pixels);
+  return create_pin(std::move(pin), w, h, screen_pos, opt, error);
+}
+
+bool show_pin_owned(std::vector<uint32_t>&& pixels, int w, int h, POINT screen_pos,
+                    const Options& opt, std::string& error) {
+  error.clear();
+  if (w <= 0 || h <= 0 ||
+      pixels.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h)) {
+    error = "位图参数非法";
+    return false;
+  }
+  if (!pin_slot_available(error)) return false;
+  auto pin = std::make_unique<Pin>();
+  pin->pixels32 = std::move(pixels);
+  return create_pin(std::move(pin), w, h, screen_pos, opt, error);
 }
 
 bool show_pin_from_clipboard(POINT screen_pos, const Options& opt, std::string& error) {
@@ -542,7 +593,7 @@ bool show_pin_from_clipboard(POINT screen_pos, const Options& opt, std::string& 
     error = "剪贴板里没有图片";
     return false;
   }
-  return show_pin(pixels.data(), w, h, w * 4, screen_pos, opt, error);
+  return show_pin_owned(std::move(pixels), w, h, screen_pos, opt, error);
 }
 
 void toggle_all_visible() {

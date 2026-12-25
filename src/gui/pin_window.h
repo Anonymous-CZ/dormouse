@@ -4,7 +4,8 @@
 // 不做 DirectComposition / 逐窗口的 GPU 纹理。理由与覆盖层一致 —— 本工程只有 GDI+，
 // 而贴图的交互频率（拖动、滚轮缩放）远低于截图覆盖层的拖框，双缓冲完全够用。
 //
-// 生命周期：本模块**自己持有**图片副本（调用方的 Snapshot 一关就释放了）。
+// 生命周期：本模块自己持有像素缓冲（调用方的 Snapshot 一关就释放了）：普通入口复制
+// 一份，`show_pin_owned` 直接接管调用方移入的缓冲，两种路径都不依赖外部内存存活。
 // teardown() 必须在 GdiplusShutdown 之前调用（每个贴图窗口都持有 GDI+ Bitmap）。
 //
 // 交互（与 sniplite 一致，用户换工具不必重学）：
@@ -22,8 +23,9 @@
 //
 // z 序（3.23.12）：topmost=false 的贴图只是普通窗口，本模块建完就显式抬到非置顶带的最上层
 // （HWND_TOP），但它**仍然会被随后被激活的窗口压住**，所以调用方必须守顺序：**先关掉截图
-// 覆盖层，再调 show_pin**。覆盖层是 TOPMOST 全屏窗口，「关闭恒置顶」时若贴图先建好，覆盖层
-// 销毁那一刻 Windows 会把原来的前台窗口重新激活并抬到非置顶带最上层，正好盖在贴图上 ——
+// 覆盖层，再调 show_pin / show_pin_owned**。覆盖层是 TOPMOST 全屏窗口，「关闭恒置顶」时
+// 若贴图先建好，覆盖层销毁那一刻 Windows 会把原来的前台窗口重新激活并抬到非置顶带
+// 最上层，正好盖在贴图上 ——
 // 表现就是「贴图消失」（其实藏在刚被激活的窗口后面）。恒置顶开着时贴图在 TOPMOST 带，永远
 // 压得住，所以这个顺序问题只在关掉恒置顶后才暴露。见 screenshot_overlay.cpp 的 finish_pin。
 #pragma once
@@ -39,6 +41,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace gui::pin_window {
 
@@ -52,6 +55,15 @@ struct Options {
 // screen_pos 是新窗口左上角的屏幕坐标；坐标会夹进虚屏，保证不会开到屏幕外。
 bool show_pin(const void* bgra, int w, int h, int pitch, POINT screen_pos, const Options& opt,
               std::string& error);
+
+// 接管一块已经按 w*4 行距排好的 BGRA 字节缓冲（w*h*4 字节），不再复制整图。
+// 供覆盖层 / 剪贴板等本来就用字节 vector 的调用方使用；尺寸不匹配时拒绝并返回 false。
+bool show_pin_owned(std::vector<uint8_t>&& pixels, int w, int h, POINT screen_pos,
+                    const Options& opt, std::string& error);
+
+// 接管长截图的 uint32 BGRA 输出（恰好 w*h 个像素），避免贴图时再复制整张长图。
+bool show_pin_owned(std::vector<uint32_t>&& pixels, int w, int h, POINT screen_pos,
+                    const Options& opt, std::string& error);
 
 // 从剪贴板取图（CF_DIB / 注册的 PNG）贴一张。热键「贴图」用这条路。
 // 剪贴板里是文字时返回 false（本工程不做「贴文字」，那不是截图工具的职责）。

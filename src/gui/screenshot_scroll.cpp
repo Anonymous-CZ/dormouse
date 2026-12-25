@@ -131,7 +131,9 @@ struct Session {
   HWND view = nullptr;
   HHOOK mouse_hook = nullptr;  // 会话期间的低级鼠标钩子（只为右键取消，见 create_windows）
   screenshot::stitch::State st{};
-  std::vector<uint32_t> frame_buf;  // 最近一帧（w*h BGRA）
+  // 下一拍抓帧缓冲（w*h BGRA）：tick 里与 st.last_frame 交换，最新一帧始终在
+  // st.last_frame；这样省掉每拍整帧 memcpy，绘图取样也必须读 st.last_frame。
+  std::vector<uint32_t> frame_buf;
   std::vector<uint32_t> thumb;      // 缩略图（tw × trows，0x00RRGGBB）
   int tw = 0;
   int trows = 0;
@@ -494,7 +496,8 @@ void redraw_annot() {
     gfx.TranslateTransform(0.0f, -static_cast<float>(g.st.pos));
 
     screenshot::RenderContext rc;
-    rc.desktop = reinterpret_cast<const uint8_t*>(g.frame_buf.data());
+    // 当前帧在 st.last_frame（owned 交换后 frame_buf 只是下一拍的抓帧缓冲）。
+    rc.desktop = reinterpret_cast<const uint8_t*>(g.st.last_frame.data());
     rc.desktop_pitch = g.w * 4;
     rc.vx = 0;
     rc.vy = -g.st.pos;  // 取样点 = 画布坐标 + (vx,vy) = 屏幕坐标，正好落在当前帧上
@@ -505,7 +508,7 @@ void redraw_annot() {
     const int top = g.st.pos;
     const int bottom = g.st.pos + g.h;
     for (const am::Shape& s : g.doc.shapes()) {
-      // 视口外的标注不画：马赛克 / 放大标注还会从 frame_buf 取样，越界只能取到黑。
+      // 视口外的标注不画：马赛克 / 放大标注还会从 st.last_frame 取样，越界只能取到黑。
       if (s.rect.y >= bottom || s.rect.bottom() <= top) continue;
       screenshot::draw_shape(&gfx, rc, s, false);
     }
@@ -610,7 +613,7 @@ void redraw_draft() {
     // 草稿存的是画布坐标：平移到窗口局部（-x0, -(y0 + top)）。
     gfx.TranslateTransform(-static_cast<float>(x0), -static_cast<float>(y0 + top));
     screenshot::RenderContext rc;
-    rc.desktop = reinterpret_cast<const uint8_t*>(g.frame_buf.data());
+    rc.desktop = reinterpret_cast<const uint8_t*>(g.st.last_frame.data());
     rc.desktop_pitch = g.w * 4;
     rc.vx = 0;
     rc.vy = -top;  // 取样点 = 画布坐标 + (0,-top) = 选区局部
@@ -710,7 +713,7 @@ void begin_annot_text(POINT canvas_pt) {
 void annot_down(int sx, int sy) {
   // lost 只表示当前页面帧暂时无法更新，画布中已经拼好的内容和标注仍然可编辑。
   // 这里拒绝输入会让文字工具和所有图形工具在一次丢帧后永久失效。
-  if (!g.on || g.st.rows <= 0 || g.annot_tool < 0) {
+  if (!g.on || g.busy || g.st.rows <= 0 || g.annot_tool < 0) {
     g.annot_active = false;
     return;
   }
@@ -753,6 +756,12 @@ void annot_down(int sx, int sy) {
 
 void annot_move(int sx, int sy) {
   if (!g.annot_active) return;
+  if (g.busy) {
+    g.annot_active = false;
+    g.annot_draft = am::Shape{};
+    hide_draft();
+    return;
+  }
   const POINT pt = canvas_point(sx, sy);
   if (am::is_drag_tool(g.annot_draft.tool)) {
     g.annot_draft.pts.push_back(am::PointI{pt.x, pt.y});
@@ -772,6 +781,12 @@ void annot_move(int sx, int sy) {
 
 void annot_up(int sx, int sy) {
   if (!g.annot_active) return;
+  if (g.busy) {
+    g.annot_active = false;
+    g.annot_draft = am::Shape{};
+    hide_draft();
+    return;
+  }
   const POINT pt = canvas_point(sx, sy);
   if (am::is_drag_tool(g.annot_draft.tool)) {
     g.annot_draft.pts.push_back(am::PointI{pt.x, pt.y});
@@ -828,7 +843,9 @@ void tick() {
   const int rows_before = g.st.rows;
   const int pos_before = g.st.pos;
   const bool lost_before = g.st.lost;
-  const bool changed = screenshot::stitch::stitch_frame(g.st, g.frame_buf.data());
+  // owned 版本把本拍抓帧缓冲与 st.last_frame 交换，省掉每拍一次整帧 memcpy；
+  // 交换后 frame_buf 拿回旧帧缓冲，下一拍 grab_frame 直接覆盖。
+  const bool changed = screenshot::stitch::stitch_frame_owned(g.st, g.frame_buf);
 
   // 采样节奏（3.33.6）：丢帧的根因是「一拍内页面走过一屏」，采样越稀越容易踩中。
   // 丢帧、或这一拍位移已经接近半屏，就切 10ms 快档若干拍 —— 既降低丢帧概率，也让
@@ -895,7 +912,8 @@ void tick() {
 // 留下一块「已拼接 N 行」的提示条和一个缩略图条，永久不被回收。
 void release_pixel_buffers() {
   screenshot::stitch::free_all(g.st);
-  // 会话已结束，最近一帧与缩略图也要归还；4K 的 frame_buf 一份就约 32MiB。
+  // 会话已结束：最新帧随 free_all 释放，这里归还下一拍抓帧缓冲与缩略图；
+  // 4K 的 frame_buf 一份就约 32MiB。
   std::vector<uint32_t>().swap(g.frame_buf);
   std::vector<uint32_t>().swap(g.thumb);
 }
@@ -904,28 +922,41 @@ void finish_session() {
   if (g.frame != nullptr && ::IsWindow(g.frame)) ::DestroyWindow(g.frame);
 }
 
-// 画布 + 被扣住的页脚 = 用户看到的最终长图（stitch_finish 的只读版本）。
-bool build_final_image(std::vector<uint32_t>& out, int* out_rows) {
+// 最终长图的行数（画布 + 被扣住的页脚），不分配整图。用于另存为前预检、
+// 避免模态对话框打开期间一直持有最多 160MB 的最终图像。
+bool final_image_rows(int* out_rows) {
   const int w = g.w;
   if (w <= 0 || g.st.rows <= 0 || g.st.canvas.empty()) return false;
-  const int rest = g.st.rows - g.st.pos;
-  const bool tail = !g.st.lost && rest >= 0 && rest < g.h;
-  const int extra = tail ? (g.h - rest) : 0;
-  const int rows = g.st.rows + extra;
-  out.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(rows));
+  const int rows = screenshot::stitch::output_rows(g.st);
+  if (out_rows != nullptr) *out_rows = rows;
+  return true;
+}
+
+// 画布 + 被扣住的页脚 = 用户看到的最终长图（stitch_finish 的只读版本）。
+bool build_final_image(std::vector<uint32_t>& out, int* out_rows) {
+  int rows = 0;
+  if (!final_image_rows(&rows)) return false;
+  const int w = g.w;
   const std::size_t pitch = static_cast<std::size_t>(w);
-  g.st.canvas.copy_rows_to(out.data(), g.st.rows);
+  const std::size_t total = pitch * static_cast<std::size_t>(rows);
+  // reserve + insert 直接写入，不经过 resize 的整图清零；append_rows_to 按块搬运。
+  out.clear();
+  out.reserve(total);
+  g.st.canvas.append_rows_to(out, g.st.rows);
+  const int extra = rows - g.st.rows;
   if (extra > 0) {
-    std::memcpy(out.data() + pitch * g.st.rows, g.st.last_frame.data() + pitch * rest,
-                pitch * extra * sizeof(uint32_t));
+    const int rest = g.st.rows - g.st.pos;
+    const uint32_t* tail = g.st.last_frame.data() + pitch * static_cast<std::size_t>(rest);
+    out.insert(out.end(), tail, tail + pitch * static_cast<std::size_t>(extra));
   }
+  if (out.size() != total) return false;
   if (out_rows != nullptr) *out_rows = rows;
   return true;
 }
 
 // 只拼了一帧就算「没内容」：与 begin() 的 32×32 下限同一个口径，输出没有意义。
-bool final_image_ready(std::vector<uint32_t>& img, int* rows) {
-  if (!build_final_image(img, rows)) return false;
+bool final_image_ready_rows(int* rows) {
+  if (!final_image_rows(rows)) return false;
   if (*rows <= g.h) {
     gui::toast_queue().push("长截图内容太少，再滚一点再输出", Tone::Neutral);
     return false;
@@ -933,11 +964,17 @@ bool final_image_ready(std::vector<uint32_t>& img, int* rows) {
   return true;
 }
 
+bool final_image_ready(std::vector<uint32_t>& img, int* rows) {
+  if (!final_image_ready_rows(rows)) return false;
+  return build_final_image(img, rows);
+}
+
 // 把长图上已做的标注直接合进最终输出（3.34.0）：用户标注过再按复制 / 保存 / 贴图，
 // 拿到的就是带标注的图，不必再进一次编辑器。标注坐标就是画布行坐标，pitch 与
 // build_final_image 的 w*4 一致；马赛克 / 放大标注从这里取样（desktop = img 自身）。
-void compose_annotations(std::vector<uint32_t>& img, int w, int rows) {
-  if (g.doc.shapes().empty() || w <= 0 || rows <= 0) return;
+void compose_annotations(std::vector<uint32_t>& img, int w, int rows,
+                         const std::vector<am::Shape>& shapes) {
+  if (shapes.empty() || w <= 0 || rows <= 0) return;
   screenshot::RenderContext rc;
   rc.desktop = reinterpret_cast<const uint8_t*>(img.data());
   rc.desktop_pitch = w * 4;
@@ -946,7 +983,7 @@ void compose_annotations(std::vector<uint32_t>& img, int w, int rows) {
   rc.vw = w;
   rc.vh = rows;
   rc.dpi = 96;
-  screenshot::draw_shapes_on_bgra(img.data(), w, rows, w * 4, rc, g.doc.shapes());
+  screenshot::draw_shapes_on_bgra(img.data(), w, rows, w * 4, rc, shapes);
 }
 
 void do_copy() {
@@ -959,7 +996,7 @@ void do_copy() {
     return;
   }
   const int w = g.w;
-  compose_annotations(img, w, rows);
+  compose_annotations(img, w, rows, g.doc.shapes());
   std::string copy_error;
   const bool copied =
       screenshot::image_io::copy_bgra(nullptr, img.data(), w, rows, w * 4, copy_error);
@@ -1055,11 +1092,12 @@ struct ModalPause {
 
 void do_save_as() {
   if (!g.on || g.busy) return;
-  std::vector<uint32_t> img;
   int rows = 0;
-  if (!final_image_ready(img, &rows)) return;
+  if (!final_image_ready_rows(&rows)) return;
   const int w = g.w;
-  compose_annotations(img, w, rows);
+  // 标注快照在对话框前取好：模态期间焦点切换可能提交文字编辑 / 队列里可能残留输入，
+  // 保存图必须与用户按下「另存为」那一刻看到的内容一致（旧实现先合成也是这个结果）。
+  const std::vector<am::Shape> shapes = g.doc.shapes();
   std::wstring dir = g.opt.save_dir;
   if (dir.empty()) dir = screenshot::image_io::pictures_dir();
   const std::wstring suggested =
@@ -1072,8 +1110,16 @@ void do_save_as() {
     ModalPause pause;
     path = screenshot::image_io::ask_save_path(g.frame, suggested, g.opt.format);
     if (!path.empty()) {
-      saved = screenshot::image_io::save_bgra(path, img.data(), w, rows, w * 4, g.opt.format,
-                                              g.opt.jpeg_quality, error);
+      // 对话框返回后才合成整图：模态等待期间不再把最多 160MB 的最终图抱在手里。
+      // ModalPause 已停抓帧，画布不会变；标注用上面取好的快照。
+      std::vector<uint32_t> img;
+      if (build_final_image(img, &rows)) {
+        compose_annotations(img, w, rows, shapes);
+        saved = screenshot::image_io::save_bgra(path, img.data(), w, rows, w * 4, g.opt.format,
+                                                g.opt.jpeg_quality, error);
+      } else {
+        error = "长图为空";
+      }
     }
     g.busy = false;
   }
@@ -1092,7 +1138,7 @@ void do_pin() {
   int rows = 0;
   if (!final_image_ready(img, &rows)) return;
   const int w = g.w;
-  compose_annotations(img, w, rows);
+  compose_annotations(img, w, rows, g.doc.shapes());
   const POINT at{g.sel.left, g.sel.top};  // 贴图落在选区原位（finish_session 之后 g.sel 还在，但不依赖它）
   gui::pin_window::Options po;
   po.topmost = g.opt.pin_top;
@@ -1101,7 +1147,7 @@ void do_pin() {
   // 它销毁时的激活变化会把先建好的贴图压到下面。
   finish_session();
   std::string error;
-  if (!gui::pin_window::show_pin(img.data(), w, rows, w * 4, at, po, error)) {
+  if (!gui::pin_window::show_pin_owned(std::move(img), w, rows, at, po, error)) {
     gui::toast_queue().push("贴图失败：" + error, Tone::Danger);
   }
 }
@@ -1682,6 +1728,7 @@ void jump_tick() {
 // 稍有偏差、或按下与抬起之间鼠标动了一格，整次点击就被丢掉 —— 用户看到的是
 // 「点了没反应」。工具条没有「按住后拖出取消」的需求，按下即触发更稳。
 void bar_click_at(float px, float py) {
+  if (g.busy) return;
   for (const Session::BarItem& item : g.bar_items) {
     if (!item.rect.contains(px, py)) continue;
     debug_log::append(L"screenshot.log",
@@ -1739,6 +1786,9 @@ LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
   if (code != HC_ACTION) return ::CallNextHookEx(nullptr, code, wp, lp);
   HWND frame = g.frame;
   if (frame == nullptr || !::IsWindow(frame)) return ::CallNextHookEx(nullptr, code, wp, lp);
+  // 输出动作 / 另存为模态对话框期间不拦截任何鼠标：否则选区内的点击会被标注钩子吞掉，
+  // 对话框点不到；更糟的是这些点击还会被投递成新标注，对话框返回后混进刚合成的保存图。
+  if (g.busy) return ::CallNextHookEx(nullptr, code, wp, lp);
 
   if (wp == WM_RBUTTONDOWN || wp == WM_RBUTTONUP) {
     if (wp == WM_RBUTTONUP) ::PostMessageW(frame, kMsgScrollCancel, 0, 0);
@@ -1921,6 +1971,7 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (h == g.frame) {
     switch (m) {
       case WM_HOTKEY:
+        if (g.busy) return 0;  // 输出 / 模态对话框期间忽略队列里迟到的热键
         // 与覆盖层同一张表：Enter / Ctrl+C = 复制，Ctrl+S = 另存为，Ctrl+T / Ctrl+P = 贴图，
         // Esc = 取消（见文件头的 kHot* 注释）。
         if (wp == kHotCopy || wp == kHotCopyCtrl) do_copy();
@@ -2309,7 +2360,7 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
     return false;
   }
 
-  if (!screenshot::stitch::stitch_frame(g.st, g.frame_buf.data())) {
+  if (!screenshot::stitch::stitch_frame_owned(g.st, g.frame_buf)) {
     error = "长截图首帧入画布失败";
     end();
     return false;
