@@ -28,6 +28,7 @@
 #include "gui/screenshot_scroll.h"
 #include "gui/ui_ids.h"
 #include "screenshot/capture.h"
+#include "screenshot/capture_dxgi.h"
 #include "screenshot/image_io.h"
 
 namespace gui::screenshot_host {
@@ -411,6 +412,7 @@ void shutdown() {
   if (screenshot_scroll::active()) screenshot_scroll::end();
   screenshot_overlay::teardown();
   pin_window::teardown();
+  screenshot::dxgi::shutdown();  // 释放进程内缓存的 D3D11 设备/上下文
   g_state = nullptr;
 }
 

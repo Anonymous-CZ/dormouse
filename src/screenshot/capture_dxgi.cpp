@@ -57,8 +57,9 @@ std::string hr_text(HRESULT hr) {
 // `D3D11CreateDevice` 本身要 50~150ms（枚举适配器、创建驱动上下文）。每次截图都重建一遍，
 // 用户感知就是「按了热键要等一下才出画面」—— sniplite 的「极速」正是因为它把 GPU 状态
 // 常驻在守护线程里。这里做最小化的等价处理：进程内缓存一个设备 + 上下文，失败才重建。
-// 缓存不释放（进程退出交给系统），代价是十来毫秒的显存上下文 —— 与 sniplite 提示的
-// 「常驻约 50MB 驱动内存」同一量级，截图页的「极速（DXGI）」档也照实写明了这一点。
+// 缓存由 screenshot_host::shutdown() 显式释放（不再留给进程退出时由系统回收），代价是
+// 十来毫秒的显存上下文 —— 与 sniplite 提示的「常驻约 50MB 驱动内存」同一量级，截图页的
+// 「极速（DXGI）」档也照实写明了这一点。
 struct DeviceCache {
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* ctx = nullptr;
@@ -419,6 +420,11 @@ bool capture(const RECT& virt, uint8_t* dst, int dst_pitch, const std::vector<RE
     error = last_error.empty() ? "部分显示器无法用 DXGI 复制" : last_error;
   }
   return true;
+}
+
+void shutdown() {
+  std::lock_guard<std::mutex> lock(device_mutex());
+  drop_device_cache();
 }
 
 }  // namespace screenshot::dxgi

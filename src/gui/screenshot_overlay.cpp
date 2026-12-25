@@ -2286,7 +2286,7 @@ void release_resources() {
   g.drag_handle = sm::Handle::None;
   g.dragging_shape = -1;
   g.tool = -1;
-  g.chain.clear();
+  std::vector<screenshot::snap::Candidate>().swap(g.chain);
   g.chain_index = 0;
   g.doc = am::Doc{};
   g.sel = RECT{0, 0, 0, 0};
@@ -2483,7 +2483,7 @@ bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, int focus_row,
   g.doc_ext = doc;
   g.canvas_cb = cb;
   g.canvas_ctx = ctx;
-  g.chain.clear();
+  std::vector<screenshot::snap::Candidate>().swap(g.chain);
   g.chain_index = 0;
   g.sel = RECT{0, 0, 0, 0};
   g.tool = -1;

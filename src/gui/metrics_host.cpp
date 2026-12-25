@@ -400,6 +400,12 @@ void stop() {
       g_snapshot = Snapshot{};
       ++g_revision;
       g_revision_atomic.store(g_revision, std::memory_order_relaxed);
+      // 采样已停且云端也不再要求：把云端聚合的待发队列与当前桶一并归还，不让它们
+      // 随着停止残留到下次开启（队列上限 300 条，每条还带 top 榜单）。
+      std::vector<metrics_math::CloudSampleFields>().swap(g_cloud_queue);
+      std::vector<metrics_math::ProcessUsage>().swap(g_cloud_top);
+      g_cloud_agg = metrics_math::SampleAggregate{};
+      g_cloud_bucket_start_ms = 0;
     }
     g_wanted.store(false, std::memory_order_relaxed);
   }

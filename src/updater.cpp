@@ -302,20 +302,18 @@ std::wstring exe_path_cached() {
 }
 
 void deliver_check(const CheckOutcome& oc) {
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    g_check_result = oc;
-    g_check_pending = true;
-  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_thread_started) return;  // stop_worker 已开始：不再发布迟到结果 / 回投
+  g_check_result = oc;
+  g_check_pending = true;
   if (g_msg_hwnd != nullptr) PostMessageW(g_msg_hwnd, g_msg_ready, 0, 0);
 }
 
 void deliver_install(const InstallOutcome& oc) {
-  {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    g_install_result = oc;
-    g_install_pending = true;
-  }
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_thread_started) return;  // stop_worker 已开始：不再发布迟到结果 / 回投
+  g_install_result = oc;
+  g_install_pending = true;
   if (g_msg_hwnd != nullptr) PostMessageW(g_msg_hwnd, g_msg_done, 0, 0);
 }
 
@@ -675,9 +673,18 @@ void stop_worker() {
       g_thread.request_stop();
       worker = std::move(g_thread);
     }
+    g_jobs.clear();
+    g_msg_hwnd = nullptr;
+    g_msg_ready = 0;
+    g_msg_done = 0;
   }
   g_cv.notify_all();
   if (worker.joinable()) worker.join();
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_check_pending = false;
+  g_install_pending = false;
+  g_check_result = CheckOutcome{};
+  g_install_result = InstallOutcome{};
 }
 
 void request_check() {

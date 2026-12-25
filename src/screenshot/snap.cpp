@@ -511,7 +511,7 @@ bool Daemon::take(std::vector<Candidate>& out) {
   if (impl_ == nullptr) return false;
   std::lock_guard<std::mutex> lock(impl_->mu);
   if (!impl_->has_result) return false;
-  out = impl_->result;
+  out = std::move(impl_->result);  // 取走即转移，不再为一份 4K 候选链留两份副本
   impl_->has_result = false;
   return true;
 }

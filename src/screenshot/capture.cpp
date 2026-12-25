@@ -257,13 +257,13 @@ void free_snapshot(Snapshot& s) {
   }
   s.bits = nullptr;
   s.pitch = 0;
-  s.tiles.clear();
+  std::vector<MonitorTile>().swap(s.tiles);  // clear() 不归还容量：大屏多屏清单也要真正释放
   s.vx = s.vy = s.vw = s.vh = 0;
   s.valid = false;
   s.from_dxgi = false;
   s.gaps = false;
   s.grab_ms = 0;
-  s.backend_error.clear();
+  std::string().swap(s.backend_error);
 }
 
 uint32_t pixel_at(const Snapshot& s, int x, int y) {

@@ -43,4 +43,8 @@ bool available(std::string& reason);
 bool capture(const RECT& virt, uint8_t* dst, int dst_pitch, const std::vector<RECT>& monitors,
              std::vector<bool>& done, std::string& error);
 
+// 释放进程内缓存的 D3D11 设备与上下文（退出清理时由 screenshot_host::shutdown 调用）。
+// 幂等；调用后下一次 capture() 会重新创建设备。
+void shutdown();
+
 }  // namespace screenshot::dxgi
