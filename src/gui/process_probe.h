@@ -2,18 +2,17 @@
 // UI 只提交配置快照、取走结果。没有目标时 stop() 回收线程，禁止每秒 std::async 起线程。
 // 一次只允许一份在途请求 / 未消费结果，避免旧采样堆积和退出时继续发布结果。
 // 不依赖 windows.h，采样器可注入，测试能验证线程复用、背压和停止语义。
+// 线程生命周期复用 runtime_scheduler::Scheduler（单 worker 调度器），本类只管理在途/结果状态。
 #pragma once
 
-#include <condition_variable>
 #include <functional>
 #include <mutex>
 #include <string>
-#include <stop_token>
-#include <thread>
 #include <utility>
 #include <vector>
 
 #include "program_store.h"
+#include "runtime_scheduler.h"
 
 namespace gui::process_probe {
 
@@ -36,10 +35,18 @@ class Worker {
     if (profiles.empty()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     if (busy_ || ready_ || stopping_) return false;
-    if (!thread_.joinable()) thread_ = std::jthread([this](std::stop_token token) { run(token); });
-    profiles_ = std::move(profiles);
-    busy_ = pending_ = true;
-    cv_.notify_one();
+    if (!scheduler_.running() && !scheduler_.start()) return false;
+    const auto handle = scheduler_.submit([this, profiles = std::move(profiles)]() mutable {
+      Observations result;
+      try { result = sampler_(profiles); } catch (...) { /* 读取失败不合成退出边沿。 */ }
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_) return;  // stop() 已开始：这一拍不再发布，也不回写状态
+      result_ = std::move(result);
+      ready_ = true;
+      busy_ = false;
+    });
+    if (handle == 0) return false;
+    busy_ = true;
     return true;
   }
 
@@ -56,45 +63,19 @@ class Worker {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       stopping_ = true;
-      if (thread_.joinable()) thread_.request_stop();
     }
-    cv_.notify_one();
-    if (thread_.joinable()) thread_.join();
+    scheduler_.stop();
     std::lock_guard<std::mutex> lock(mutex_);
-    profiles_.clear();
     result_.clear();
-    stopping_ = busy_ = pending_ = ready_ = false;
+    stopping_ = busy_ = ready_ = false;
   }
 
  private:
-  void run(std::stop_token stop_token) {
-    for (;;) {
-      Profiles profiles;
-      {
-        std::unique_lock<std::mutex> lock(mutex_);
-        cv_.wait(lock, [this, &stop_token] { return stopping_ || stop_token.stop_requested() || pending_; });
-        if (stopping_ || stop_token.stop_requested()) return;
-        profiles = std::move(profiles_);
-        pending_ = false;
-      }
-      Observations result;
-      try { result = sampler_(profiles); } catch (...) { /* 读取失败不合成退出边沿。 */ }
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (stopping_ || stop_token.stop_requested()) return;
-      result_ = std::move(result);
-      ready_ = true;
-      busy_ = false;
-    }
-  }
-
   Sampler sampler_;
   std::mutex mutex_;
-  std::condition_variable cv_;
-  std::jthread thread_;
-  Profiles profiles_;
+  runtime_scheduler::Scheduler scheduler_;
   Observations result_;
   bool busy_ = false;
-  bool pending_ = false;
   bool ready_ = false;
   bool stopping_ = false;
 };

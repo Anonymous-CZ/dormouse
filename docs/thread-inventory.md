@@ -8,7 +8,7 @@
 | 热键 | `hotkey_host` hook thread | 热键功能启用 | `hotkey_host::stop` | `std::jthread` + `stop_token`（钩子线程仍走 Win32 消息循环） |
 | 输入锁 | `input_lock` hook thread | 输入锁启用 | `input_lock::stop` | `std::jthread` + `stop_token`（钩子线程仍走 Win32 消息循环） |
 | 显示 | `display_host` worker | 显示后台请求 | `display_host::stop` | `std::jthread` + `stop_token` |
-| 软件联动 | `process_probe::Worker` | 存在进程触发流水线 | `stop_process_probe` | 已复用 worker，使用可停止线程 |
+| 软件联动 | `process_probe::Worker` | 存在进程触发流水线 | `stop_process_probe` | `runtime_scheduler::Scheduler`（单 worker，按需启停） |
 | 流水线执行 | `pipeline_host` worker | 手动或边沿触发 | `pipeline_host::stop` | `std::jthread` + `stop_token`，每条流水线独立 |
 | 程序启停 | `program_runner` worker | 页面发起启停 | `program_runner::stop` | `std::jthread` + `stop_token`，经 `stop_callback` 桥接中断标志 |
 | 性能采样 | `metrics_host` sampler | 性能监控开启 | `metrics_host::stop` | `std::jthread` + `stop_token`，按需启停 |
@@ -27,8 +27,8 @@
 单个 worker 线程，`submit` 立即任务、`post_after` / `post_at` 截止时间任务、`cancel` 未开始
 任务、`stop` 拒收新任务并 join、`wait_idle` 等待排空。等待走 condition_variable 的
 `wait_until` 到最近 deadline（事件唤醒，不轮询空转）；任务只通过窗口消息或线程安全队列
-回投 UI，禁止直接操作 UiState。迁移先拿单测钉生命周期，性能采样、软件联动等按计划分批
-接入。
+回投 UI，禁止直接操作 UiState。首批试点：`process_probe::Worker` 已改走调度器，性能采样
+等按计划分批接入。
 
 ## 生命周期契约
 
