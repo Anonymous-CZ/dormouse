@@ -93,7 +93,10 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     Switch sw;
     sw.on = row.on;
     sw.rect = RectF(l_x + l_w - 56, y + 12, kSwitchTrackW, kSwitchTrackH);
-    render::draw_switch(*canvas, sw, fc.hover_id() == row.cmd ? BtnState::Hover : BtnState::Normal);
+    const BtnState switch_state = fc.hover_id() == row.cmd
+                                      ? (fc.pressed_id() == row.cmd ? BtnState::Press : BtnState::Hover)
+                                      : BtnState::Normal;
+    render::draw_switch(*canvas, sw, switch_state);
     y += 52;
   }
 
@@ -148,7 +151,11 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
     Switch sw;
     sw.on = st.settings.hotkey_enabled;
     sw.rect = RectF(l_x + l_w - 56, y + 12, kSwitchTrackW, kSwitchTrackH);
-    render::draw_switch(*canvas, sw, fc.hover_id() == kHotkeyToggleCmd ? BtnState::Hover : BtnState::Normal);
+    const BtnState switch_state = fc.hover_id() == kHotkeyToggleCmd
+                                      ? (fc.pressed_id() == kHotkeyToggleCmd ? BtnState::Press
+                                                                             : BtnState::Hover)
+                                      : BtnState::Normal;
+    render::draw_switch(*canvas, sw, switch_state);
     y += 52;
   }
   {
@@ -328,7 +335,10 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
       Switch sw;
       sw.on = row.on;
       sw.rect = RectF(l_x + l_w - 56, y + 12, kSwitchTrackW, kSwitchTrackH);
-      render::draw_switch(*canvas, sw, fc.hover_id() == cmd ? BtnState::Hover : BtnState::Normal);
+      const BtnState switch_state = fc.hover_id() == cmd
+                                        ? (fc.pressed_id() == cmd ? BtnState::Press : BtnState::Hover)
+                                        : BtnState::Normal;
+      render::draw_switch(*canvas, sw, switch_state);
       y += 52;
     }
   }
@@ -473,7 +483,10 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
       Switch sw;
       sw.on = on;
       sw.rect = RectF(l_x + l_w - 56, ry + 12, kSwitchTrackW, kSwitchTrackH);
-      render::draw_switch(*canvas, sw, fc.hover_id() == row.cmd ? BtnState::Hover : BtnState::Normal);
+      const BtnState switch_state = fc.hover_id() == row.cmd
+                                        ? (fc.pressed_id() == row.cmd ? BtnState::Press : BtnState::Hover)
+                                        : BtnState::Normal;
+      render::draw_switch(*canvas, sw, switch_state);
       ry += 52;
       if (row.danger) {
         render::draw_text(*canvas, on ? "已开启：网页可远程结束进程 / 锁定键鼠，随时可在此关闭"

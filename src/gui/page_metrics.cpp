@@ -202,6 +202,11 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
     } else if (!snap.valid) {
       render::draw_text(*canvas, "正在采集第一拍…", card.x + kPad, card.y + card.h - 22, 5, p.text_tertiary);
     }
+    const std::string collect_label = collecting ? (snap.valid ? "采集中" : "等待首拍") : "已停用";
+    const Tone collect_tone = !collecting ? Tone::Neutral : (snap.valid ? Tone::Success : Tone::Caution);
+    const float chip_w = render::measure_text(*canvas, collect_label, 5) + 20.0f;
+    render::draw_chip(*canvas, RectF(card.x + card.w - kPad - chip_w, card.y + card.h - 28,
+                                    chip_w, 22.0f), Chip{collect_label, collect_tone});
   }
   y += kGaugeH + kCardGap;
 
@@ -337,8 +342,12 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         sw.on = m.guard_enabled;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        render::draw_switch(*canvas, sw,
-                    fc.hover_id() == CMD_METRICS_TOGGLE_GUARD ? BtnState::Hover : BtnState::Normal);
+        const BtnState switch_state = fc.hover_id() == CMD_METRICS_TOGGLE_GUARD
+                                          ? (fc.pressed_id() == CMD_METRICS_TOGGLE_GUARD
+                                                 ? BtnState::Press
+                                                 : BtnState::Hover)
+                                          : BtnState::Normal;
+        render::draw_switch(*canvas, sw, switch_state);
       }
     }
     ry += kRowH;
@@ -471,8 +480,12 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         sw.on = m.trust_acpi_cpu;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        render::draw_switch(*canvas, sw, fc.hover_id() == CMD_METRICS_TOGGLE_TRUST_ACPI ? BtnState::Hover
-                                                                           : BtnState::Normal);
+        const BtnState switch_state = fc.hover_id() == CMD_METRICS_TOGGLE_TRUST_ACPI
+                                          ? (fc.pressed_id() == CMD_METRICS_TOGGLE_TRUST_ACPI
+                                                 ? BtnState::Press
+                                                 : BtnState::Hover)
+                                          : BtnState::Normal;
+        render::draw_switch(*canvas, sw, switch_state);
       }
       ry += kRowH;
       // 说明行必须同时讲清两件事：① 热区不是封装温度（数值口径不同）；
@@ -495,8 +508,12 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         sw.on = m.taskbar_tip_enabled;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        render::draw_switch(*canvas, sw, fc.hover_id() == CMD_METRICS_TOGGLE_TASKBAR_TIP ? BtnState::Hover
-                                                                           : BtnState::Normal);
+        const BtnState switch_state = fc.hover_id() == CMD_METRICS_TOGGLE_TASKBAR_TIP
+                                          ? (fc.pressed_id() == CMD_METRICS_TOGGLE_TASKBAR_TIP
+                                                 ? BtnState::Press
+                                                 : BtnState::Hover)
+                                          : BtnState::Normal;
+        render::draw_switch(*canvas, sw, switch_state);
       }
       ry += kRowH;
     }
@@ -513,8 +530,12 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         sw.on = m.tray_tip_enabled;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        render::draw_switch(*canvas, sw, fc.hover_id() == CMD_METRICS_TOGGLE_TRAY_TIP ? BtnState::Hover
-                                                                          : BtnState::Normal);
+        const BtnState switch_state = fc.hover_id() == CMD_METRICS_TOGGLE_TRAY_TIP
+                                          ? (fc.pressed_id() == CMD_METRICS_TOGGLE_TRAY_TIP
+                                                 ? BtnState::Press
+                                                 : BtnState::Hover)
+                                          : BtnState::Normal;
+        render::draw_switch(*canvas, sw, switch_state);
       }
       ry += kRowH;
     }
@@ -529,8 +550,12 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
         sw.on = m.overlay_enabled;
         sw.rect = RectF(row.x + row.w - kSwitchTrackW, row.y + (row.h - kSwitchTrackH) * 0.5f,
                         kSwitchTrackW, kSwitchTrackH);
-        render::draw_switch(*canvas, sw, fc.hover_id() == CMD_METRICS_TOGGLE_OVERLAY ? BtnState::Hover
-                                                                        : BtnState::Normal);
+        const BtnState switch_state = fc.hover_id() == CMD_METRICS_TOGGLE_OVERLAY
+                                          ? (fc.pressed_id() == CMD_METRICS_TOGGLE_OVERLAY
+                                                 ? BtnState::Press
+                                                 : BtnState::Hover)
+                                          : BtnState::Normal;
+        render::draw_switch(*canvas, sw, switch_state);
       }
       ry += kRowH;
       draw_note(canvas, "鼠标移到屏幕底部的把手即可展开各应用的 CPU / 内存 / GPU 占用", p, card, ry);
