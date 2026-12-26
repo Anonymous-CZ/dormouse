@@ -42,8 +42,8 @@
 
 - `Canvas` 当前覆盖「矩形、圆角矩形、单行文本、Lucide 图标」，不覆盖渐变、图片、裁剪、
   世界变换栈；设置/软件控制等复杂页面仍由 GDI+ 控件绘制。
-- 侧栏导航（`page_nav.cpp`）已切换到 `FrameContext::canvas()`；设置页默认使用 `D2dCanvas`，
-  其它页面当前仍默认使用 `GdiCanvas`，D2D 创建失败时自动回退；
+- 侧栏导航（`page_nav.cpp`）已切换到 `FrameContext::canvas()`；设置页和性能监控页默认使用
+  `D2dCanvas`，其它页面当前仍默认使用 `GdiCanvas`，D2D 创建失败时自动回退；
   这是逐页迁移的第一个样板，主窗口的其余页面尚未切换。
 - 主页（`page_home.cpp`）已切换到 Canvas 版控件；除倒计时/系统时间这类动态文字外，
   迁移前后的离屏截图逐像素一致。
@@ -57,7 +57,7 @@
   状态全部走 Canvas；采集与绘制仍严格分离。
 - 显示与音量页（`page_display.cpp`）和截图页（`page_screenshot.cpp`）已完成切换，
   包括滑块/步进、声音锁幅度条、亮度/音量列表、截图选项和快捷键行。
-- `FrameContext::canvas()` 是懒创建：设置页真正调用时优先建 `D2dCanvas`，其它页面建 `GdiCanvas`，
+- `FrameContext::canvas()` 是懒创建：设置页和性能监控页真正调用时优先建 `D2dCanvas`，其它页面建 `GdiCanvas`，
   power_alert /
   quick_panel 这类复用 `FrameContext` 的轻量窗口不付构造成本。
 - 同一次布局计算内不能混用 GDI / D2D 的测量结果：两套字体的字距与 hinting 不同，实测
