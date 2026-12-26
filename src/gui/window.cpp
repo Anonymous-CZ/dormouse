@@ -1792,6 +1792,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
       }
       runtime::invalidate();
+      if (wParam == SIZE_RESTORED) {
+        // 恢复窗口时同步完成首帧，避免 DWM 先显示上一张客户区位图再等待异步 WM_PAINT。
+        // RDW_NOERASE 继续沿用双缓冲，避免恢复瞬间出现系统背景色闪烁。
+        RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+      }
       return 0;
     case WM_ACTIVATE:
       // 关注度变化（点回本窗口 / 切到别的窗口）。刻意不用 WM_KILLFOCUS 判定失焦：
@@ -1870,6 +1875,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_MOUSELEAVE:
       g_ui.hover_id = CMD_NONE;
+      g_ui.pressed_id = CMD_NONE;
       clear_hover_tooltip(g_ui);
       g_mouse_tracked = false;  // 复位：下次 MOUSEMOVE 重新注册追踪
       runtime::invalidate();
@@ -1887,6 +1893,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       const float py = dpi::to_logical(static_cast<int>(GET_Y_LPARAM(lParam)));
       Cmd id = g_hits.hit_test(px, py);
       if (g_ui.dialog.is_open() && !passes_dialog_modal(id)) id = CMD_NONE;
+      g_ui.pressed_id = id;
       if (!is_slider_command(static_cast<int>(id))) return 0;
       g_drag.active = true;
       g_drag.id = id;
@@ -1910,6 +1917,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                                dpi::to_logical(static_cast<int>(GET_Y_LPARAM(lParam))));
       if (g_ui.dialog.is_open() && !passes_dialog_modal(id)) id = CMD_NONE;
       dispatch_command(id, g_ui, *g_app, hwnd);
+      g_ui.pressed_id = CMD_NONE;
       edit_fields::update_visibility(g_ui);
       runtime::invalidate();
       return 0;
@@ -1920,6 +1928,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (g_drag.active) {
         g_drag = SliderDrag{};
         clear_slider_drag_state(g_ui.display);
+        g_ui.pressed_id = CMD_NONE;
         runtime::invalidate();
       }
       return 0;

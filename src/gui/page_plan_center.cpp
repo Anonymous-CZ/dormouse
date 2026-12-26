@@ -306,7 +306,9 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
     const int row_index = static_cast<int>(form.visible_rows.size());
     form.visible_rows.push_back(PlanRowRef{row.source, row.id});
 
-    render::draw_card(*canvas, RectF(l.x, y, l.w, 52));
+    const Cmd cancel_cmd = row_cmd(row_index, kRowSlotCancel);
+    const bool row_hovered = row.active && fc.hover_id() == cancel_cmd;
+    render::draw_card(*canvas, RectF(l.x, y, l.w, 52), 6.0f, row_hovered);
     canvas->draw_icon( row_icon(row), l.x + 26, y + 26, 20, row_color(row));
 
     // 标题行把「重复描述」一并写进去：否则「每天 07:30」与「一次性」在列表里长得一模一样，
@@ -337,21 +339,30 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
 
     // 行内操作：取消 / 删除（按来源分派，见 commands.cpp 的 on_plan_center_command）。
     if (row.active) {
-      const RectF trash(l.x + l.w - 82, y + 11, 26, 26);
+      const RectF cancel(l.x + l.w - 82, y + 11, 62, 26);
       if (row_index < kMaxVisibleRows) {
-        fc.register_hit(trash, row_cmd(row_index, kRowSlotCancel), "取消这条计划");
-        if (fc.hover_id() == row_cmd(row_index, kRowSlotCancel)) {
-          render::fill_rounded_safe(*canvas, trash, p.danger_soft, 4);
-        }
+        fc.register_hit(cancel, cancel_cmd, "取消这条计划");
       }
-      canvas->draw_icon( icons::TRASH, trash.x + 13, trash.y + 13, 16, p.danger);
+      const bool hovered = fc.hover_id() == cancel_cmd;
+      if (hovered) render::fill_rounded_safe(*canvas, cancel, p.danger_soft, 4);
+      canvas->draw_icon(icons::TRASH, cancel.x + 14, cancel.y + 13, 14,
+                        hovered ? p.danger : p.text_tertiary);
+      canvas->draw_text("取消", cancel.x + 26, cancel.y, render::FontRole::Small,
+                       hovered ? p.danger : p.text_secondary, true, cancel.h);
     }
     y += 60;
   }
   if (rows.empty()) {
-    render::draw_text(*canvas, st.plans_filter == 0 ? "这里还没有计划" : "没有符合条件的计划", l.x, y + 20, 2,
-              p.text_tertiary);
-    y += 40;
+    const bool filtered = st.plans_filter != 0;
+    const RectF empty_card(l.x, y + 8, l.w, 86);
+    render::draw_card(*canvas, empty_card);
+    canvas->draw_icon(filtered ? icons::MENU : icons::PLANS, l.x + 30, y + 51, 22,
+                      p.text_tertiary);
+    render::draw_text(*canvas, filtered ? "没有符合条件的计划" : "这里还没有计划", l.x + 52, y + 28,
+                      1, p.text_primary);
+    render::draw_text(*canvas, filtered ? "切换筛选条件，或新建一条计划" : "点击上方“新建计划”开始安排动作",
+                      l.x + 52, y + 52, 5, p.text_secondary);
+    y += 102;
   }
   // 内容底部（含一点下内边距）：on_paint 用它与可视区底部算出滚动范围。
   return y + 8;

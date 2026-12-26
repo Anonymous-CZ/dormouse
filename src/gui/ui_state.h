@@ -773,6 +773,8 @@ struct UiState {
   // 当前鼠标悬停的命令 ID。跨帧保留（不是每帧数据），故放在 UiState 而非 FrameContext；
   // 模态对话框打开时由 window.cpp 屏蔽为 CMD_NONE。
   Cmd hover_id = CMD_NONE;
+  // 鼠标按下期间的视觉状态。普通命令仍在 WM_LBUTTONUP 执行，只有绘制反馈提前变化。
+  Cmd pressed_id = CMD_NONE;
 
   // ── 悬浮功能提示（tooltip）──
   // 全部由 window.cpp 在鼠标事件 / WM_TIMER 里维护，绘制层（overlays::draw_tooltip）只读。

@@ -438,7 +438,11 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         fc.register_hit(RectF(l_x + kPad + 26, y + m.lock_y,
                               sw.rect.x + sw.rect.w - (l_x + kPad + 26), kRowH),
                         toggle_cmd);
-        render::draw_switch(*canvas, sw, fc.hover_id() == toggle_cmd ? BtnState::Hover : BtnState::Normal);
+        const BtnState switch_state = fc.hover_id() == toggle_cmd
+                                          ? (fc.pressed_id() == toggle_cmd ? BtnState::Press
+                                                                           : BtnState::Hover)
+                                          : BtnState::Normal;
+        render::draw_switch(*canvas, sw, switch_state);
       } else {
         render::draw_switch(*canvas, sw, BtnState::Normal);
       }

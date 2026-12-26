@@ -299,7 +299,11 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
     Switch sw;
     sw.on = st.settings.hotkey_enabled;
     sw.rect = RectF(l_x + l_w - 56, y + 14, kSwitchTrackW, kSwitchTrackH);
-    render::draw_switch(*canvas, sw, fc.hover_id() == kHotkeyToggleCmd ? BtnState::Hover : BtnState::Normal);
+    const BtnState switch_state = fc.hover_id() == kHotkeyToggleCmd
+                                      ? (fc.pressed_id() == kHotkeyToggleCmd ? BtnState::Press
+                                                                             : BtnState::Hover)
+                                      : BtnState::Normal;
+    render::draw_switch(*canvas, sw, switch_state);
     y += 56;
   }
   for (int i = 0; i < kHotkeyScreenshotRowCount; ++i) {
