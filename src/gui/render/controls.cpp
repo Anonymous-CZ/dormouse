@@ -6,6 +6,7 @@
 #include "gui/dpi.h"
 #include "gui/icons.h"
 #include "gui/slider_math.h"
+#include "sound_lock_math.h"
 
 namespace gui::render {
 
@@ -20,6 +21,22 @@ Color brighten(const Color& c, int delta) {
     return static_cast<uint8_t>(std::min(255, static_cast<int>(v) + delta));
   };
   return Color(up(c.r), up(c.g), up(c.b), c.a);
+}
+
+Color mix_color(const Color& a, const Color& b, float t) {
+  const float k = std::clamp(t, 0.0f, 1.0f);
+  const auto lerp = [k](uint8_t x, uint8_t y) {
+    const float v = static_cast<float>(x) + (static_cast<float>(y) - static_cast<float>(x)) * k;
+    return static_cast<uint8_t>(v + 0.5f);
+  };
+  return Color(lerp(a.r, b.r), lerp(a.g, b.g), lerp(a.b, b.b), lerp(a.a, b.a));
+}
+
+Color meter_fill_color(float percent) {
+  const Palette& p = current_palette();
+  const float stop = sound_lock_math::color_stop(percent);
+  if (stop <= 1.0f) return mix_color(p.meter_low, p.meter_mid, stop);
+  return mix_color(p.meter_mid, p.meter_high, stop - 1.0f);
 }
 
 }  // namespace
@@ -229,6 +246,33 @@ void draw_switch(Canvas& canvas, const Switch& sw, BtnState state) {
   const Color knob_fill = sw.enabled ? Color(255, 255, 255) : p.text_disabled;
   canvas.fill_rounded_rect(cr(RectF(knob_x, track.y + kInset, kKnob, kKnob)), knob_fill,
                            kKnob / 2.0f);
+}
+
+void draw_band_meter(Canvas& canvas, const BandMeter& meter) {
+  const Palette& p = current_palette();
+  const float line_w = meter.dragging ? sound_lock_math::kLimitLineW + 1.0f
+                                      : sound_lock_math::kLimitLineW;
+  for (int i = 0; i < kBandMeterCount; ++i) {
+    const RectF bar = meter.bars[i];
+    if (!(bar.w > 0.0f) || !(bar.h > 0.0f)) continue;
+    const float radius = std::min(bar.h * 0.5f, 4.0f);
+    canvas.fill_rounded_rect(cr(bar), p.meter_track, radius);
+    if (meter.enabled) {
+      float percent = meter.values[i];
+      if (!(percent == percent)) percent = 0.0f;
+      percent = std::clamp(percent, 0.0f, 100.0f);
+      if (percent > 0.0f) {
+        const float fill_w = std::max(1.0f, bar.w * percent / 100.0f);
+        const float fill_radius = std::min(radius, fill_w * 0.5f);
+        canvas.fill_rounded_rect(cr(RectF(bar.x, bar.y, fill_w, bar.h)),
+                                 meter_fill_color(percent), fill_radius);
+      }
+    }
+    const float line_x = sound_lock_math::limit_line_x(bar.x, bar.w, meter.limit_percent);
+    const RectF line(line_x - line_w * 0.5f, bar.y - 3.0f, line_w, bar.h + 6.0f);
+    canvas.fill_rounded_rect(cr(line), meter.enabled ? p.limit_line : p.text_disabled,
+                             line_w * 0.5f);
+  }
 }
 
 void draw_hline(Canvas& canvas, float x1, float x2, float y, const Color& color) {

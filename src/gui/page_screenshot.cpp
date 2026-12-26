@@ -59,7 +59,8 @@ struct OptionRow {
 void draw_option_row(FrameContext& fc, const OptionRow& row, float x, float y, float w,
                      const std::string& tooltip) {
   const Palette& p = fc.palette();
-  draw_text(fc.gfx(), row.label, x, y, 0, p.text_primary, true, 40.0f);
+  render::Canvas* canvas = fc.canvas();
+  render::draw_text(*canvas, row.label, x, y, 0, p.text_primary, true, 40.0f);
   const float label_w = 110.0f;
   const float seg_w = std::max(w - label_w, 200.0f);
   const RectF seg_rect(x + label_w, y + 4.0f, seg_w, 32.0f);
@@ -93,7 +94,7 @@ void draw_option_row(FrameContext& fc, const OptionRow& row, float x, float y, f
                           seg_rect.h),
                     screenshot_page_cmd(slot), tooltip);
   }
-  draw_segmented(fc.gfx(), seg);
+  render::draw_segmented(*canvas, seg);
 }
 
 // 一行「标签 + 说明 + 右侧开关」。返回卡片高度，调用方按返回值推进 y。
@@ -104,40 +105,43 @@ void draw_option_row(FrameContext& fc, const OptionRow& row, float x, float y, f
 float draw_toggle_line(FrameContext& fc, float x, float y, float w, const char* label,
                        const char* desc, bool on, Cmd cmd) {
   const Palette& p = fc.palette();
+  render::Canvas* canvas = fc.canvas();
   const float pad = 16.0f;
   const float desc_w = std::max(w - pad * 2.0f - kSwitchTrackW - 12.0f, 40.0f);
   std::vector<std::string> desc_lines;
   if (desc != nullptr && desc[0] != '\0') {
-    desc_lines = wrap_text(desc, 5, desc_w, 3);
+    desc_lines = render::wrap_text(*canvas, desc, 5, desc_w, 3);
   }
   const float line_h = 16.0f;
   const float card_h =
       desc_lines.empty() ? 48.0f
                          : 24.0f + static_cast<float>(desc_lines.size()) * line_h + 8.0f;
   const RectF row(x, y, w, card_h);
-  draw_card(fc.gfx(), row);
-  draw_text(fc.gfx(), ellipsize(label, 0, desc_w), x + pad, y + 4, 0, p.text_primary);
+  render::draw_card(*canvas, row);
+  render::draw_text(*canvas, render::ellipsize(*canvas, label, 0, desc_w), x + pad, y + 4, 0,
+                    p.text_primary);
   float dy = y + 24.0f;
   for (const auto& line : desc_lines) {
-    draw_text(fc.gfx(), line, x + pad, dy, 5, p.text_tertiary);
+    render::draw_text(*canvas, line, x + pad, dy, 5, p.text_tertiary);
     dy += line_h;
   }
   fc.register_hit(row, cmd);
   Switch sw;
   sw.on = on;
   sw.rect = RectF(x + w - 56, y + (card_h - kSwitchTrackH) * 0.5f, kSwitchTrackW, kSwitchTrackH);
-  draw_switch(fc.gfx(), sw, fc.hover_id() == cmd ? BtnState::Hover : BtnState::Normal);
+  render::draw_switch(*canvas, sw, fc.hover_id() == cmd ? BtnState::Hover : BtnState::Normal);
   return card_h;
 }
 
 // 截图快捷键的一行（与设置页那 4 行同一套交互与视觉，只是动作下标从 4 开始）。
 void draw_hotkey_row(FrameContext& fc, int row, float x, float y, float w) {
   const Palette& p = fc.palette();
+  render::Canvas* canvas = fc.canvas();
   const UiState& st = fc.state();
   const bool recording = st.settings.hotkey_recording == row;
   const RectF card(x, y, w, 44.0f);
-  draw_card(fc.gfx(), card, 8.0f, recording);
-  if (recording) draw_rounded_stroke(fc.gfx(), card, p.accent, 8.0f, 1.0f);
+  render::draw_card(*canvas, card, 8.0f, recording);
+  if (recording) render::draw_rounded_stroke(*canvas, card, p.accent, 8.0f, 1.0f);
 
   const float pad = 16.0f;
   const float btn_w = 56.0f;
@@ -148,9 +152,11 @@ void draw_hotkey_row(FrameContext& fc, int row, float x, float y, float w) {
   // 却拍到一张图，是明确的坏体验）。因此这一行只有「键盘」一个录制入口，宽度给足。
   const float key_x = clear_x - gap - btn_w * 2.0f;
 
-  draw_text(fc.gfx(),
-            ellipsize(hotkey_math::action_label(static_cast<hotkey_math::Action>(row)), 0, 96.0f),
-            x + pad, y, 0, recording ? p.accent : p.text_primary, true, 44.0f);
+  render::draw_text(
+      *canvas,
+      render::ellipsize(*canvas, hotkey_math::action_label(static_cast<hotkey_math::Action>(row)),
+                        0, 96.0f),
+      x + pad, y, 0, recording ? p.accent : p.text_primary, true, 44.0f);
 
   const float text_x = x + pad + 104.0f;
   const float text_w = std::max(key_x - gap - text_x, 0.0f);
@@ -167,7 +173,8 @@ void draw_hotkey_row(FrameContext& fc, int row, float x, float y, float w) {
       detail = hotkey_math::binding_label(st.settings.hotkey_bindings[row]);
       if (!st.settings.hotkey_bindings[row].is_set()) detail_color = p.text_disabled;
     }
-    draw_text(fc.gfx(), ellipsize(detail, 5, text_w), text_x, y, 5, detail_color, true, 44.0f);
+    render::draw_text(*canvas, render::ellipsize(*canvas, detail, 5, text_w), text_x, y, 5,
+                      detail_color, true, 44.0f);
   }
 
   {
@@ -179,13 +186,13 @@ void draw_hotkey_row(FrameContext& fc, int row, float x, float y, float w) {
     btn.style = active ? BtnStyle::Accent : BtnStyle::Standard;
     btn.tooltip = "点一下开始录制：直接在键盘上按下组合键即完成（Esc 取消）";
     btn.rect = RectF(key_x, btn_y, btn_w * 2.0f, 28.0f);
-    draw_command_button(fc, btn, hotkey_row_cmd(row, kHotkeySlotTriggerKey));
+    draw_canvas_command_button(fc, btn, hotkey_row_cmd(row, kHotkeySlotTriggerKey));
   }
   Button clear_btn;
   clear_btn.text = "清除";
   clear_btn.style = BtnStyle::Subtle;
   clear_btn.rect = RectF(clear_x, btn_y, btn_w, 28.0f);
-  draw_command_button(fc, clear_btn, hotkey_row_cmd(row, kHotkeySlotClear));
+  draw_canvas_command_button(fc, clear_btn, hotkey_row_cmd(row, kHotkeySlotClear));
 }
 
 }  // namespace
@@ -218,7 +225,7 @@ RectF template_dropdown_box_of(const FrameContext& fc, const RectF& btn) {
 float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_layout) {
   const Palette& p = fc.palette();
   const ScreenshotPageState& sc = st.screenshot;
-  void* gfx = fc.gfx();
+  render::Canvas* canvas = fc.canvas();
   const float l_x = page_layout.x;
   const float l_w = page_layout.w;
   float y = page_layout.y;
@@ -238,34 +245,34 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
   }
 
   // ── 页头 ──
-  draw_text(gfx, "截图", l_x, y, 3, p.text_primary);
-  draw_text(gfx, "抓屏、标注与贴图设置", l_x, y + 30, 1, p.text_tertiary);
+  render::draw_text(*canvas, "截图", l_x, y, 3, p.text_primary);
+  render::draw_text(*canvas, "抓屏、标注与贴图设置", l_x, y + 30, 1, p.text_tertiary);
 
   Button capture_btn;
   capture_btn.text = "立即截图";
   capture_btn.style = BtnStyle::Accent;
   capture_btn.tooltip = "按当前设置发起一次框选截图（默认快捷键 Ctrl+Alt+A）";
   capture_btn.rect = RectF(l_x + l_w - 112.0f, y + 18.0f, 112.0f, 36.0f);
-  draw_command_button(fc, capture_btn, screenshot_page_cmd(kShotSlotCaptureNow));
+  draw_canvas_command_button(fc, capture_btn, screenshot_page_cmd(kShotSlotCaptureNow));
   y += 66;
 
   // 上一次失败的原因：常驻一行、恒占位（跳版会让下方整块位移）。
   if (!sc.last_error.empty()) {
-    draw_text(gfx, ellipsize("上次截图：" + sc.last_error, 5, l_w - 8), l_x, y, 5, p.danger);
+    render::draw_text(*canvas, render::ellipsize(*canvas, "上次截图：" + sc.last_error, 5, l_w - 8), l_x, y, 5, p.danger);
   } else {
-    draw_text(gfx, "全局快捷键需在「设置 → 音量与亮度快捷键」里启用", l_x, y, 5, p.text_tertiary);
+    render::draw_text(*canvas, "全局快捷键需在「设置 → 音量与亮度快捷键」里启用", l_x, y, 5, p.text_tertiary);
   }
   y += 26;
 
   // ── 快捷键 ──
-  draw_text(gfx, "截图快捷键", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "截图快捷键", l_x, y, 2, p.text_primary);
   y += 28;
   // 总开关也放在这里：它决定「这四个键到底响不响」，藏在设置页里就是「录了却不生效」的根源。
   // 与设置页那一个开关是**同一个状态**（st.settings.hotkey_enabled，生效值在 hotkey_host）。
   {
     const RectF row(l_x, y, l_w, 48.0f);
-    draw_card(gfx, row);
-    draw_text(gfx, "启用全局快捷键", l_x + 16, y + 4, 0, p.text_primary);
+    render::draw_card(*canvas, row);
+    render::draw_text(*canvas, "启用全局快捷键", l_x + 16, y + 4, 0, p.text_primary);
     std::string status;
     Color status_color = p.text_tertiary;
     if (!hotkey_host::running()) {
@@ -286,13 +293,13 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
                    : "已启用 · 系统热键已注册（滚轮钩子未装，仅影响滚轮类触发器）";
       status_color = p.accent;
     }
-    draw_text(gfx, ellipsize(status, 5, l_w - 32 - kSwitchTrackW - 12), l_x + 16, y + 24, 5,
+    render::draw_text(*canvas, render::ellipsize(*canvas, status, 5, l_w - 32 - kSwitchTrackW - 12), l_x + 16, y + 24, 5,
               status_color);
     fc.register_hit(row, kHotkeyToggleCmd);
     Switch sw;
     sw.on = st.settings.hotkey_enabled;
     sw.rect = RectF(l_x + l_w - 56, y + 14, kSwitchTrackW, kSwitchTrackH);
-    draw_switch(gfx, sw, fc.hover_id() == kHotkeyToggleCmd ? BtnState::Hover : BtnState::Normal);
+    render::draw_switch(*canvas, sw, fc.hover_id() == kHotkeyToggleCmd ? BtnState::Hover : BtnState::Normal);
     y += 56;
   }
   for (int i = 0; i < kHotkeyScreenshotRowCount; ++i) {
@@ -302,11 +309,11 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
   y += 8;
 
   // ── 抓屏 ──
-  draw_text(gfx, "抓屏", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "抓屏", l_x, y, 2, p.text_primary);
   y += 28;
   {
     const RectF card(l_x, y, l_w, 40.0f);
-    draw_card(gfx, card);
+    render::draw_card(*canvas, card);
     OptionRow row;
     // 3.23.3：命名与顺序照 sniplite 的「截屏方式」——极速（DXGI）在前、省内存（GDI）在后，
     // 「自动」留作第三档（= 先试极速、失败回退，且失败后 10 分钟内不再白等）。
@@ -321,7 +328,7 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
                     "多屏高分辨率时会慢几倍");
     y += 48;
     // 代价说明（照 sniplite 的原文口径）：两档的取舍必须写在用户**点之前**能看到的位置。
-    draw_text(gfx, "极速：直接读取显卡画面，常驻约 50MB 驱动内存；省内存：不占额外内存，"
+    render::draw_text(*canvas, "极速：直接读取显卡画面，常驻约 50MB 驱动内存；省内存：不占额外内存，"
                    "多屏高分辨率时会慢几倍",
               l_x + 16, y, 5, p.text_tertiary);
     y += 20;
@@ -337,23 +344,23 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
               std::to_string(sc.diag_ms) + " ms · " + std::to_string(sc.diag_monitors) + " 块屏";
       color1 = p.text_secondary;
     }
-    draw_text(gfx, ellipsize(line1, 5, l_w - 32), l_x + 16, y, 5, color1);
+    render::draw_text(*canvas, render::ellipsize(*canvas, line1, 5, l_w - 32), l_x + 16, y, 5, color1);
     y += 18;
 
     if (!sc.diag_note.empty()) {
-      draw_text(gfx, ellipsize("回退原因：" + sc.diag_note, 5, l_w - 32), l_x + 16, y, 5, p.caution);
+      render::draw_text(*canvas, render::ellipsize(*canvas, "回退原因：" + sc.diag_note, 5, l_w - 32), l_x + 16, y, 5, p.caution);
     } else if (!sc.dxgi_reason.empty()) {
-      draw_text(gfx, ellipsize("DXGI 不可用：" + sc.dxgi_reason, 5, l_w - 32), l_x + 16, y, 5,
+      render::draw_text(*canvas, render::ellipsize(*canvas, "DXGI 不可用：" + sc.dxgi_reason, 5, l_w - 32), l_x + 16, y, 5,
                 p.caution);
     } else {
-      draw_text(gfx, sc.dxgi_checked ? "DXGI 后端可用" : "DXGI 后端尚未探测", l_x + 16, y, 5,
+      render::draw_text(*canvas, sc.dxgi_checked ? "DXGI 后端可用" : "DXGI 后端尚未探测", l_x + 16, y, 5,
                 p.text_tertiary);
     }
     y += 24;
   }
   {
     const RectF card(l_x, y, l_w, 40.0f);
-    draw_card(gfx, card);
+    render::draw_card(*canvas, card);
     OptionRow row;
     row.label = "元素识别";
     row.first_slot = kShotSlotDetectFirst;
@@ -367,12 +374,12 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
   y += 8;
 
   // ── 输出 ──
-  draw_text(gfx, "输出", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "输出", l_x, y, 2, p.text_primary);
   y += 28;
   {
     const RectF card(l_x, y, l_w, 56.0f);
-    draw_card(gfx, card);
-    draw_text(gfx, "保存目录", l_x + 16, y, 0, p.text_primary, true, 56.0f);
+    render::draw_card(*canvas, card);
+    render::draw_text(*canvas, "保存目录", l_x + 16, y, 0, p.text_primary, true, 56.0f);
     const float browse_w = 76.0f;
     const float edit_x = l_x + 16 + 110.0f;
     const float edit_w = std::max(l_w - 32.0f - 110.0f - browse_w - 8.0f, 120.0f);
@@ -382,15 +389,15 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
     browse.style = BtnStyle::Standard;
     browse.tooltip = "选择默认保存目录（留空 = 系统「图片」目录）";
     browse.rect = RectF(edit_x + edit_w + 8.0f, y + 12.0f, browse_w, 32.0f);
-    draw_command_button(fc, browse, screenshot_page_cmd(kShotSlotBrowseDir));
+    draw_canvas_command_button(fc, browse, screenshot_page_cmd(kShotSlotBrowseDir));
     y += 64;
   }
   {
     // 文件名模板（3.23.6）：7 个并排格子在小窗口下会溢出卡片（最后一格被裁掉），
     // 改成**下拉按钮 + 同行预览**。7 个格子命令号保留为下拉项命令（见 ui_ids.h）。
     const RectF card(l_x, y, l_w, 44.0f);
-    draw_card(gfx, card);
-    draw_text(gfx, "文件名模板", l_x + 16, y, 0, p.text_primary, true, 44.0f);
+    render::draw_card(*canvas, card);
+    render::draw_text(*canvas, "文件名模板", l_x + 16, y, 0, p.text_primary, true, 44.0f);
 
     // 实时预览：用当前时间按所选模板生成一个文件名（不落盘，纯字符串）。
     SYSTEMTIME st_now{};
@@ -413,18 +420,18 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
     btn.style = BtnStyle::Standard;
     btn.tooltip = to_utf8(screenshot_naming::template_text(sc.name_template));
     btn.rect = template_button_rect_of(page_layout);
-    draw_command_button(fc, btn, screenshot_page_cmd(kShotSlotTemplateDropdown));
+    draw_canvas_command_button(fc, btn, screenshot_page_cmd(kShotSlotTemplateDropdown));
     template_button_rect = btn.rect;
 
     const float preview_x = btn.rect.x + btn.rect.w + 14.0f;
     const float preview_w = std::max(l_x + l_w - 16.0f - preview_x, 60.0f);
-    draw_text(gfx, ellipsize("预览：" + preview_utf8, 5, preview_w), preview_x, y, 5,
+    render::draw_text(*canvas, render::ellipsize(*canvas, "预览：" + preview_utf8, 5, preview_w), preview_x, y, 5,
               p.text_tertiary, true, 44.0f);
     y += 52;
   }
   {
     const RectF card(l_x, y, l_w, 40.0f);
-    draw_card(gfx, card);
+    render::draw_card(*canvas, card);
     OptionRow row;
     row.label = "保存格式";
     row.first_slot = kShotSlotFormatFirst;
@@ -436,25 +443,26 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
   }
   {
     const RectF card(l_x, y, l_w, 44.0f);
-    draw_card(gfx, card);
+    render::draw_card(*canvas, card);
     // 标签与说明各占一行（不用 vcenter）：44 高的卡片里 vcenter 的标签会与 y+24 的说明压在一起。
-    draw_text(gfx, "JPG 质量", l_x + 16, y + 4, 0, p.text_primary);
-    draw_text(gfx, "仅 JPG 生效，PNG / BMP 忽略此项", l_x + 16, y + 23, 5, p.text_tertiary);
+    render::draw_text(*canvas, "JPG 质量", l_x + 16, y + 4, 0, p.text_primary);
+    render::draw_text(*canvas, "仅 JPG 生效，PNG / BMP 忽略此项", l_x + 16, y + 23, 5, p.text_tertiary);
 
     Button minus;
     minus.text = "−";
     minus.style = BtnStyle::Standard;
     minus.rect = RectF(l_x + l_w - 172.0f, y + 8.0f, 36.0f, 28.0f);
-    draw_command_button(fc, minus, screenshot_page_cmd(kShotSlotQualityMinus));
+    draw_canvas_command_button(fc, minus, screenshot_page_cmd(kShotSlotQualityMinus));
 
     Button plus;
     plus.text = "+";
     plus.style = BtnStyle::Standard;
     plus.rect = RectF(l_x + l_w - 52.0f, y + 8.0f, 36.0f, 28.0f);
-    draw_command_button(fc, plus, screenshot_page_cmd(kShotSlotQualityPlus));
+    draw_canvas_command_button(fc, plus, screenshot_page_cmd(kShotSlotQualityPlus));
 
     const std::string value = std::to_string(sc.jpeg_quality);
-    draw_text(gfx, value, l_x + l_w - 130.0f + (80.0f - measure_text(value, 6)) / 2,
+    render::draw_text(*canvas, value,
+                      l_x + l_w - 130.0f + (80.0f - render::measure_text(*canvas, value, 6)) / 2,
               y + 8.0f, 6, p.text_primary, true, 28.0f);
     y += 52;
   }
@@ -465,7 +473,7 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
   y += 8;
 
   // ── 行为 ──
-  draw_text(gfx, "行为", l_x, y, 2, p.text_primary);
+  render::draw_text(*canvas, "行为", l_x, y, 2, p.text_primary);
   y += 28;
   y += draw_toggle_line(fc, l_x, y, l_w, "有选区时退出需确认",
                         "按 Esc 或点关闭时，若还没复制/保存会先问一次", sc.exit_ask,
@@ -501,20 +509,20 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
        8;
   {
     const RectF card(l_x, y, l_w, 56.0f);
-    draw_card(gfx, card);
-    draw_text(gfx, "让出热键的程序", l_x + 16, y, 0, p.text_primary, true, 56.0f);
+    render::draw_card(*canvas, card);
+    render::draw_text(*canvas, "让出热键的程序", l_x + 16, y, 0, p.text_primary, true, 56.0f);
     const float edit_x = l_x + 16 + 130.0f;
     const float edit_w = std::max(l_w - 32.0f - 130.0f, 160.0f);
     edit_fields::draw_frame(fc, "screenshot_block_apps", RectF(edit_x, y + 12.0f, edit_w, 32.0f));
     y += 64;
-    draw_text(gfx, ellipsize("程序名用 | 分隔，例如：obs64.exe | game.exe", 5, l_w - 32),
+    render::draw_text(*canvas, render::ellipsize(*canvas, "程序名用 | 分隔，例如：obs64.exe | game.exe", 5, l_w - 32),
               l_x + 16, y, 5, p.text_tertiary);
     y += 26;
   }
   y += 8;
 
   // ── 页脚 ──
-  draw_text(gfx, std::string("dormouse ") + DORMOUSE_VERSION + " · 截图来自本机抓屏，"
+  render::draw_text(*canvas, std::string("dormouse ") + DORMOUSE_VERSION + " · 截图来自本机抓屏，"
             "不联网",
             l_x, y, 5, p.text_tertiary);
   y += 24;
@@ -530,8 +538,8 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
     const float dx = box.x;
     const float dy = box.y;
     const float dw = box.w;
-    fill_rounded_safe(gfx, box, p.surface_card, 8.0f);
-    draw_rounded_stroke(gfx, box, p.stroke_card, 8.0f);
+    render::fill_rounded_safe(*canvas, box, p.surface_card, 8.0f);
+    render::draw_rounded_stroke(*canvas, box, p.stroke_card, 8.0f);
     for (int i = 0; i < count; ++i) {
       const RectF row(dx + pad, dy + pad + static_cast<float>(i) * (row_h + 2.0f),
                       dw - pad * 2.0f, row_h);
@@ -539,16 +547,16 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
       const bool selected = sc.name_template == i;
       fc.register_hit(row, cmd, to_utf8(screenshot_naming::template_text(i)));
       if (selected) {
-        fill_rounded_safe(gfx, row, p.accent_subtle, 5.0f);
+        render::fill_rounded_safe(*canvas, row, p.accent_subtle, 5.0f);
       } else if (fc.hover_id() == cmd) {
-        fill_rounded_safe(gfx, row, p.control_hover, 5.0f);
+        render::fill_rounded_safe(*canvas, row, p.control_hover, 5.0f);
       }
       const std::string label =
           "模板 " + std::to_string(i + 1) + "  " +
-          ellipsize(to_utf8(screenshot_naming::template_text(i)), 5, row.w - 68.0f);
-      draw_text(gfx, label, row.x + 10.0f, row.y, 5,
+          render::ellipsize(*canvas, to_utf8(screenshot_naming::template_text(i)), 5, row.w - 68.0f);
+      render::draw_text(*canvas, label, row.x + 10.0f, row.y, 5,
                 selected ? p.accent : p.text_primary, true, row.h);
-      if (selected) draw_text(gfx, "已选", row.x + row.w - 42.0f, row.y, 5, p.accent, true, row.h);
+      if (selected) render::draw_text(*canvas, "已选", row.x + row.w - 42.0f, row.y, 5, p.accent, true, row.h);
     }
   }
 

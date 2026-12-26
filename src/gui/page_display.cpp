@@ -85,7 +85,7 @@ bool row_visible(const FrameContext& fc, const Box& row) {
 // 因此多这两个参数 —— 区间不参与几何，只决定手柄位置，绘制与换算仍然同源。
 // 不收 page_layout：可视性一律问 FrameContext（见 row_visible），少一个「两处各自解释
 // 滚动」的机会。
-void draw_page_slider(FrameContext& fc, void* gfx, const Box& box, int value, bool enabled,
+void draw_page_slider(FrameContext& fc, render::Canvas* canvas, const Box& box, int value, bool enabled,
                       bool dragging, Cmd cmd, RectF& track_out, float min_value = 0.0f,
                       float max_value = 100.0f) {
   Slider slider;
@@ -99,7 +99,7 @@ void draw_page_slider(FrameContext& fc, void* gfx, const Box& box, int value, bo
   if (!enabled || !row_visible(fc, box)) {
     // 不可用 / 不可见时清空轨迹：避免上一帧的矩形被拖拽换算误用。
     track_out = RectF();
-    draw_slider(gfx, slider, BtnState::Disabled);
+    render::draw_slider(*canvas, slider, BtnState::Disabled);
     return;
   }
 
@@ -109,15 +109,15 @@ void draw_page_slider(FrameContext& fc, void* gfx, const Box& box, int value, bo
   track_out = RectF(track.x, track.y, track.w, track.h);
   const BtnState state =
       fc.hover_id() == cmd ? (dragging ? BtnState::Press : BtnState::Hover) : BtnState::Normal;
-  draw_slider(gfx, slider, state);
+  render::draw_slider(*canvas, slider, state);
 }
 
 // 右端读数：右对齐到读数列右缘，数字宽度变化时不推动滑块。
-void draw_readout(void* gfx, const Box& box, const std::string& text, bool enabled,
+void draw_readout(render::Canvas* canvas, const Box& box, const std::string& text, bool enabled,
                   const Palette& p) {
-  const float w = measure_text(text, 5);
-  draw_text(gfx, text, box.x + box.w - w, box.y, 5,
-            enabled ? p.text_primary : p.text_disabled, true, box.h);
+  const float w = render::measure_text(*canvas, text, 5);
+  render::draw_text(*canvas, text, box.x + box.w - w, box.y, 5,
+                    enabled ? p.text_primary : p.text_disabled, true, box.h);
 }
 
 // 声音锁「响应速度」分段控件的显示项：文案取自 sound_lock_math::preset_label ——
@@ -176,14 +176,14 @@ void draw_step_buttons(FrameContext& fc, float right, float y, Cmd down, Cmd up,
   minus.style = BtnStyle::Subtle;
   minus.enabled = enabled && value > 0;
   minus.rect = RectF(right - 72, y, 32, 28);
-  draw_command_button(fc, minus, down);
+  draw_canvas_command_button(fc, minus, down);
 
   Button plus;
   plus.text = "+";
   plus.style = BtnStyle::Subtle;
   plus.enabled = enabled && value < 100;
   plus.rect = RectF(right - 36, y, 32, 28);
-  draw_command_button(fc, plus, up);
+  draw_canvas_command_button(fc, plus, up);
 }
 
 // powercfg 输出按行切分，取前 max_lines 行非空内容；返回是否还有被折叠的行。
@@ -223,17 +223,18 @@ std::vector<std::string> head_lines(const std::string& text, size_t max_lines, b
 // 同型号/查保修的关键串。没有截断时不登记 —— 短值弹一个内容一样的气泡纯属打扰。
 //
 // tooltip_text 传 nullptr 表示「不登记」（短值）；命令号一格一个，见 ui_ids.h。
-void draw_info_field(void* gfx, FrameContext& fc, float x, float w, float y,
+void draw_info_field(render::Canvas* canvas, FrameContext& fc, float x, float w, float y,
                      const std::string& label, const std::string& value, Cmd tooltip_cmd,
                      const Palette& p) {
   constexpr int kSmall = 5;
   const float row_h = display_page_math::kBrightnessInfoRowH;
-  draw_text(gfx, label, x, y, kSmall, p.text_tertiary, true, row_h);
+  render::draw_text(*canvas, label, x, y, kSmall, p.text_tertiary, true, row_h);
 
   const float value_x = x + display_page_math::kBrightnessInfoLabelW;
   const float value_w = std::max(w - display_page_math::kBrightnessInfoLabelW, 0.0f);
-  const bool truncated = measure_text(value, 0) > value_w;
-  draw_text(gfx, ellipsize(value, 0, value_w), value_x, y, 0, p.text_secondary, true, row_h);
+  const bool truncated = render::measure_text(*canvas, value, 0) > value_w;
+  render::draw_text(*canvas, render::ellipsize(*canvas, value, 0, value_w), value_x, y, 0,
+                    p.text_secondary, true, row_h);
 
   if (truncated) {
     fc.register_hit(RectF(x, y, w, row_h), tooltip_cmd, value);
@@ -312,13 +313,13 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
   const Palette& p = fc.palette();
   const float l_x = page_layout.x;
   const float l_w = page_layout.w;
-  void* gfx = fc.gfx();
+  render::Canvas* canvas = fc.canvas();
   DisplayPageState& dp = st.display;
   float y = page_layout.y;
 
   // ── 标题 ──
-  draw_text(gfx, "显示与音量", l_x, y, 3, p.text_primary);
-  draw_text(gfx, "主音量、屏幕亮度与显示器开关（与网页端远程指令同源能力）", l_x, y + 30, 1,
+  render::draw_text(*canvas, "显示与音量", l_x, y, 3, p.text_primary);
+  render::draw_text(*canvas, "主音量、屏幕亮度与显示器开关（与网页端远程指令同源能力）", l_x, y + 30, 1,
             p.text_tertiary);
   y += 56;
 
@@ -326,15 +327,15 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
   const int64_t now = now_ms();
   const std::string off_hint = monitor_off_hint(dp, now);
   if (!dp.error.empty()) {
-    draw_text(gfx, ellipsize(dp.error, 5, l_w - 24), l_x, y, 5, p.danger);
+    render::draw_text(*canvas, render::ellipsize(*canvas, dp.error, 5, l_w - 24), l_x, y, 5, p.danger);
   } else if (!off_hint.empty()) {
     // 息屏倒计时 / 已取消：就地反馈。主窗口可能被最小化到托盘，只靠 Toast 会看不见。
-    draw_text(gfx, ellipsize(off_hint, 5, l_w - 24), l_x, y, 5,
+    render::draw_text(*canvas, render::ellipsize(*canvas, off_hint, 5, l_w - 24), l_x, y, 5,
               dp.monitor_off_pending ? p.caution : p.success);
   } else if (dp.refreshing) {
-    draw_text(gfx, "正在读取设备当前状态…", l_x, y, 5, p.text_tertiary);
+    render::draw_text(*canvas, "正在读取设备当前状态…", l_x, y, 5, p.text_tertiary);
   } else {
-    draw_text(gfx, "调整后立即生效；滑块拖动到目标值后松手才会下发", l_x, y, 5,
+    render::draw_text(*canvas, "调整后立即生效；滑块拖动到目标值后松手才会下发", l_x, y, 5,
               p.text_tertiary);
   }
   y += 22;
@@ -347,10 +348,10 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                                //（只向下改变高度，不影响上面的频段行与门限红线）。
                                dp.sound_lock_preset == sound_lock_math::ResponsePreset::Custom);
     const RectF card(l_x, y, l_w, m.height);
-    draw_card(gfx, card);
-    draw_icon(gfx, icons::VOLUME, l_x + kPad + 9, y + m.header_y + 14, 18,
+    render::draw_card(*canvas, card);
+    canvas->draw_icon( icons::VOLUME, l_x + kPad + 9, y + m.header_y + 14, 18,
               dp.volume_ok ? p.accent : p.text_disabled);
-    draw_text(gfx, "系统音量", l_x + kPad + 26, y + m.header_y, 0, p.text_primary);
+    render::draw_text(*canvas, "系统音量", l_x + kPad + 26, y + m.header_y, 0, p.text_primary);
 
     // 展开/收起（逐软件音量）。无音频端点时禁用：那种情况下列表必然是空的，
     // 让按钮可点只会得到一次「展开后什么都没有」的困惑。
@@ -363,7 +364,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
       expand.style = BtnStyle::Subtle;
       expand.enabled = dp.volume_ok;
       expand.rect = RectF(l_x + l_w - kPad - 96 - 8 - kExpandW, y + m.header_y, kExpandW, 28);
-      draw_command_button(fc, expand, CMD_DISPLAY_VOLUME_EXPAND);
+      draw_canvas_command_button(fc, expand, CMD_DISPLAY_VOLUME_EXPAND);
     }
 
     Button mute;
@@ -371,24 +372,24 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     mute.style = dp.muted ? BtnStyle::Accent : BtnStyle::Standard;
     mute.enabled = dp.volume_ok;
     mute.rect = RectF(l_x + l_w - kPad - 96, y + m.header_y, 96, 28);
-    draw_command_button(fc, mute, CMD_DISPLAY_MUTE_TOGGLE);
+    draw_canvas_command_button(fc, mute, CMD_DISPLAY_MUTE_TOGGLE);
 
     // 显示值三级优先（拖动值 → 在途意图 → 设备真值）：松手后设备真值要等结果回来才更新，
     // 期间直接读 dp.volume 的话滑块与读数会先跳回旧值再跳到新值（就是那下「抽搐」）。
     const int volume = display_volume_shown(dp);
     const RectF row(l_x + kPad, y + m.slider_y, l_w - kPad * 2 - 44 - 76, kRowH);
-    draw_page_slider(fc, gfx, Box{row.x, row.y, row.w, row.h}, volume, dp.volume_ok,
+    draw_page_slider(fc, canvas, Box{row.x, row.y, row.w, row.h}, volume, dp.volume_ok,
                      dp.volume_dragging, CMD_DISPLAY_VOL_SLIDER, dp.volume_track);
-    draw_text(gfx, std::to_string(volume) + "%", row.x + row.w + 12, y + m.slider_y, 0,
+    render::draw_text(*canvas, std::to_string(volume) + "%", row.x + row.w + 12, y + m.slider_y, 0,
               dp.volume_ok ? p.text_primary : p.text_disabled, true, kRowH);
     draw_step_buttons(fc, l_x + l_w - kPad, y + m.slider_y + 2, CMD_DISPLAY_VOL_STEP_DOWN,
                       CMD_DISPLAY_VOL_STEP_UP, dp.volume_ok, volume);
 
     if (dp.volume_ok) {
-      draw_text(gfx, dp.muted ? "已静音（音量值保持不变）" : "调节的是默认播放设备的主音量",
+      render::draw_text(*canvas, dp.muted ? "已静音（音量值保持不变）" : "调节的是默认播放设备的主音量",
                 l_x + kPad, y + m.hint_y, 5, dp.muted ? p.caution : p.text_tertiary);
     } else {
-      draw_text(gfx, "未检测到可用的音频播放设备，暂不支持调节", l_x + kPad, y + m.hint_y, 5,
+      render::draw_text(*canvas, "未检测到可用的音频播放设备，暂不支持调节", l_x + kPad, y + m.hint_y, 5,
                 p.caution);
     }
 
@@ -402,9 +403,9 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     {
       const bool on = dp.sound_lock_on;
       const float row_center_y = y + m.lock_y + kRowH * 0.5f;
-      draw_icon(gfx, icons::SHIELD, l_x + kPad + 9, row_center_y, 18,
+      canvas->draw_icon( icons::SHIELD, l_x + kPad + 9, row_center_y, 18,
                 on ? p.accent : p.text_disabled);
-      draw_text(gfx, "声音锁", l_x + kPad + 26, y + m.lock_y, 0, p.text_primary, true, kRowH);
+      render::draw_text(*canvas, "声音锁", l_x + kPad + 26, y + m.lock_y, 0, p.text_primary, true, kRowH);
 
       Switch sw;
       sw.on = on;
@@ -417,17 +418,17 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
       float sub_right = sw.rect.x - 12.0f;
       if (on) {
         const std::string limit_text = "限度 " + std::to_string(dp.sound_lock_limit) + "%";
-        const float limit_w = measure_text(limit_text, 5);
-        draw_text(gfx, limit_text, sw.rect.x - 12.0f - limit_w, y + m.lock_y, 5,
+        const float limit_w = render::measure_text(*canvas, limit_text, 5);
+        render::draw_text(*canvas, limit_text, sw.rect.x - 12.0f - limit_w, y + m.lock_y, 5,
                   p.text_secondary, true, kRowH);
         sub_right = sw.rect.x - 12.0f - limit_w - 12.0f;
       }
 
-      const float sub_x = l_x + kPad + 26 + measure_text("声音锁", 0) + 12.0f;
+      const float sub_x = l_x + kPad + 26 + render::measure_text(*canvas, "声音锁", 0) + 12.0f;
       if (sub_right > sub_x) {
         const std::string sub = on ? "任一段超过红线就自动压低音量"
                                    : "开启后分频段检测并自动压低超限的声音";
-        draw_text(gfx, ellipsize(sub, 5, sub_right - sub_x), sub_x, y + m.lock_y, 5,
+        render::draw_text(*canvas, render::ellipsize(*canvas, sub, 5, sub_right - sub_x), sub_x, y + m.lock_y, 5,
                   p.text_tertiary, true, kRowH);
       }
 
@@ -437,9 +438,9 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         fc.register_hit(RectF(l_x + kPad + 26, y + m.lock_y,
                               sw.rect.x + sw.rect.w - (l_x + kPad + 26), kRowH),
                         toggle_cmd);
-        draw_switch(gfx, sw, fc.hover_id() == toggle_cmd ? BtnState::Hover : BtnState::Normal);
+        render::draw_switch(*canvas, sw, fc.hover_id() == toggle_cmd ? BtnState::Hover : BtnState::Normal);
       } else {
-        draw_switch(gfx, sw, BtnState::Normal);
+        render::draw_switch(*canvas, sw, BtnState::Normal);
       }
 
       if (on) {
@@ -455,16 +456,16 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         meter.limit_percent = dp.sound_lock_limit;
         meter.enabled = dp.sound_lock_available;
         meter.dragging = dp.sound_lock_dragging;
-        draw_band_meter(gfx, meter);
+        render::draw_band_meter(*canvas, meter);
 
         // 每条一行：「低频」+ 条 + 右端读数。三行的条 x/w 相同，红线因此对齐成一列。
         for (int i = 0; i < display_page_math::kSoundLockBandCount; ++i) {
           const display_page_math::SoundLockBandRow& band_row = lock.rows[i];
           if (!row_visible(fc, band_row.label)) continue;
-          draw_text(gfx, sound_lock_math::band_label(static_cast<sound_lock_math::Band>(i)),
+          render::draw_text(*canvas, sound_lock_math::band_label(static_cast<sound_lock_math::Band>(i)),
                     band_row.label.x, band_row.label.y, 0, p.text_secondary, true,
                     display_page_math::kSoundLockBandRowH);
-          draw_readout(gfx,
+          draw_readout(canvas,
                        Box{band_row.value.x, band_row.value.y, band_row.value.w,
                            display_page_math::kSoundLockBandRowH},
                        std::to_string(sound_lock::band_percent(dp.sound_lock_levels, i)) + "%",
@@ -480,7 +481,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         // 降级与限幅中的文案用 caution 色，其余是次要色。
         const bool warn = !dp.sound_lock_available ||
                           (dp.sound_lock_levels_seen && dp.sound_lock_levels.limiting);
-        draw_text(gfx, ellipsize(sound_lock_status_text(dp), 5, l_w - kPad * 2), l_x + kPad,
+        render::draw_text(*canvas, render::ellipsize(*canvas, sound_lock_status_text(dp), 5, l_w - kPad * 2), l_x + kPad,
                   y + m.lock_hint_y, 5, warn ? p.caution : p.text_tertiary, true,
                   display_page_math::kSoundLockHintH);
 
@@ -488,7 +489,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         // 位置刻意在状态行之下（几何见 display_page_math.h）：切档位、展开自定义都不会
         // 挪动上面三条频段行与门限红线 —— 那正是「拖到一半行换人」这类投诉的来源。
         if (row_visible(fc, lock.speed_label)) {
-          draw_text(gfx, "响应速度", lock.speed_label.x, lock.speed_label.y, 0, p.text_secondary,
+          render::draw_text(*canvas, "响应速度", lock.speed_label.x, lock.speed_label.y, 0, p.text_secondary,
                     true, display_page_math::kSoundLockSpeedRowH);
 
           Segmented seg;
@@ -505,7 +506,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
             fc.register_hit(to_rect(lock.speed_cells[i]),
                             display_sound_lock_speed_cmd(i));
           }
-          draw_segmented(gfx, seg);
+          render::draw_segmented(*canvas, seg);
         } else {
           // 档位行滚出可视区：清掉两条滑块的轨迹，免得上一帧的矩形被拖拽换算误用
           // （与门限红线「没画过就不能拖」同一约定）。
@@ -531,18 +532,18 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
               continue;
             }
             // 单位写进读数（「8 ms」）：滑块本身没有刻度，不写单位用户看不出这是毫秒。
-            draw_text(gfx, labels[i], speed_row.label.x, speed_row.label.y, 0, p.text_secondary,
+            render::draw_text(*canvas, labels[i], speed_row.label.x, speed_row.label.y, 0, p.text_secondary,
                       true, display_page_math::kSoundLockSpeedRowH);
-            draw_page_slider(fc, gfx, speed_row.slider, values[i], true, dragging[i], cmds[i],
+            draw_page_slider(fc, canvas, speed_row.slider, values[i], true, dragging[i], cmds[i],
                             track, lo[i], hi[i]);
-            draw_readout(gfx, speed_row.value, std::to_string(values[i]) + " ms", true, p);
+            draw_readout(canvas, speed_row.value, std::to_string(values[i]) + " ms", true, p);
           }
         }
 
         // ── 峰值灵敏度（3.15.3）：排在**整个响应速度块之后**（几何见 display_page_math.h）──
         // 这一行同样只向下生长：切档位 / 展开自定义都不会挪动上面的频段行、门限红线与响应速度行。
         if (row_visible(fc, lock.peak_label)) {
-          draw_text(gfx, "峰值灵敏度", lock.peak_label.x, lock.peak_label.y, 0, p.text_secondary,
+          render::draw_text(*canvas, "峰值灵敏度", lock.peak_label.x, lock.peak_label.y, 0, p.text_secondary,
                     true, display_page_math::kSoundLockPeakRowH);
 
           Segmented seg;
@@ -558,7 +559,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
             if (!row_visible(fc, lock.peak_cells[i])) continue;
             fc.register_hit(to_rect(lock.peak_cells[i]), display_sound_lock_peak_cmd(i));
           }
-          draw_segmented(gfx, seg);
+          render::draw_segmented(*canvas, seg);
         }
 
         // 代价提示：常驻一行小字（恒占位、不跳版）。关闭时讲清「开启后会怎样」，
@@ -566,8 +567,8 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         // 文案由纯逻辑层产出（sound_lock_math::peak_sense_cost_hint），界面不自写一份措辞。
         if (row_visible(fc, lock.peak_hint)) {
           const bool peak_off = dp.sound_lock_peak_sense == sound_lock_math::PeakSense::Off;
-          draw_text(gfx,
-                    ellipsize(sound_lock_math::peak_sense_cost_hint(dp.sound_lock_peak_sense), 5,
+          render::draw_text(*canvas,
+                    render::ellipsize(*canvas, sound_lock_math::peak_sense_cost_hint(dp.sound_lock_peak_sense), 5,
                               lock.peak_hint.w),
                     lock.peak_hint.x, lock.peak_hint.y, 5,
                     peak_off ? p.text_tertiary : p.caution, true,
@@ -595,7 +596,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
           note = dp.sessions_ok ? "当前没有正在播放声音的程序"
                                 : "读取软件音量列表失败（无可用音频设备）";
         }
-        draw_text(gfx, note, l_x + kPad, y + m.list_y, 5, p.text_tertiary, true,
+        render::draw_text(*canvas, note, l_x + kPad, y + m.list_y, 5, p.text_tertiary, true,
                   display_page_math::kHintLineH);
       }
 
@@ -611,20 +612,20 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         const bool muted = display_page_math::session_muted_shown(line);
 
         if (row_visible(fc, boxes.label)) {
-          draw_text(gfx, ellipsize(name, 5, boxes.label.w), boxes.label.x, ry, 5,
+          render::draw_text(*canvas, render::ellipsize(*canvas, name, 5, boxes.label.w), boxes.label.x, ry, 5,
                     muted ? p.text_disabled : p.text_secondary, true, kRowH);
         }
 
         const Cmd slider_cmd = display_volume_row_cmd(i, kDisplayVolumeRowSlotSlider);
         RectF& track = dp.session_tracks[static_cast<size_t>(i)];
         const bool row_ok = row_visible(fc, boxes.slider);
-        draw_page_slider(fc, gfx, boxes.slider, shown, row_ok, line.drag_active, slider_cmd,
+        draw_page_slider(fc, canvas, boxes.slider, shown, row_ok, line.drag_active, slider_cmd,
                          track);
 
         if (row_ok) {
           // 读数右对齐；静音时写「静音」而不是数字 —— 静音后音量值仍然有效，
           // 显示数字会让人以为它没生效。
-          draw_readout(gfx, boxes.value, muted ? "静音" : (std::to_string(shown) + "%"), !muted, p);
+          draw_readout(canvas, boxes.value, muted ? "静音" : (std::to_string(shown) + "%"), !muted, p);
 
           Switch sw;
           sw.on = muted;
@@ -635,12 +636,12 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
           // 开关本体的热区偏小（40×20），向四周各放宽 4 像素：点上去更容易，
           // 且不会与右侧读数/左侧滑块热区重叠（行内还留着 8 像素间距）。
           fc.register_hit(RectF(sw.rect.x - 4, ry, sw.rect.w + 8, kRowH), mute_cmd);
-          draw_switch(gfx, sw, hover ? BtnState::Hover : BtnState::Normal);
+          render::draw_switch(*canvas, sw, hover ? BtnState::Hover : BtnState::Normal);
         }
       }
 
       if (m.overflow > 0) {
-        draw_text(gfx, "另有 " + std::to_string(m.overflow) + " 个程序未列出（可先关闭其它程序）",
+        render::draw_text(*canvas, "另有 " + std::to_string(m.overflow) + " 个程序未列出（可先关闭其它程序）",
                   l_x + kPad, y + volume_session_row_y(m, m.rows - 1) + kRowH + kRowGap, 5,
                   p.text_tertiary, true, display_page_math::kHintLineH);
       }
@@ -657,10 +658,10 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     const auto m = brightness_card(static_cast<int>(dp.monitors.size()),
                                    dp.monitor_info_expanded, info_monitors);
     const RectF card(l_x, y, l_w, m.height);
-    draw_card(gfx, card);
-    draw_icon(gfx, icons::SUN, l_x + kPad + 9, y + 22, 18,
+    render::draw_card(*canvas, card);
+    canvas->draw_icon( icons::SUN, l_x + kPad + 9, y + 22, 18,
               dp.bright_ok ? p.accent : p.text_disabled);
-    draw_text(gfx, "屏幕亮度", l_x + kPad + 26, y + 12, 0, p.text_primary);
+    render::draw_text(*canvas, "屏幕亮度", l_x + kPad + 26, y + 12, 0, p.text_primary);
 
     // 屏幕信息展开/收起（3.18.0）。与音量卡片的展开按钮同一形态：Subtle 风格、箭头
     // 指向「展开后内容在下方」。文案固定为「屏幕信息」——它描述的是这块卡片的内容本身，
@@ -673,7 +674,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
       info.style = BtnStyle::Subtle;
       info.enabled = true;  // 一块屏都没有也允许展开：那时展示的是一条占位说明
       info.rect = RectF(l_x + l_w - kPad - 80 - 8 - kExpandW, y + 10, kExpandW, 28);
-      draw_command_button(fc, info, CMD_DISPLAY_MONITOR_INFO_EXPAND);
+      draw_canvas_command_button(fc, info, CMD_DISPLAY_MONITOR_INFO_EXPAND);
     }
 
     Button refresh;
@@ -681,7 +682,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     refresh.style = BtnStyle::Standard;
     refresh.enabled = !dp.refreshing;
     refresh.rect = RectF(l_x + l_w - kPad - 80, y + 10, 80, 28);
-    draw_command_button(fc, refresh, CMD_DISPLAY_REFRESH);
+    draw_canvas_command_button(fc, refresh, CMD_DISPLAY_REFRESH);
 
     // 行状态与真值同步（正常情况下在 handle_display_result 里已对齐，这里兜底：
     // 行状态缺一条就会让「拖 A 屏写到 B 屏」，宁可多算一次也不留错位窗口）。
@@ -693,7 +694,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     }
 
     if (m.rows == 0) {
-      draw_text(gfx, dp.refreshing ? "正在读取各屏亮度…"
+      render::draw_text(*canvas, dp.refreshing ? "正在读取各屏亮度…"
                                    : "未检测到显示器（远程桌面会话下通常如此）",
                 l_x + kPad, y + m.first_row_y, 5, p.text_tertiary, true,
                 display_page_math::kHintLineH);
@@ -713,22 +714,22 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
           monitor.name.empty() ? ("显示器 " + std::to_string(i + 1)) : monitor.name;
 
       if (row_visible(fc, boxes.label)) {
-        draw_text(gfx, ellipsize(name, 5, boxes.label.w), boxes.label.x, ry, 5,
+        render::draw_text(*canvas, render::ellipsize(*canvas, name, 5, boxes.label.w), boxes.label.x, ry, 5,
                   ok ? p.text_secondary : p.text_disabled, true, kRowH);
       }
 
       const Cmd cmd = display_bright_row_cmd(i);
       RectF& track = dp.bright_tracks[static_cast<size_t>(i)];
       const bool row_ok = row_visible(fc, boxes.slider);
-      draw_page_slider(fc, gfx, boxes.slider, ok ? percent : 0, ok,
+      draw_page_slider(fc, canvas, boxes.slider, ok ? percent : 0, ok,
                        dp.bright_rows[static_cast<size_t>(i)].drag_active, cmd, track);
       if (row_ok) {
-        draw_readout(gfx, boxes.value, ok ? (std::to_string(percent) + "%") : "不支持", ok, p);
+        draw_readout(canvas, boxes.value, ok ? (std::to_string(percent) + "%") : "不支持", ok, p);
       }
     }
 
     if (m.overflow > 0) {
-      draw_text(gfx, "另有 " + std::to_string(m.overflow) + " 块屏未列出",
+      render::draw_text(*canvas, "另有 " + std::to_string(m.overflow) + " 块屏未列出",
                 l_x + kPad, y + brightness_monitor_row_y(m, m.rows - 1) + kRowH + kRowGap, 5,
                 p.text_tertiary, true, display_page_math::kHintLineH);
     }
@@ -742,7 +743,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         // 一条都没采到时只画这一行，不画十行「未知」——后者看起来像「这块屏所有信息都
         // 读不到」，而实际只是这次采集还没回来（或根本没有显示器）。
         // 卡片高度此时仍按屏数留足（不跳版），只是那段空间暂时空着。
-        draw_text(gfx,
+        render::draw_text(*canvas,
                   dp.monitor_info_loading ? "正在读取屏幕信息…"
                                           : "未检测到显示器，无屏幕信息可显示",
                   info_x, y + m.info_y, 5, p.text_tertiary, true,
@@ -767,7 +768,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                   : "显示器 " + std::to_string(i + 1);
           if (row_visible(fc,
                           Box{info_x, block_y, info_w, display_page_math::kBrightnessInfoTitleH})) {
-            draw_text(gfx, ellipsize(title, 0, info_w), info_x, block_y, 0, p.text_primary, true,
+            render::draw_text(*canvas, render::ellipsize(*canvas, title, 0, info_w), info_x, block_y, 0, p.text_primary, true,
                       display_page_math::kBrightnessInfoTitleH);
           }
 
@@ -807,13 +808,13 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                              Box{info_x, fy, info_w, display_page_math::kBrightnessInfoRowH})) {
               continue;
             }
-            draw_info_field(gfx, fc, info_x, info_w, fy, kBrightnessInfoFieldLabels[f],
+            draw_info_field(canvas, fc, info_x, info_w, fy, kBrightnessInfoFieldLabels[f],
                             values[f], monitor_info_field_cmd(i, f), p);
           }
         }
 
         if (m.info_overflow > 0) {
-          draw_text(gfx, "另有 " + std::to_string(m.info_overflow) + " 块屏的屏幕信息未列出", info_x,
+          render::draw_text(*canvas, "另有 " + std::to_string(m.info_overflow) + " 块屏的屏幕信息未列出", info_x,
                     y + brightness_info_monitor_y(m, m.info_rows - 1) +
                         display_page_math::kBrightnessInfoBlockH,
                     5, p.text_tertiary, true, display_page_math::kHintLineH);
@@ -835,12 +836,12 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
 
     const auto bm = display_page_math::bright_schedule_card(
         l_x, y, l_w, static_cast<int>(bs.rows.size()), bs.form_open);
-    draw_card(gfx, RectF(l_x, y, l_w, bm.height));
-    draw_icon(gfx, icons::CLOCK, l_x + kPad + 9, y + 22, 18,
+    render::draw_card(*canvas, RectF(l_x, y, l_w, bm.height));
+    canvas->draw_icon( icons::CLOCK, l_x + kPad + 9, y + 22, 18,
               bs.form_open ? p.accent : p.text_secondary);
-    draw_text(gfx, "定时亮度", l_x + kPad + 26, y + 12, 0, p.text_primary);
+    render::draw_text(*canvas, "定时亮度", l_x + kPad + 26, y + 12, 0, p.text_primary);
     // 说明按「右侧还给新建按钮」的宽度截断：窄窗口下不压到按钮上。
-    draw_text(gfx, ellipsize("到设定时刻自动调整亮度；仅程序运行时生效，错过的时刻不补执行", 5,
+    render::draw_text(*canvas, render::ellipsize(*canvas, "到设定时刻自动调整亮度；仅程序运行时生效，错过的时刻不补执行", 5,
                              std::max(l_w - kPad * 2 - 150.0f, 80.0f)),
               l_x + kPad, bm.subtitle_y, 5, p.text_tertiary);
 
@@ -849,7 +850,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     add.icon = bs.form_open ? icons::DOWN : icons::PLUS;
     add.style = BtnStyle::Subtle;
     add.rect = to_rect(bm.new_button);
-    draw_command_button(fc, add, CMD_DISPLAY_BRIGHT_PLAN_TOGGLE_FORM);
+    draw_canvas_command_button(fc, add, CMD_DISPLAY_BRIGHT_PLAN_TOGGLE_FORM);
 
     if (bs.form_open) {
       const bool weekly =
@@ -858,11 +859,11 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
       // ── 第一行：时刻 + 选择 | 亮度 + % ──
       const bool row1 = row_visible(fc, bm.time_label);
       if (row1) {
-        draw_text(gfx, "时刻", bm.time_label.x, bm.time_label.y, 5, p.text_tertiary, true,
+        render::draw_text(*canvas, "时刻", bm.time_label.x, bm.time_label.y, 5, p.text_tertiary, true,
                   bm.time_label.h);
-        draw_text(gfx, "亮度", bm.percent_label.x, bm.percent_label.y, 5, p.text_tertiary, true,
+        render::draw_text(*canvas, "亮度", bm.percent_label.x, bm.percent_label.y, 5, p.text_tertiary, true,
                   bm.percent_label.h);
-        draw_text(gfx, "%", bm.percent_unit.x, bm.percent_unit.y, 5, p.text_tertiary, true,
+        render::draw_text(*canvas, "%", bm.percent_unit.x, bm.percent_unit.y, 5, p.text_tertiary, true,
                   bm.percent_unit.h);
       }
       edit_fields::draw_frame(fc, "bright_plan_time", to_rect(bm.time_input));
@@ -873,13 +874,13 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         pick.style = BtnStyle::Standard;
         pick.rect = to_rect(bm.time_pick);
         pick.tooltip = "打开时 / 分选择面板";
-        draw_command_button(fc, pick, CMD_DISPLAY_BRIGHT_PLAN_PICK_TIME);
+        draw_canvas_command_button(fc, pick, CMD_DISPLAY_BRIGHT_PLAN_PICK_TIME);
       }
 
       // ── 第二行：重复分段 | 重复次数 | 目标屏 ──
       const bool row2 = row_visible(fc, bm.repeat_label);
       if (row2) {
-        draw_text(gfx, "重复", bm.repeat_label.x, bm.repeat_label.y, 5, p.text_tertiary, true,
+        render::draw_text(*canvas, "重复", bm.repeat_label.x, bm.repeat_label.y, 5, p.text_tertiary, true,
                   bm.repeat_label.h);
       }
       if (row2) {
@@ -895,13 +896,13 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                                 bm.repeat_seg.y, bm.repeat_cell_w, bm.repeat_seg.h),
                           bright_plan_repeat_cmd(i));
         }
-        draw_segmented(gfx, seg);
+        render::draw_segmented(*canvas, seg);
       }
       if (row2) {
         // 「重复次数」只在非一次性时出现（一次性的计划没有次数可言）；输入控件显隐由
         // edit_fields::update_visibility 同步，这里只画标签。
         if (bs.repeat != wake_repeat::index_of(wake_repeat::Repeat::Once)) {
-          draw_text(gfx, "重复次数", bm.count_label.x, bm.count_label.y, 5, p.text_tertiary, true,
+          render::draw_text(*canvas, "重复次数", bm.count_label.x, bm.count_label.y, 5, p.text_tertiary, true,
                     bm.count_label.h);
         }
         edit_fields::draw_frame(fc, "bright_plan_repeat_count", to_rect(bm.count_input));
@@ -913,14 +914,14 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         target.style = BtnStyle::Standard;
         target.rect = to_rect(bm.target);
         target.tooltip = "点击切换目标屏：全部屏 → 各显示器 → 全部屏";
-        draw_command_button(fc, target, CMD_DISPLAY_BRIGHT_PLAN_TARGET);
+        draw_canvas_command_button(fc, target, CMD_DISPLAY_BRIGHT_PLAN_TARGET);
       }
 
       // ── 第三行：执行日期（每周勾选）。恒占位：非「每周」时画成禁用态，
       //    切换重复方式不会让卡片长高或变矮。──
       const bool row3 = row_visible(fc, bm.weekday_label);
       if (row3) {
-        draw_text(gfx, "执行日期", bm.weekday_label.x, bm.weekday_label.y, 5,
+        render::draw_text(*canvas, "执行日期", bm.weekday_label.x, bm.weekday_label.y, 5,
                   weekly ? p.text_tertiary : p.text_disabled, true, bm.weekday_label.h);
         for (int wd = 0; wd < 7; ++wd) {
           const RectF cell(bm.weekday_label.x + bm.weekday_label.w +
@@ -930,13 +931,13 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                                     display_page_math::bright_card_layout::kWeekdayGap),
                            bm.weekday_y, bm.weekday_cell_w, bm.weekday_label.h);
           if (weekly) {
-            draw_toggle_cell(fc, cell, bright_plan_weekday_cmd(wd), wake_repeat::weekday_label(wd),
+            draw_canvas_toggle_cell(fc, cell, bright_plan_weekday_cmd(wd), wake_repeat::weekday_label(wd),
                              (bs.weekdays & (1u << wd)) != 0);
           } else {
             // 非「每周」时不可点：这里的勾选只对每周模式有意义，可点会让人以为选了就生效。
-            draw_rounded_stroke(gfx, cell, p.stroke_control, 4);
+            render::draw_rounded_stroke(*canvas, cell, p.stroke_control, 4);
             const std::string label = wake_repeat::weekday_label(wd);
-            draw_text(gfx, label, cell.x + (cell.w - measure_text(label, 5)) / 2.0f, cell.y, 5,
+            render::draw_text(*canvas, label, cell.x + (cell.w - render::measure_text(*canvas, label, 5)) / 2.0f, cell.y, 5,
                       p.text_disabled, true, cell.h);
           }
         }
@@ -944,7 +945,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
 
       // ── 第四行：错误文案 + 保存 / 取消 ──
       if (!bs.error.empty()) {
-        draw_text(gfx, ellipsize(bs.error, 5, bm.error_w), bm.error_x, bm.error_y, 5, p.danger,
+        render::draw_text(*canvas, render::ellipsize(*canvas, bs.error, 5, bm.error_w), bm.error_x, bm.error_y, 5, p.danger,
                   true, 18.0f);
       }
       {
@@ -952,12 +953,12 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
         save.text = "保存";
         save.style = BtnStyle::Accent;
         save.rect = to_rect(bm.save);
-        draw_command_button(fc, save, CMD_DISPLAY_BRIGHT_PLAN_SAVE);
+        draw_canvas_command_button(fc, save, CMD_DISPLAY_BRIGHT_PLAN_SAVE);
         Button cancel;
         cancel.text = "取消";
         cancel.style = BtnStyle::Standard;
         cancel.rect = to_rect(bm.cancel);
-        draw_command_button(fc, cancel, CMD_DISPLAY_BRIGHT_PLAN_CANCEL);
+        draw_canvas_command_button(fc, cancel, CMD_DISPLAY_BRIGHT_PLAN_CANCEL);
       }
     }
 
@@ -968,23 +969,23 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                                                                 bm.row_h);
       if (!row_visible(fc, boxes.time)) continue;
       const BrightScheduleUi::Row& row = bs.rows[static_cast<size_t>(i)];
-      draw_text(gfx, row.time_text, boxes.time.x, ry, 0,
+      render::draw_text(*canvas, row.time_text, boxes.time.x, ry, 0,
                 row.active ? p.text_primary : p.text_disabled, true, bm.row_h);
-      draw_text(gfx, ellipsize(row.detail, 5, boxes.detail.w), boxes.detail.x, ry, 5,
+      render::draw_text(*canvas, render::ellipsize(*canvas, row.detail, 5, boxes.detail.w), boxes.detail.x, ry, 5,
                 row.active ? p.text_secondary : p.text_disabled, true, bm.row_h);
       const std::string next = row.active ? ("下次 " + row.next_text) : std::string("已结束");
-      const float next_w = measure_text(next, 5);
-      draw_text(gfx, next, boxes.next.x + boxes.next.w - next_w, ry, 5, p.text_tertiary, true,
+      const float next_w = render::measure_text(*canvas, next, 5);
+      render::draw_text(*canvas, next, boxes.next.x + boxes.next.w - next_w, ry, 5, p.text_tertiary, true,
                 bm.row_h);
       Button remove;
       remove.text = "删除";
       remove.style = BtnStyle::Subtle;
       remove.rect = to_rect(boxes.action);
       remove.tooltip = "删除这条定时亮度计划";
-      draw_command_button(fc, remove, bright_plan_row_cmd(i));
+      draw_canvas_command_button(fc, remove, bright_plan_row_cmd(i));
     }
     if (bm.rows == 0) {
-      draw_text(gfx, "还没有计划：点右上角「新建」设一个到点自动调整的亮度", l_x + kPad,
+      render::draw_text(*canvas, "还没有计划：点右上角「新建」设一个到点自动调整的亮度", l_x + kPad,
                 bm.list_y, 5, p.text_tertiary, true, display_page_math::kHintLineH);
     }
 
@@ -994,8 +995,8 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
   // ───────────────────────── 卡片四：显示器开关 ─────────────────────────
   {
     const RectF card(l_x, y, l_w, 84);
-    draw_card(gfx, card);
-    draw_text(gfx, "显示器", l_x + kPad, y + 12, 0, p.text_primary);
+    render::draw_card(*canvas, card);
+    render::draw_text(*canvas, "显示器", l_x + kPad, y + 12, 0, p.text_primary);
 
     Button off;
     // 息屏走 3 秒反悔窗口：倒计时期间按钮就地变成倒计时文案并禁用（禁用按钮不注册命中，
@@ -1007,16 +1008,16 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     off.style = BtnStyle::Standard;
     off.enabled = !dp.monitor_off_pending;
     off.rect = RectF(l_x + kPad, y + 40, 116, 30);
-    draw_command_button(fc, off, CMD_DISPLAY_MONITOR_OFF);
+    draw_canvas_command_button(fc, off, CMD_DISPLAY_MONITOR_OFF);
 
     Button on;
     on.text = "点亮显示器";
     on.icon = icons::SUN;
     on.style = BtnStyle::Standard;
     on.rect = RectF(l_x + kPad + 112, y + 40, 128, 30);
-    draw_command_button(fc, on, CMD_DISPLAY_MONITOR_ON);
+    draw_canvas_command_button(fc, on, CMD_DISPLAY_MONITOR_ON);
 
-    draw_text(gfx, "息屏只关背光，不影响本机计划与唤醒定时器", l_x + kPad + 252, y + 40, 5,
+    render::draw_text(*canvas, "息屏只关背光，不影响本机计划与唤醒定时器", l_x + kPad + 252, y + 40, 5,
               p.text_tertiary, true, 30);
     y += 96;
   }
@@ -1025,9 +1026,9 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
   {
     auto& iw = st.idle_watch;
     const display_page_math::IdleCardMetrics im = display_page_math::idle_card(l_x, y, l_w);
-    draw_card(gfx, RectF(l_x, y, l_w, im.height));
-    draw_text(gfx, "闲置检测", l_x + kPad, y + im.title_y, 0, p.text_primary);
-    draw_text(gfx, "键鼠闲置到设定时长后自动执行；播放音视频 / 全屏游戏期间不算闲置",
+    render::draw_card(*canvas, RectF(l_x, y, l_w, im.height));
+    render::draw_text(*canvas, "闲置检测", l_x + kPad, y + im.title_y, 0, p.text_primary);
+    render::draw_text(*canvas, "键鼠闲置到设定时长后自动执行；播放音视频 / 全屏游戏期间不算闲置",
               l_x + kPad, y + im.subtitle_y, 5, p.text_tertiary);
 
     Segmented seg;
@@ -1045,21 +1046,21 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                             im.segments.y, im.segment_w, im.segments.h),
                       display_idle_action_cmd(i));
     }
-    draw_segmented(gfx, seg);
+    render::draw_segmented(*canvas, seg);
 
     // 闲置时长
-    draw_text(gfx, "闲置时长（分钟，1~120）", l_x + kPad, im.minutes_label_y, 5,
+    render::draw_text(*canvas, "闲置时长（分钟，1~120）", l_x + kPad, im.minutes_label_y, 5,
               p.text_tertiary);
     edit_fields::draw_frame(fc, "idle_minutes", to_rect(im.minutes_input));
     Button apply_min;
     apply_min.text = "应用";
     apply_min.style = BtnStyle::Standard;
     apply_min.rect = to_rect(im.minutes_apply);
-    draw_command_button(fc, apply_min, CMD_DISPLAY_IDLE_APPLY_MINUTES);
+    draw_canvas_command_button(fc, apply_min, CMD_DISPLAY_IDLE_APPLY_MINUTES);
 
     // 调低目标：非「调低亮度」档时置灰，但仍占位（切档不许让卡片高度跳动）
     const bool dim_on = iw.action == idle_watch_math::Action::Dim;
-    draw_text(gfx, "调低目标（%，0~50）", l_x + kPad, im.dim_label_y, 5,
+    render::draw_text(*canvas, "调低目标（%，0~50）", l_x + kPad, im.dim_label_y, 5,
               dim_on ? p.text_tertiary : p.text_disabled);
     edit_fields::draw_frame(fc, "idle_dim_percent", to_rect(im.dim_input));
     Button apply_dim;
@@ -1067,14 +1068,14 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     apply_dim.style = BtnStyle::Standard;
     apply_dim.enabled = dim_on;
     apply_dim.rect = to_rect(im.dim_apply);
-    draw_command_button(fc, apply_dim, CMD_DISPLAY_IDLE_APPLY_DIM_PERCENT);
+    draw_canvas_command_button(fc, apply_dim, CMD_DISPLAY_IDLE_APPLY_DIM_PERCENT);
 
     // 状态行：恒占位一行，文案由 idle_watch 统一生成（含「静音视频检测不可用」的降级说明）
     const std::string status = idle_watch::status_line(st, now);
-    draw_text(gfx, ellipsize(status, 5, l_w - kPad * 2),
+    render::draw_text(*canvas, render::ellipsize(*canvas, status, 5, l_w - kPad * 2),
               l_x + kPad, im.status_y, 5,
               iw.dimmed || iw.lock_pending ? p.text_secondary : p.text_tertiary, true, 18.0f);
-    draw_text(gfx, "开启后每拍只读一次键鼠时间戳；确认闲置时才枚举音频会话或运行 powercfg",
+    render::draw_text(*canvas, "开启后每拍只读一次键鼠时间戳；确认闲置时才枚举音频会话或运行 powercfg",
               l_x + kPad, im.cost_y, 5, p.text_tertiary);
 
     y += im.height + 12;
@@ -1083,42 +1084,42 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
   // ───────────────────────── 卡片五：待机阻止诊断 ─────────────────────────
   {
     const RectF card(l_x, y, l_w, 190);
-    draw_card(gfx, card);
-    draw_text(gfx, "待机阻止诊断", l_x + kPad, y + 12, 0, p.text_primary);
-    draw_text(gfx, "排查屏幕为何不自动关闭（powercfg /requests）", l_x + kPad,
+    render::draw_card(*canvas, card);
+    render::draw_text(*canvas, "待机阻止诊断", l_x + kPad, y + 12, 0, p.text_primary);
+    render::draw_text(*canvas, "排查屏幕为何不自动关闭（powercfg /requests）", l_x + kPad,
               y + 34, 5, p.text_tertiary);
 
     Button run;
     run.text = "运行诊断";
     run.style = BtnStyle::Standard;
     run.rect = RectF(l_x + l_w - kPad - 96, y + 10, 96, 28);
-    draw_command_button(fc, run, CMD_DISPLAY_DIAGNOSE);
+    draw_canvas_command_button(fc, run, CMD_DISPLAY_DIAGNOSE);
 
     float line_y = y + 60;
     if (dp.diagnose_ok) {
-      draw_text(gfx, "键鼠空闲 " + fmt_idle(dp.idle_ms), l_x + kPad, line_y, 0,
+      render::draw_text(*canvas, "键鼠空闲 " + fmt_idle(dp.idle_ms), l_x + kPad, line_y, 0,
                 p.text_secondary);
       line_y += 22;
 
       bool truncated = false;
       const auto lines = head_lines(dp.diagnose_requests, kMaxDiagLines, truncated);
       if (lines.empty()) {
-        draw_text(gfx, "powercfg 未返回内容", l_x + kPad, line_y, 5, p.text_tertiary);
+        render::draw_text(*canvas, "powercfg 未返回内容", l_x + kPad, line_y, 5, p.text_tertiary);
       } else {
         for (const auto& line : lines) {
-          draw_text(gfx, ellipsize(line, 5, l_w - kPad * 2 - 8), l_x + kPad, line_y, 5,
+          render::draw_text(*canvas, render::ellipsize(*canvas, line, 5, l_w - kPad * 2 - 8), l_x + kPad, line_y, 5,
                     p.text_secondary);
           line_y += 18;
         }
         if (truncated) {
-          draw_text(gfx, "…输出较长，完整内容请在命令行执行 powercfg /requests",
+          render::draw_text(*canvas, "…输出较长，完整内容请在命令行执行 powercfg /requests",
                     l_x + kPad, line_y, 5, p.text_tertiary);
         }
       }
     } else {
-      draw_text(gfx, "点击「运行诊断」查看当前有哪些请求阻止显示器关闭、",
+      render::draw_text(*canvas, "点击「运行诊断」查看当前有哪些请求阻止显示器关闭、",
                 l_x + kPad, line_y, 5, p.text_tertiary);
-      draw_text(gfx, "以及键鼠空闲时长（空闲时长久却仍亮屏，说明有程序在持有请求）。",
+      render::draw_text(*canvas, "以及键鼠空闲时长（空闲时长久却仍亮屏，说明有程序在持有请求）。",
                 l_x + kPad, line_y + 18, 5, p.text_tertiary);
     }
     y += 202;

@@ -18,6 +18,7 @@ void draw_info_bar(Canvas& canvas, const InfoBar& bar);
 void draw_segmented(Canvas& canvas, const Segmented& seg);
 void draw_slider(Canvas& canvas, const Slider& slider, BtnState state);
 void draw_switch(Canvas& canvas, const Switch& sw, BtnState state);
+void draw_band_meter(Canvas& canvas, const BandMeter& meter);
 void draw_hline(Canvas& canvas, float x1, float x2, float y, const Color& color);
 void draw_rounded_stroke(Canvas& canvas, const RectF& rect, const Color& color, float radius,
                          float width = 1.0f);

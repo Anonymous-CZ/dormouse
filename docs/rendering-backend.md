@@ -54,6 +54,8 @@
   徽章、开关/分段、倒计时和表单输入框外框都通过同一 Canvas 后端绘制。
 - 性能监控页（`page_metrics.cpp`）已切换：实时读数格、占用榜、告警开关/阈值和传感器
   状态全部走 Canvas；采集与绘制仍严格分离。
+- 显示与音量页（`page_display.cpp`）和截图页（`page_screenshot.cpp`）已完成切换，
+  包括滑块/步进、声音锁幅度条、亮度/音量列表、截图选项和快捷键行。
 - `FrameContext::canvas()` 是懒创建：只有页面真正调用时才建 `GdiCanvas`，power_alert /
   quick_panel 这类复用 `FrameContext` 的轻量窗口不付构造成本。
 - 同一次布局计算内不能混用 GDI / D2D 的测量结果：两套字体的字距与 hinting 不同，实测
@@ -74,7 +76,7 @@ ctest --test-dir build -C Release -R test_render_canvas --output-on-failure
 
 1. ~~让 `FrameContext` 持有一个 `Canvas`（先固定 `GdiCanvas`，行为与现在完全一致）。~~
 2. ~~先迁侧栏导航：它只依赖矩形、文字和图标，适合验证 Canvas 与旧控件是否逐像素一致。~~
-3. 按页面继续迁移：除显示与音量、截图两页外，其余页面已迁完；这两页之后进入 UI 视觉与交互优化。
+3. 所有主窗口页面已完成 Canvas 迁移；下一阶段转入 UI 视觉与交互优化。
 4. 每迁完一页，用 `--screenshot-page=NAME` 的离屏 PNG 做逐像素对照，并保留 GDI 后端回退。
 5. 全部页面迁完后，再把 `FrameContext` 的 `gfx()` 依赖从页面 API 中移除，最后评估是否继续
    使用 `ID2D1DCRenderTarget` 或切换到窗口渲染目标。
