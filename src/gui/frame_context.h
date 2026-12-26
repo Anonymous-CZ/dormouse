@@ -108,24 +108,36 @@ class FrameContext {
  public:
   // hits：帧间共享的命中表（on_paint 每帧清空重建，鼠标事件在两帧之间查询）。
   FrameContext(Gdiplus::Graphics* gfx, scheduler::SchedulerApp* app, const UiState& st,
-               HitRegistry& hits, const Layout& base, float client_w, float client_h)
+               HitRegistry& hits, const Layout& base, float client_w, float client_h,
+               void* canvas_hdc = nullptr, int canvas_width = 0, int canvas_height = 0,
+               float canvas_scale = 1.0f)
       : gfx_(gfx),
         app_(app),
         state_(&st),
         hits_(&hits),
         layout_(base),
         client_w_(client_w),
-        client_h_(client_h) {
+        client_h_(client_h),
+        canvas_hdc_(canvas_hdc),
+        canvas_width_(canvas_width),
+        canvas_height_(canvas_height),
+        canvas_scale_(canvas_scale) {
     content_clip_ = RectF(base.x, base.y, base.w, base.h);
   }
 
   Gdiplus::Graphics* gfx() const { return gfx_; }
 
-  // 阶段 2 的逐页迁移入口：默认仍是 GDI+（与现有页面逐像素一致），
-  // 后续可按页面把 Canvas 换成 D2D 后端。只有真正调用页面才会创建，避免
-  // power_alert / quick_panel 这些复用 FrameContext 的轻量窗口白付构造成本。
+  // 设置页默认使用 Direct2D/DirectWrite，初始化失败自动回退 GDI+。
+  // 其它窗口保持 GDI+，避免把轻量弹窗和离屏截图一起引入 D2D 设备生命周期。
   render::Canvas* canvas() const {
-    if (!canvas_) canvas_ = render::make_gdi_canvas(gfx_);
+    if (!canvas_) {
+      if (state_->page == Page::Settings && canvas_hdc_ != nullptr) {
+        canvas_ = render::make_d2d_canvas(canvas_hdc_, canvas_width_, canvas_height_,
+                                          canvas_scale_);
+        if (!canvas_ || !canvas_->valid()) canvas_.reset();
+      }
+      if (!canvas_) canvas_ = render::make_gdi_canvas(gfx_);
+    }
     return canvas_.get();
   }
   const Layout& layout() const { return layout_; }
@@ -284,6 +296,10 @@ class FrameContext {
   RectF content_clip_;
   float client_w_ = 0;
   float client_h_ = 0;
+  void* canvas_hdc_ = nullptr;
+  int canvas_width_ = 0;
+  int canvas_height_ = 0;
+  float canvas_scale_ = 1.0f;
   Cmd hover_override_ = CMD_NONE;
   bool has_hover_override_ = false;
 

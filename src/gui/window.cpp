@@ -722,7 +722,7 @@ void tick_power_alert() {
 
 // 单帧绘制（窗口 on_paint 与离屏截图共用）。W/H 为**物理像素**；内部按当前 DPI 做
 // 世界变换，全程以 96-DPI 逻辑单位描述布局。定义在 render_frame 一节（本文件后半）。
-void render_frame(Gdiplus::Graphics& g, int W, int H);
+void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc = nullptr);
 
 void on_paint() {
   const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed);
@@ -761,7 +761,7 @@ void on_paint() {
 
   {
     Gdiplus::Graphics g(mem);
-    render_frame(g, W, H);  // 绘制逻辑抽到 render_frame，供 --screenshot 离屏复用
+    render_frame(g, W, H, mem);  // 绘制逻辑抽到 render_frame，供 --screenshot 离屏复用
   }
 
   BitBlt(hdc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
@@ -771,7 +771,7 @@ void on_paint() {
 
 // 单帧绘制（窗口 on_paint 与离屏截图共用）。W/H 为物理像素；内部按当前 DPI 做
 // 世界变换，全程以 96-DPI 逻辑单位描述布局。
-void render_frame(Gdiplus::Graphics& g, int W, int H) {
+void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
   const float s = dpi::scale();
   g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   // 高 DPI（≥150%）下 ClearType 亚像素渲染收益为负（还易产生色边），
@@ -830,7 +830,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
   // 清空与紧跟其后的绘制必须在同一帧内完成：两者之间不会有任何鼠标事件（同属 UI 线程）。
   g_hits.clear();
   g_hits.reserve(96);  // 本帧目标数（导航 8 + 页面几十个），避免每帧都重新分配
-  FrameContext fc(&g, g_app, g_ui, g_hits, base, lw, lh);
+  // 设置页 Canvas 默认走 Direct2D/DirectWrite，失败时 FrameContext 自动回退 GDI+。
+  FrameContext fc(&g, g_app, g_ui, g_hits, base, lw, lh, canvas_hdc, W, H, s);
 
   // 原生输入框避让（3.14.2）：气泡矩形必须在页面绘制**之前**交给 edit_fields —— place() 每帧
   // 都会把控件重新摆出来，若等到最后一步的 draw_tooltip 才知道气泡在哪，这一帧的输入框仍然
