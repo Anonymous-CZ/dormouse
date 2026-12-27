@@ -736,9 +736,6 @@ void destroy_annot_edit() {
 }
 
 LRESULT CALLBACK annot_edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
-  if (m == WM_GETDLGCODE) {
-    return DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTALLKEYS;
-  }
   if (m == WM_KEYDOWN) {
     if (w == VK_RETURN) {
       commit_annot_text(true);
@@ -777,9 +774,7 @@ void begin_annot_text(POINT canvas_pt) {
   ::ShowWindow(g.annot_edit, SW_SHOW);
   // 抢焦点：用户刚在选区上点了一下（属于「刚收到输入事件」的进程），前台锁允许。
   ::SetForegroundWindow(g.annot_edit);
-  ::SetActiveWindow(g.annot_edit);
   ::SetFocus(g.annot_edit);
-  ::SendMessageW(g.annot_edit, EM_SETSEL, 0, 0);
 }
 
 void annot_down(int sx, int sy) {

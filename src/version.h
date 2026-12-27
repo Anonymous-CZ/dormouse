@@ -260,8 +260,7 @@
 //        修正导航动效节拍与窗口恢复同步绘制；隐藏或最小化时释放 Direct2D 设备缓存；设置页支持切换 D2D/DirectWrite 与 GDI+
 //        页面主体加入 10px 入场位移，统一渲染后端选择的配置持久化；补齐输入框 Tab 焦点循环
 //        修复长截图文字编辑框的主题、提交与销毁时序
-//        强化长截图文字框的窗口激活和键盘消息接收
-#define DORMOUSE_VERSION "3.41.32"
+#define DORMOUSE_VERSION "3.41.31"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"
