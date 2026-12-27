@@ -47,12 +47,12 @@ constexpr int kMinW = 760;
 // 另：默认窗口高 kWindowH = 680 仍容得下新的内容底部（654 + 20 内边距 = 674），不需要动。
 constexpr int kMinH = 700;
 // 3.37.0：240 → 180，侧边栏原先比内容区的一半还宽，视觉上主次失衡（用户反馈）。
-constexpr int kNavW = 180;
+constexpr int kNavW = 220;
 constexpr int kNavCollapsedW = 48;
 
 // 内容区相对侧栏 / 窗口边缘的内边距（current_layout 用）
 constexpr float kContentPadX = 24.0f;
-constexpr float kContentPadTop = 20.0f;
+constexpr float kContentPadTop = 28.0f;
 constexpr float kContentPadBottom = 20.0f;
 
 // UI 心跳定时器 ID。周期不再在此定死：初始周期与后续动态调档全部以 gui/paint_cadence.h
@@ -271,6 +271,7 @@ enum Cmd {
   CMD_SET_METRICS_PAGE = 69,
   CMD_SET_RENDER_BACKEND_D2D = 71,
   CMD_SET_RENDER_BACKEND_GDI = 72,
+  CMD_SET_ANIMATIONS = 73,
   CMD_SET_OPEN_PROGRAM_CONFIG = 61,
   CMD_SET_CHECK_UPDATE = 62,
 
@@ -485,7 +486,7 @@ inline bool is_settings_command(int id) {
          id == CMD_SET_REMOTE_CAP_0 || id == CMD_SET_REMOTE_CAP_1 || id == CMD_SET_REMOTE_CAP_2 ||
          id == CMD_SET_REMOTE_CAP_3 || id == CMD_SET_REMOTE_CAP_4 || id == CMD_SET_PUSH_INTERVAL ||
          id == CMD_SET_METRICS_PAGE || id == CMD_SET_RENDER_BACKEND_D2D ||
-         id == CMD_SET_RENDER_BACKEND_GDI;
+         id == CMD_SET_RENDER_BACKEND_GDI || id == CMD_SET_ANIMATIONS;
 }
 
 // 显示页的「逐行」命令段：每块屏一行亮度滑块、每个程序一行音量滑块 + 静音开关。
