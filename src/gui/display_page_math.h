@@ -609,7 +609,7 @@ inline void align_brightness_rows(std::vector<BrightnessRow>& rows,
 namespace idle_card_layout {
 
 inline constexpr float kTitleY = 12.0f;
-inline constexpr float kSubtitleY = 38.0f;
+inline constexpr float kSubtitleY = 34.0f;
 inline constexpr float kSegmentedY = 58.0f;
 inline constexpr float kSegmentedH = 32.0f;
 inline constexpr float kSegmentedCellW = 104.0f;   // 4 格 = 416，窄窗口也放得下
@@ -703,7 +703,7 @@ inline constexpr float kRowNextW = 104.0f;    // 列表行的「下次执行」�
 inline constexpr float kNewButtonW = 104.0f;
 inline constexpr float kNewButtonH = 28.0f;
 inline constexpr float kButtonH = 28.0f;
-inline constexpr float kListTop = 66.0f;      // 表单收起时列表首行的起点（相对卡片顶）
+inline constexpr float kListTop = 62.0f;      // 表单收起时列表首行的起点（相对卡片顶）
 
 }  // namespace bright_card_layout
 
