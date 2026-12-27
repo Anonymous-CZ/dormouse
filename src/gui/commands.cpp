@@ -670,13 +670,9 @@ void on_display_command(Cmd id, UiState& st) {
       display_host::request_apply(display_host::ReqKind::ToggleMute, 0, -1);
       break;
     case CMD_DISPLAY_MONITOR_OFF:
-      // 第一次点击进入 3 秒反悔窗口，第二次点击同一个按钮才取消息屏。
-      // 鼠标移动和键盘输入不再改变状态，避免用户只是把鼠标移开就意外取消。
-      if (dp.monitor_off_pending) {
-        cancel_monitor_off_countdown(st, /*by_input=*/true);
-      } else {
-        begin_monitor_off_countdown(st);
-      }
+      // 不再立刻息屏：先进 3 秒反悔窗口（期间任意键鼠输入即取消），到期才真正广播
+      // （见 monitor_off_countdown.h 与 window.cpp 的 WM_TIMER）。
+      begin_monitor_off_countdown(st);
       break;
     case CMD_DISPLAY_MONITOR_ON:
       dp.error.clear();
@@ -1938,12 +1934,30 @@ void cancel_monitor_off_countdown(UiState& st, bool by_input) {
 void tick_monitor_off_countdown(UiState& st) {
   auto& dp = st.display;
   if (!dp.monitor_off_pending) return;
-  if (now_ms() >= dp.monitor_off_deadline_ms) {
+
+  LASTINPUTINFO li{sizeof(li)};
+  const unsigned tick = GetLastInputInfo(&li) ? li.dwTime : 0;
+  switch (monitor_off_countdown::evaluate(dp.monitor_off_pending, now_ms(),
+                                          dp.monitor_off_deadline_ms,
+                                          dp.monitor_off_have_baseline, dp.monitor_off_input_tick,
+                                          tick)) {
+    case monitor_off_countdown::Tick::EstablishBaseline:
+      dp.monitor_off_input_tick = tick;
+      dp.monitor_off_have_baseline = true;
+      break;
+    case monitor_off_countdown::Tick::Cancel:
+      cancel_monitor_off_countdown(st, /*by_input=*/true);
+      break;
+    case monitor_off_countdown::Tick::Fire:
       dp.monitor_off_pending = false;
       dp.monitor_off_have_baseline = false;
       dp.monitor_off_deadline_ms = 0;
       // 到期：入队息屏广播（真正的系统调用在 display_host 工作线程，UI 线程不做）。
       display_host::request_apply(display_host::ReqKind::MonitorOff, 0, -1);
+      break;
+    case monitor_off_countdown::Tick::Wait:
+    case monitor_off_countdown::Tick::Idle:
+      break;
   }
 }
 
@@ -1963,7 +1977,7 @@ int monitor_off_remaining_seconds(const DisplayPageState& dp, int64_t now) {
 std::string monitor_off_hint(const DisplayPageState& dp, int64_t now) {
   if (dp.monitor_off_pending) {
     return std::to_string(monitor_off_remaining_seconds(dp, now)) +
-           " 秒后息屏，再点一次此按钮可取消息屏";
+           " 秒后息屏，移动鼠标或按键可取消";
   }
   if (dp.monitor_off_cancelled_at_ms > 0 &&
       now - dp.monitor_off_cancelled_at_ms < kMonitorOffHintMs) {

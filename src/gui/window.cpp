@@ -854,14 +854,18 @@ void draw_window_chrome(FrameContext& fc) {
   // 两套图标混在一起，否则窗口标题、任务栏和托盘会看起来像不同应用。
   if (const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed)) {
     if (const HICON icon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICONSM))) {
-      const float s = dpi::scale();
-      DrawIconEx(g_mem_dc, static_cast<int>(std::lround(14.0f * s)),
-                 static_cast<int>(std::lround(14.0f * s)), icon,
-                 static_cast<int>(std::lround(24.0f * s)), static_cast<int>(std::lround(24.0f * s)),
-                 0, nullptr, DI_NORMAL);
+      if (Gdiplus::Graphics* gfx = fc.gfx()) {
+        // GDI+ 没有直接接收 HICON 的 Graphics::DrawIcon，缓存一份资源位图即可。
+        // 标题栏每帧复用它，避免重复解码 exe 图标。
+        static Gdiplus::Bitmap* app_bitmap = nullptr;
+        if (!app_bitmap) app_bitmap = new Gdiplus::Bitmap(icon);
+        if (app_bitmap && app_bitmap->GetLastStatus() == Gdiplus::Ok) {
+          gfx->DrawImage(app_bitmap, Gdiplus::RectF(14.0f, 14.0f, 24.0f, 24.0f));
+        }
+      }
     }
   }
-  canvas->draw_text("睡鼠管家 · 电源计划", 58.0f, 0.0f, render::FontRole::Body,
+  canvas->draw_text("睡鼠管家 · 电源计划", 48.0f, 0.0f, render::FontRole::Body,
                    p.text_primary, true, kWindowChromeH);
 
   const Cmd commands[] = {CMD_WINDOW_MINIMIZE, CMD_WINDOW_MAXIMIZE, CMD_WINDOW_CLOSE};

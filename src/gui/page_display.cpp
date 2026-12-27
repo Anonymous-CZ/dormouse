@@ -1003,17 +1003,25 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     render::draw_text(*canvas, "显示器", l_x + kPad, y + 12, 0, p.text_primary);
 
     Button off;
-    // 息屏走 3 秒反悔窗口：倒计时期间仍保留同一个按钮，第二次点击才取消息屏。
-    // 鼠标移动和键盘输入不取消，避免轻微操作误触发「已取消息屏」。
+    // 息屏走 3 秒反悔窗口：倒计时期间按钮就地变成倒计时文案并禁用（禁用按钮不注册命中，
+    // 天然防重复点击），到期才真正广播；期间任意键鼠输入由 WM_TIMER 侧取消。
     off.text = dp.monitor_off_pending
                    ? (std::to_string(monitor_off_remaining_seconds(dp, now)) + " 秒后息屏…")
                    : "息屏";
     off.icon = icons::MOON;
     off.style = BtnStyle::Standard;
-    off.enabled = true;
+    off.enabled = !dp.monitor_off_pending;
     off.rect = RectF(l_x + kPad, y + 40, 116, 30);
     draw_canvas_command_button(fc, off, CMD_DISPLAY_MONITOR_OFF);
-    render::draw_text(*canvas, "息屏只关背光，不影响本机计划与唤醒定时器", l_x + kPad + 132, y + 40, 5,
+
+    Button on;
+    on.text = "点亮显示器";
+    on.icon = icons::SUN;
+    on.style = BtnStyle::Standard;
+    on.rect = RectF(l_x + kPad + 112, y + 40, 128, 30);
+    draw_canvas_command_button(fc, on, CMD_DISPLAY_MONITOR_ON);
+
+    render::draw_text(*canvas, "息屏只关背光，不影响本机计划与唤醒定时器", l_x + kPad + 252, y + 40, 5,
               p.text_tertiary, true, 30);
     y += 96;
   }
