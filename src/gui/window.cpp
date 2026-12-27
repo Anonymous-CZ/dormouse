@@ -850,21 +850,7 @@ void draw_window_chrome(FrameContext& fc) {
   // 标题栏完全使用客户区绘制，按钮和内容区跟随同一套 DPI / 主题 / 双缓冲路径。
   canvas->fill_rect(cr(RectF(0, 0, w, kWindowChromeH)), p.layer);
   canvas->draw_line(0, kWindowChromeH - 1.0f, w, kWindowChromeH - 1.0f, p.stroke_card, 1.0f);
-  // 标题栏使用 exe 资源里的应用图标。页面导航才使用 Lucide 语义图标，不能把
-  // 两套图标混在一起，否则窗口标题、任务栏和托盘会看起来像不同应用。
-  if (const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed)) {
-    if (const HICON icon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICONSM))) {
-      if (Gdiplus::Graphics* gfx = fc.gfx()) {
-        // GDI+ 没有直接接收 HICON 的 Graphics::DrawIcon，缓存一份资源位图即可。
-        // 标题栏每帧复用它，避免重复解码 exe 图标。
-        static Gdiplus::Bitmap* app_bitmap = nullptr;
-        if (!app_bitmap) app_bitmap = new Gdiplus::Bitmap(icon);
-        if (app_bitmap && app_bitmap->GetLastStatus() == Gdiplus::Ok) {
-          gfx->DrawImage(app_bitmap, Gdiplus::RectF(14.0f, 14.0f, 24.0f, 24.0f));
-        }
-      }
-    }
-  }
+  canvas->draw_icon(icons::MOON, 26.0f, kWindowChromeH * 0.5f, 22.0f, p.accent, 1.8f);
   canvas->draw_text("睡鼠管家 · 电源计划", 48.0f, 0.0f, render::FontRole::Body,
                    p.text_primary, true, kWindowChromeH);
 
@@ -997,12 +983,9 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
        g_ui.page == Page::Metrics || g_ui.page == Page::Screenshot);
   const Gdiplus::GraphicsState clip_state = g.Save();
   if (clip) {
-    // 滚动内容必须从内容区上沿开始裁剪。上方留 4px 会让标题在滚动后穿进
-    // 自绘标题栏，截图中看到的重叠正是这个边界造成的。
-    const RectF clip_r(page_base.x - 16, page_base.y, page_base.w + 32, page_base.h);
+    const RectF clip_r(page_base.x - 16, page_base.y - 4, page_base.w + 32, page_base.h + 8);
     fc.set_content_clip(clip_r);  // 供 EDIT 子控件判定可视性
     g.SetClip(Gdiplus::RectF(clip_r.x, clip_r.y, clip_r.w, clip_r.h));
-    fc.canvas()->push_clip(render::CanvasRect(clip_r.x, clip_r.y, clip_r.w, clip_r.h));
   }
   switch (g_ui.page) {
     case Page::Home:
@@ -1060,8 +1043,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
     }
     case Page::Screenshot: {
       // 截图页（3.23.0）：热键卡 + 抓屏 + 输出 + 行为，内容必然超过一屏。
-      Layout page_layout = page_base;
-      page_layout.y = page_base.y - g_ui.scroll.offset;
+      Layout page_layout = base;
+      page_layout.y = base.y - g_ui.scroll.offset;
       const float content_bottom = draw_page_screenshot(fc, g_ui, page_layout);
       g_ui.scroll.max_offset =
           scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
@@ -1069,7 +1052,6 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
     }
   }
   if (clip) {
-    fc.canvas()->pop_clip();
     g.Restore(clip_state);
     if (g_ui.scroll.offset > g_ui.scroll.max_offset) {
       g_ui.scroll.offset = g_ui.scroll.max_offset;

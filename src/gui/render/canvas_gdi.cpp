@@ -113,9 +113,6 @@ class GdiCanvas final : public Canvas {
     target_->DrawLine(&pen, Gdiplus::PointF(x1, y1), Gdiplus::PointF(x2, y2));
   }
 
-  void push_clip(const CanvasRect&) override {}
-  void pop_clip() override {}
-
   void draw_text(const std::string& utf8, float x, float y, FontRole font,
                  const Color& color, bool vcenter_in, float line_h) override {
     if (!target_ || utf8.empty()) return;
@@ -143,14 +140,11 @@ class GdiCanvas final : public Canvas {
   void draw_icon(const char* path_d, float cx, float cy, float size, const Color& color,
                  float stroke) override {
     if (!target_ || !path_d) return;
+    constexpr float kView = 24.0f;
+    const float s = size / kView;
+    const float org_x = cx - size / 2.0f;
+    const float org_y = cy - size / 2.0f;
     const auto& polys = cached_polys(path_d);
-    const auto box = svg_path::bounds(polys);
-    if (!box.valid) return;
-    const float width = std::max(0.001f, box.max_x - box.min_x);
-    const float height = std::max(0.001f, box.max_y - box.min_y);
-    const float s = size / std::max(width, height);
-    const float org_x = cx - (box.min_x + width * 0.5f) * s;
-    const float org_y = cy - (box.min_y + height * 0.5f) * s;
     Gdiplus::Pen pen(to_gp(color), std::max(0.75f, stroke * s));
     pen.SetLineJoin(Gdiplus::LineJoinRound);
     pen.SetStartCap(Gdiplus::LineCapRound);

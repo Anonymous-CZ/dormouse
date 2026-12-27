@@ -57,11 +57,6 @@ class Canvas : public TextEngine {
   virtual void draw_line(float x1, float y1, float x2, float y2, const Color& color,
                          float width = 1.0f) = 0;
 
-  // 内容滚动裁剪。GDI+ 后端由调用方的 Graphics 裁剪负责，Direct2D 后端需要
-  // 显式压入同一块裁剪区，否则页面会穿过自绘标题栏。
-  virtual void push_clip(const CanvasRect& rect) = 0;
-  virtual void pop_clip() = 0;
-
   // Lucide 24×24 路径图标，center + size（正方形）。stroke 是 24×24 viewBox 下的
   // 描边宽度（默认 2，Lucide 标准）；调用方传 icons::XXX 的 path 数据。
   virtual void draw_icon(const char* path_d, float cx, float cy, float size, const Color& color,
