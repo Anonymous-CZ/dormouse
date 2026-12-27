@@ -13,7 +13,6 @@
 #pragma once
 
 #include <cstdint>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -21,7 +20,6 @@
 #include <vector>
 
 #include "device_auth.h"
-#include "gui/render/canvas.h"
 #include "gui/theme.h"
 #include "gui/ui_ids.h"
 #include "gui/ui_state.h"
@@ -120,14 +118,6 @@ class FrameContext {
   }
 
   Gdiplus::Graphics* gfx() const { return gfx_; }
-
-  // 阶段 2 的逐页迁移入口：默认仍是 GDI+（与现有页面逐像素一致），
-  // 后续可按页面把 Canvas 换成 D2D 后端。只有真正调用页面才会创建，避免
-  // power_alert / quick_panel 这些复用 FrameContext 的轻量窗口白付构造成本。
-  render::Canvas* canvas() const {
-    if (!canvas_) canvas_ = render::make_gdi_canvas(gfx_);
-    return canvas_.get();
-  }
   const Layout& layout() const { return layout_; }
   Layout& layout() { return layout_; }
   // 整个客户区尺寸（对话框与 Toast 需相对整窗定位，内容区布局不含侧栏）
@@ -276,7 +266,6 @@ class FrameContext {
 
  private:
   Gdiplus::Graphics* gfx_;
-  mutable std::unique_ptr<render::Canvas> canvas_;
   scheduler::SchedulerApp* app_;
   const UiState* state_;
   HitRegistry* hits_;
