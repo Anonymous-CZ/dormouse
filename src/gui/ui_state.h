@@ -773,7 +773,7 @@ struct UiState {
     if (page == value) return;
     page_transition_from = page;
     page = value;
-    page_transition_until_ms = settings.animations ? now_ms() + 280 : 0;
+    page_transition_until_ms = now_ms() + 280;
     profiler::note_page_request();
   }
   bool nav_collapsed = false;

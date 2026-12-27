@@ -45,7 +45,6 @@
 #include "gui/edit_fields.h"
 #include "gui/frame_context.h"
 #include "gui/app_icon.h"
-#include "gui/icons.h"
 #include "gui/hotkey_host.h"
 #include "gui/input_lock.h"
 #include "gui/input_lock_math.h"
@@ -405,7 +404,7 @@ paint_cadence::Visibility current_visibility(HWND hwnd) {
 //  4) 息屏倒计时与「已取消息屏」淡出窗口（kMonitorOffHintMs=2500，秒数文案要跳动）
 bool has_subsecond_content() {
   return g_ui.dialog.is_open() || g_ui.update.installing ||
-         (g_ui.settings.animations && g_ui.page_transition_until_ms > now_ms()) ||
+         g_ui.page_transition_until_ms > now_ms() ||
          toast_queue().needs_repaint(now_ms()) ||
          monitor_off_hint_active(g_ui.display, now_ms()) ||
          // 闲置检测的锁屏倒计时 / 「已取消锁屏」提示（3.19.0）：与息屏反悔窗口同理，
@@ -483,7 +482,7 @@ void log_cadence_change(HWND hwnd, unsigned interval_ms) {
 
 bool tick_paint_cadence(HWND hwnd) {
   const int64_t now = now_ms();
-  const bool transition_was_active = g_ui.settings.animations && g_ui.page_transition_until_ms > now;
+  const bool transition_was_active = g_ui.page_transition_until_ms > now;
   paint_cadence::Inputs in;
   in.visibility = current_visibility(hwnd);
   in.subsecond_content = has_subsecond_content();
@@ -790,14 +789,6 @@ void show_main_window(HWND hwnd) {
   SetForegroundWindow(hwnd);
 }
 
-void hide_main_window(HWND hwnd) {
-  // 隐藏到托盘后不再需要最后一帧的像素缓存。释放 GDI 位图与 Direct2D 设备缓存，
-  // 避免长时间驻留时继续占用与窗口尺寸相关的内存。
-  render::discard_d2d_resources();
-  release_backbuffer();
-  ShowWindow(hwnd, SW_HIDE);
-}
-
 void on_paint() {
   const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed);
   if (!hwnd) return;
@@ -831,56 +822,6 @@ void on_paint() {
   BitBlt(hdc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
   EndPaint(hwnd, &ps);
   profiler::frame_end(profile_frame, static_cast<int>(g_ui.page));
-}
-
-RectF titlebar_button_rect(Cmd id, float client_w) {
-  constexpr float kButtonW = 46.0f;
-  constexpr float kButtonY = 4.0f;
-  if (id == CMD_WINDOW_MINIMIZE) return RectF(client_w - kButtonW * 3.0f, kButtonY, kButtonW, 44.0f);
-  if (id == CMD_WINDOW_MAXIMIZE) return RectF(client_w - kButtonW * 2.0f, kButtonY, kButtonW, 44.0f);
-  return RectF(client_w - kButtonW, kButtonY, kButtonW, 44.0f);
-}
-
-void draw_window_chrome(FrameContext& fc) {
-  render::Canvas* canvas = fc.canvas();
-  const Palette& p = fc.palette();
-  const float w = fc.client_w();
-  const auto cr = [](const RectF& r) { return render::CanvasRect(r.x, r.y, r.w, r.h); };
-
-  // 标题栏完全使用客户区绘制，按钮和内容区跟随同一套 DPI / 主题 / 双缓冲路径。
-  canvas->fill_rect(cr(RectF(0, 0, w, kWindowChromeH)), p.layer);
-  canvas->draw_line(0, kWindowChromeH - 1.0f, w, kWindowChromeH - 1.0f, p.stroke_card, 1.0f);
-  canvas->draw_icon(icons::MOON, 26.0f, kWindowChromeH * 0.5f, 22.0f, p.accent, 1.8f);
-  canvas->draw_text("睡鼠管家 · 电源计划", 48.0f, 0.0f, render::FontRole::Body,
-                   p.text_primary, true, kWindowChromeH);
-
-  const Cmd commands[] = {CMD_WINDOW_MINIMIZE, CMD_WINDOW_MAXIMIZE, CMD_WINDOW_CLOSE};
-  for (const Cmd id : commands) {
-    const RectF r = titlebar_button_rect(id, w);
-    fc.register_hit(r, id);
-    const bool hovered = fc.hover_id() == id;
-    if (hovered) {
-      canvas->fill_rect(cr(r), id == CMD_WINDOW_CLOSE ? p.danger_fill : p.control_hover);
-    }
-    if (id == CMD_WINDOW_MINIMIZE) {
-      canvas->draw_line(r.x + 16.0f, r.y + 23.0f, r.x + 30.0f, r.y + 23.0f,
-                        p.text_primary, 1.5f);
-    } else if (id == CMD_WINDOW_MAXIMIZE) {
-      const bool maximized = IsZoomed(runtime::main_hwnd.load(std::memory_order_relaxed)) != FALSE;
-      if (maximized) {
-        canvas->stroke_rounded_rect(cr(RectF(r.x + 17.0f, r.y + 14.0f, 12.0f, 12.0f)),
-                                   p.text_primary, 1.0f, 1.5f);
-        canvas->stroke_rounded_rect(cr(RectF(r.x + 14.0f, r.y + 17.0f, 12.0f, 12.0f)),
-                                   p.text_primary, 1.0f, 1.5f);
-      } else {
-        canvas->stroke_rounded_rect(cr(RectF(r.x + 16.0f, r.y + 15.0f, 14.0f, 14.0f)),
-                                   p.text_primary, 1.0f, 1.5f);
-      }
-    } else {
-      canvas->draw_icon(icons::CLOSE, r.x + r.w * 0.5f, r.y + r.h * 0.5f, 18.0f,
-                        p.text_primary, 1.6f);
-    }
-  }
 }
 
 // 单帧绘制（窗口 on_paint 与离屏截图共用）。W/H 为物理像素；内部按当前 DPI 做
@@ -957,15 +898,14 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
     edit_fields::clear_avoid_rect();
   }
 
-  // 绘制顺序即命中优先级（后注册优先）：窗口框架 → 导航 → 页面 → 滚动条 → 对话框 → Toast
-  draw_window_chrome(fc);
+  // 绘制顺序即命中优先级（后注册优先）：导航 → 页面 → 滚动条 → 对话框 → Toast
   draw_page_nav(fc, g_ui);
 
   // 页面主体跟随导航做一次性短位移。命中区域仍以最终布局注册，动画只改变绘制位置，
   // 避免把鼠标命中和原生 EDIT 的定位变成连续变化的状态。
   Layout page_base = base;
   const int64_t content_transition_left = g_ui.page_transition_until_ms - now_ms();
-  if (g_ui.settings.animations && content_transition_left > 0) {
+  if (content_transition_left > 0) {
     const float progress = std::clamp(
         1.0f - static_cast<float>(content_transition_left) / 220.0f, 0.0f, 1.0f);
     const float eased = 1.0f - (1.0f - progress) * (1.0f - progress) * (1.0f - progress);
@@ -1068,7 +1008,7 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
   // Argus 风格的短暂页面切换提示。导航选中背景负责主要动效，这里用内容区左侧的
   // 竖向强调条和标题上方扫过的短线把焦点带进新页面，动画结束后不再重绘。
   const int64_t transition_left = g_ui.page_transition_until_ms - now_ms();
-  if (g_ui.settings.animations && transition_left > 0) {
+  if (transition_left > 0) {
     const float progress =
         std::clamp(1.0f - static_cast<float>(transition_left) / 220.0f, 0.0f, 1.0f);
     const float eased = 1.0f - (1.0f - progress) * (1.0f - progress) * (1.0f - progress);
@@ -1469,7 +1409,7 @@ void handle_tray_action(TrayAction action, LPARAM param) {
     case TrayAction::ToggleWindow:
       if (hwnd) {
         if (IsWindowVisible(hwnd)) {
-          hide_main_window(hwnd);
+          ShowWindow(hwnd, SW_HIDE);
         } else {
           show_main_window(hwnd);
         }
@@ -1530,59 +1470,6 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   switch (msg) {
     case WM_CREATE:
       return 0;
-    case WM_NCCALCSIZE:
-      // 把客户区扩展到整个窗口，标题栏由 render_frame 自绘；WS_THICKFRAME 仍保留给
-      // DefWindowProc 处理边缘缩放，具体命中区域由 WM_NCHITTEST 返回。
-      if (wParam) return 0;
-      break;
-    case WM_NCACTIVATE:
-      // 不让系统重新画一条窄标题栏，激活状态由客户区重绘自然反映。
-      return TRUE;
-    case WM_NCPAINT:
-      return 0;
-    case WM_NCHITTEST: {
-      dpi::refresh(hwnd);
-      RECT rc{};
-      GetClientRect(hwnd, &rc);
-      POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-      ScreenToClient(hwnd, &pt);
-      const int border = dpi::to_physical(kWindowResizeBorder);
-      const bool maximized = IsZoomed(hwnd) != FALSE;
-      if (!maximized && pt.x < border && pt.y < border) return HTTOPLEFT;
-      if (!maximized && pt.x >= rc.right - border && pt.y < border) return HTTOPRIGHT;
-      if (!maximized && pt.x < border && pt.y >= rc.bottom - border) return HTBOTTOMLEFT;
-      if (!maximized && pt.x >= rc.right - border && pt.y >= rc.bottom - border) return HTBOTTOMRIGHT;
-      if (!maximized && pt.y < border) return HTTOP;
-      if (!maximized && pt.y >= rc.bottom - border) return HTBOTTOM;
-      if (!maximized && pt.x < border) return HTLEFT;
-      if (!maximized && pt.x >= rc.right - border) return HTRIGHT;
-
-      const float x = dpi::to_logical(pt.x);
-      const float y = dpi::to_logical(pt.y);
-      const float client_w = static_cast<float>(rc.right) / dpi::scale();
-      if (y < kWindowChromeH) {
-        if (titlebar_button_rect(CMD_WINDOW_MINIMIZE, client_w).contains(x, y) ||
-            titlebar_button_rect(CMD_WINDOW_MAXIMIZE, client_w).contains(x, y) ||
-            titlebar_button_rect(CMD_WINDOW_CLOSE, client_w).contains(x, y)) {
-          return HTCLIENT;
-        }
-        return HTCAPTION;
-      }
-      return HTCLIENT;
-    }
-    case WM_NCLBUTTONDBLCLK:
-      if (wParam == HTCAPTION) {
-        ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
-        return 0;
-      }
-      break;
-    case WM_NCMOUSEMOVE:
-      if (g_ui.hover_id != CMD_NONE) {
-        g_ui.hover_id = CMD_NONE;
-        clear_hover_tooltip(g_ui);
-        runtime::invalidate();
-      }
-      break;
     case WM_ERASEBKGND:
       return 1;  // 避免闪烁
     case WM_PAINT:
@@ -1984,7 +1871,6 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 每拍兜底 —— 那样最小化后最长 1 秒内还会照旧 5Hz 重绘。
       if (wParam == SIZE_MINIMIZED) {
         render::discard_d2d_resources();
-        release_backbuffer();
         tick_paint_cadence(hwnd);
         return 0;
       }
@@ -2012,10 +1898,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_SHOWWINDOW:
       // 隐藏到托盘（SW_HIDE）与从托盘恢复（SW_SHOW）都会到达这里：
       // 恢复时立即切档并补一帧，隐藏时切到 Hidden 档停掉周期重绘。
-      if (!wParam) {
-        render::discard_d2d_resources();
-        release_backbuffer();
-      }
+      if (!wParam) render::discard_d2d_resources();
       on_attention_changed(hwnd);
       break;
     case WM_SETTINGCHANGE: {
@@ -2293,7 +2176,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CLOSE:
       // 最小化到托盘或退出
       if (g_ui.settings.minimize_to_tray) {
-        hide_main_window(hwnd);
+        ShowWindow(hwnd, SW_HIDE);
         return 0;
       }
       DestroyWindow(hwnd);
@@ -2588,12 +2471,9 @@ int run(GuiContext ctx) {
   const int x = (sw - win_cx) / 2;
   const int y = (sh - win_cy) / 2;
 
-  // 使用无标题栏的可缩放窗口，自绘框架统一控制标题、最小化、最大化和关闭按钮。
-  // WS_THICKFRAME 仍保留系统边缘缩放语义，WS_EX_APPWINDOW 保证 Alt+Tab / 任务栏可见。
-  HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"睡鼠管家 · 电源计划",
-                              WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
-                                  WS_SYSMENU | WS_CLIPCHILDREN,
-                              x, y, win_cx, win_cy, nullptr, nullptr, wc.hInstance, nullptr);
+  HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"睡鼠管家 · 电源计划",
+                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, win_cx,
+                              win_cy, nullptr, nullptr, wc.hInstance, nullptr);
   if (!hwnd) {
     Gdiplus::GdiplusShutdown(gdi_token);
     if (runtime::stop_event) {
