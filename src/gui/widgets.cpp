@@ -294,8 +294,8 @@ void draw_button(void* gfx_, const Button& btn, BtnState state) {
     stroke = p.stroke_control;
   }
 
-  if (fill.a > 0) fill_rounded(g_, r, fill, 6.0f);
-  if (stroke.a > 0) stroke_rounded(g_, r, stroke, 6.0f, 1.0f);
+  if (fill.a > 0) fill_rounded(g_, r, fill, 4.0f);
+  if (stroke.a > 0) stroke_rounded(g_, r, stroke, 4.0f, 1.0f);
 
   // 图标 + 文本组合布局。
   // 图标与文本之间的 6px 间距只在**两者都有**时计入：纯图标按钮（3.15.0 起唤醒页的
@@ -373,7 +373,7 @@ void draw_info_bar(void* gfx_, const InfoBar& bar) {
 void draw_segmented(void* gfx_, const Segmented& seg) {
   Graphics* g_ = g(gfx_);
   const Palette& p = pal();
-  fill_rounded(g_, seg.rect, p.control_alt, 6.0f);
+  fill_rounded(g_, seg.rect, p.control_alt, 4.0f);
   float n = static_cast<float>(seg.items.size());
   if (n <= 0) return;
   float seg_w = seg.rect.w / n;
@@ -382,11 +382,11 @@ void draw_segmented(void* gfx_, const Segmented& seg) {
   if (seg.hover >= 0 && seg.hover < static_cast<int>(seg.items.size()) &&
       seg.hover != seg.selected) {
     fill_rounded(g_, RectF(seg.rect.x + seg.hover * seg_w, seg.rect.y, seg_w, seg.rect.h),
-                 p.control_hover, 6.0f);
+                 p.control_hover, 4.0f);
   }
   RectF sel(seg.rect.x + seg.selected * seg_w, seg.rect.y, seg_w, seg.rect.h);
-  fill_rounded(g_, sel, p.surface_card, 6.0f);
-  stroke_rounded(g_, sel, p.stroke_control, 6.0f, 1.0f);
+  fill_rounded(g_, sel, p.surface_card, 4.0f);
+  stroke_rounded(g_, sel, p.stroke_control, 4.0f, 1.0f);
   for (size_t i = 0; i < seg.items.size(); ++i) {
     const Color& c = (static_cast<int>(i) == seg.selected) ? p.text_primary : p.text_secondary;
     float tw = measure_text(seg.items[i], 0);

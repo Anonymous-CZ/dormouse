@@ -404,7 +404,6 @@ paint_cadence::Visibility current_visibility(HWND hwnd) {
 //  4) 息屏倒计时与「已取消息屏」淡出窗口（kMonitorOffHintMs=2500，秒数文案要跳动）
 bool has_subsecond_content() {
   return g_ui.dialog.is_open() || g_ui.update.installing ||
-         g_ui.page_transition_until_ms > now_ms() ||
          toast_queue().needs_repaint(now_ms()) ||
          monitor_off_hint_active(g_ui.display, now_ms()) ||
          // 闲置检测的锁屏倒计时 / 「已取消锁屏」提示（3.19.0）：与息屏反悔窗口同理，
@@ -481,27 +480,19 @@ void log_cadence_change(HWND hwnd, unsigned interval_ms) {
 }
 
 bool tick_paint_cadence(HWND hwnd) {
-  const int64_t now = now_ms();
-  const bool transition_was_active = g_ui.page_transition_until_ms > now;
   paint_cadence::Inputs in;
   in.visibility = current_visibility(hwnd);
   in.subsecond_content = has_subsecond_content();
   in.second_ticker = page_has_second_ticker();
   in.meter_in_main = sound_lock_meter_in_main();
   in.meter_in_panel = sound_lock_meter_in_panel();
-  const int64_t bucket = now / 1000;
+  const int64_t bucket = now_ms() / 1000;
   in.second_bucket_elapsed = (bucket != g_last_second_bucket);
   const paint_cadence::Decision d = paint_cadence::decide(in);
-  // 页面切换是一次性的短动画。50ms 只在这 220ms 内启用，足够让导航滑块连续移动，
-  // 空闲时仍回到原来的 200/1000ms 节拍。
-  const unsigned timer_interval =
-      transition_was_active && in.visibility != paint_cadence::Visibility::Hidden
-          ? 50u
-          : d.timer_interval_ms;
-  if (timer_interval != g_timer_interval_ms) {
-    log_cadence_change(hwnd, timer_interval);
-    SetTimer(hwnd, kTimerUI, timer_interval, nullptr);
-    g_timer_interval_ms = timer_interval;
+  if (d.timer_interval_ms != g_timer_interval_ms) {
+    log_cadence_change(hwnd, d.timer_interval_ms);
+    SetTimer(hwnd, kTimerUI, d.timer_interval_ms, nullptr);
+    g_timer_interval_ms = d.timer_interval_ms;
   }
   // 表头定时器：同样是差量更新（SetTimer 会重置计时）。0 = 没人画表头 → KillTimer，
   // 这一档完全不占节拍。
@@ -514,10 +505,6 @@ bool tick_paint_cadence(HWND hwnd) {
     g_meter_interval_ms = d.meter_interval_ms;
   }
   g_meter_repaint_main = d.meter_repaint_main;
-  if (transition_was_active && g_ui.page_transition_until_ms <= now) {
-    // 最后一拍要把选中背景落到目标行，随后彻底退出亚秒重绘。
-    g_ui.page_transition_until_ms = 0;
-  }
   // 亚秒内容期间的重绘不推进秒桶：对话框关闭后回到秒级页的第一拍 bucket_elapsed
   // 仍为真，立即补一帧，避免倒计时数字在对话框收起后停顿最长 1 秒。
   if (d.repaint && !in.subsecond_content) g_last_second_bucket = bucket;
@@ -737,58 +724,6 @@ void tick_power_alert() {
 // 世界变换，全程以 96-DPI 逻辑单位描述布局。定义在 render_frame 一节（本文件后半）。
 void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc = nullptr);
 
-bool ensure_backbuffer(HDC reference_dc, int width, int height) {
-  if (!reference_dc || width <= 0 || height <= 0) return false;
-  const bool need_rebuild =
-      !g_mem_dc || width > g_mem_size.cx || height > g_mem_size.cy ||
-      (g_mem_size.cx > 0 && width * 2 < g_mem_size.cx) ||
-      (g_mem_size.cy > 0 && height * 2 < g_mem_size.cy);
-  if (!need_rebuild) return true;
-
-  release_backbuffer();
-  g_mem_dc = CreateCompatibleDC(reference_dc);
-  if (!g_mem_dc) return false;
-  g_mem_bmp = CreateCompatibleBitmap(reference_dc, width, height);
-  if (!g_mem_bmp) {
-    release_backbuffer();
-    return false;
-  }
-  g_mem_bmp_old = static_cast<HBITMAP>(SelectObject(g_mem_dc, g_mem_bmp));
-  if (!g_mem_bmp_old) {
-    release_backbuffer();
-    return false;
-  }
-  g_mem_size.cx = width;
-  g_mem_size.cy = height;
-  return true;
-}
-
-bool paint_backbuffer(HWND hwnd) {
-  RECT rc{};
-  if (!hwnd || !GetClientRect(hwnd, &rc)) return false;
-  const int width = rc.right - rc.left;
-  const int height = rc.bottom - rc.top;
-  if (width <= 0 || height <= 0) return false;
-  HDC reference_dc = GetDC(hwnd);
-  if (!reference_dc) return false;
-  const bool ready = ensure_backbuffer(reference_dc, width, height);
-  if (ready) {
-    dpi::refresh(hwnd);
-    Gdiplus::Graphics g(g_mem_dc);
-    render_frame(g, width, height, g_mem_dc);
-  }
-  ReleaseDC(hwnd, reference_dc);
-  return ready;
-}
-
-void show_main_window(HWND hwnd) {
-  paint_backbuffer(hwnd);
-  ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-  RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
-  UpdateWindow(hwnd);
-  SetForegroundWindow(hwnd);
-}
-
 void on_paint() {
   const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed);
   if (!hwnd) return;
@@ -808,9 +743,19 @@ void on_paint() {
   // 缩放系数由 render_frame 内部读取，这里只需保证缓存是最新的。
   dpi::refresh(hwnd);
 
-  if (!ensure_backbuffer(hdc, W, H)) {
-    EndPaint(hwnd, &ps);
-    return;
+  // 双缓冲「容量只增」：仅在需要更大尺寸时重建；缩小仅在「新尺寸不足当前一半」时
+  // 回收，避免 4K 下拖拽窗口边缘时反复分配/释放 10MB 级位图（卡顿 + 内存抖动）。
+  const bool need_rebuild =
+      !g_mem_dc || W > g_mem_size.cx || H > g_mem_size.cy ||
+      (g_mem_size.cx > 0 && W * 2 < g_mem_size.cx) ||
+      (g_mem_size.cy > 0 && H * 2 < g_mem_size.cy);
+  if (need_rebuild) {
+    release_backbuffer();
+    g_mem_dc = CreateCompatibleDC(hdc);
+    g_mem_bmp = CreateCompatibleBitmap(hdc, W, H);
+    g_mem_bmp_old = static_cast<HBITMAP>(SelectObject(g_mem_dc, g_mem_bmp));
+    g_mem_size.cx = W;
+    g_mem_size.cy = H;
   }
   HDC mem = g_mem_dc;
 
@@ -901,21 +846,6 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
   // 绘制顺序即命中优先级（后注册优先）：导航 → 页面 → 滚动条 → 对话框 → Toast
   draw_page_nav(fc, g_ui);
 
-  // 页面主体跟随导航做一次性短位移。命中区域仍以最终布局注册，动画只改变绘制位置，
-  // 避免把鼠标命中和原生 EDIT 的定位变成连续变化的状态。
-  Layout page_base = base;
-  const int64_t content_transition_left = g_ui.page_transition_until_ms - now_ms();
-  if (content_transition_left > 0) {
-    const float progress = std::clamp(
-        1.0f - static_cast<float>(content_transition_left) / 220.0f, 0.0f, 1.0f);
-    const float eased = 1.0f - (1.0f - progress) * (1.0f - progress) * (1.0f - progress);
-    const float offset = (1.0f - eased) * 10.0f;
-    page_base.x += offset;
-    page_base.w = std::max(0.0f, page_base.w - offset);
-  }
-  fc.layout() = page_base;
-  fc.set_content_clip(RectF(page_base.x, page_base.y, page_base.w, page_base.h));
-
   g_ui.scroll.max_offset = 0;
   const bool clip =
       (g_ui.page == Page::Settings || g_ui.page == Page::Programs ||
@@ -923,7 +853,7 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
        g_ui.page == Page::Metrics || g_ui.page == Page::Screenshot);
   const Gdiplus::GraphicsState clip_state = g.Save();
   if (clip) {
-    const RectF clip_r(page_base.x - 16, page_base.y - 4, page_base.w + 32, page_base.h + 8);
+    const RectF clip_r(base.x - 16, base.y - 4, base.w + 32, base.h + 8);
     fc.set_content_clip(clip_r);  // 供 EDIT 子控件判定可视性
     g.SetClip(Gdiplus::RectF(clip_r.x, clip_r.y, clip_r.w, clip_r.h));
   }
@@ -934,8 +864,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
     case Page::Plans: {
       // 同设置页：带滚动偏移的布局副本进页面（计划条数一多就会超出可视区），
       // 命中与滚动条仍用未滚动的 base。3.14.0 起本页是「计划中心」（两类来源聚合）。
-      Layout page_layout = page_base;
-      page_layout.y = page_base.y - g_ui.scroll.offset;
+      Layout page_layout = base;
+      page_layout.y = base.y - g_ui.scroll.offset;
       const float content_bottom = draw_page_plan_center(fc, g_ui, page_layout);
       g_ui.scroll.max_offset =
           scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
@@ -945,8 +875,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
       draw_page_wake(fc);
       break;
     case Page::Programs: {
-      Layout page_layout = page_base;
-      page_layout.y = page_base.y - g_ui.scroll.offset;
+      Layout page_layout = base;
+      page_layout.y = base.y - g_ui.scroll.offset;
       const float content_bottom = draw_page_programs(fc, g_ui, page_layout);
       g_ui.scroll.max_offset =
           scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
@@ -954,8 +884,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
     }
     case Page::Settings: {
       // 滚动只影响页面内容坐标系：布局副本进入页面，命中与滚动条仍用未滚动的 base
-      Layout page_layout = page_base;
-      page_layout.y = page_base.y - g_ui.scroll.offset;
+      Layout page_layout = base;
+      page_layout.y = base.y - g_ui.scroll.offset;
       const float content_bottom = draw_page_settings(fc, page_layout);
       g_ui.scroll.max_offset =
           scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
@@ -964,8 +894,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
     case Page::Display: {
       // 同设置页：带滚动偏移的布局副本进页面，命中与滚动条仍用未滚动的 base。
       // 页面回写的两条滑块轨迹也在同一个（已偏移的）坐标系里，与鼠标逻辑坐标一致。
-      Layout page_layout = page_base;
-      page_layout.y = page_base.y - g_ui.scroll.offset;
+      Layout page_layout = base;
+      page_layout.y = base.y - g_ui.scroll.offset;
       const float content_bottom = draw_page_display(fc, g_ui, page_layout);
       g_ui.scroll.max_offset =
           scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
@@ -974,8 +904,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
     case Page::Metrics: {
       // 同设置页/显示页：带滚动偏移的布局副本进页面（卡片叠起来会超出一屏）。
       // 页面回写的「本帧榜单行 → pid」也是同一帧产物，点击时按下标取回。
-      Layout page_layout = page_base;
-      page_layout.y = page_base.y - g_ui.scroll.offset;
+      Layout page_layout = base;
+      page_layout.y = base.y - g_ui.scroll.offset;
       const float content_bottom = draw_page_metrics(fc, g_ui, page_layout);
       g_ui.scroll.max_offset =
           scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
@@ -1004,21 +934,6 @@ void render_frame(Gdiplus::Graphics& g, int W, int H, HDC canvas_hdc) {
   // 悬浮提示画在最后：内容区的 SetClip/Restore 已经配对结束，气泡不会被内容区裁掉，
   // 也不会被 Toast 盖住。
   draw_tooltip(fc);
-
-  // Argus 风格的短暂页面切换提示。导航选中背景负责主要动效，这里用内容区左侧的
-  // 竖向强调条和标题上方扫过的短线把焦点带进新页面，动画结束后不再重绘。
-  const int64_t transition_left = g_ui.page_transition_until_ms - now_ms();
-  if (transition_left > 0) {
-    const float progress =
-        std::clamp(1.0f - static_cast<float>(transition_left) / 220.0f, 0.0f, 1.0f);
-    const float eased = 1.0f - (1.0f - progress) * (1.0f - progress) * (1.0f - progress);
-    fc.canvas()->fill_rounded_rect(
-        render::CanvasRect(base.x, base.y - 5.0f, 28.0f + 110.0f * eased, 3.0f), p.accent,
-        1.5f);
-    fc.canvas()->fill_rounded_rect(
-        render::CanvasRect(base.x - 8.0f, base.y + 4.0f, 3.0f, 8.0f + 18.0f * eased), p.accent,
-        1.5f);
-  }
 }
 
 // 把离屏位图保存为 PNG（调试截图用）。返回是否成功。
@@ -1411,13 +1326,15 @@ void handle_tray_action(TrayAction action, LPARAM param) {
         if (IsWindowVisible(hwnd)) {
           ShowWindow(hwnd, SW_HIDE);
         } else {
-          show_main_window(hwnd);
+          ShowWindow(hwnd, SW_SHOW);
+          SetForegroundWindow(hwnd);
         }
       }
       break;
     case TrayAction::ShowWindow:
       if (hwnd) {
-        show_main_window(hwnd);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
       }
       break;
     case TrayAction::QuickPanel:
@@ -1447,7 +1364,8 @@ void handle_tray_action(TrayAction action, LPARAM param) {
     case TrayAction::CheckUpdate:
       // 先亮窗口：检查结果与升级对话框都画在主窗口上，藏在托盘里等于没提示
       if (hwnd) {
-        show_main_window(hwnd);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
       }
       request_update_check(g_ui);
       break;
@@ -1870,16 +1788,13 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // InvalidateRect 是无用脏标记，GDI+ 整窗重绘是纯浪费）。注意不能只靠 WM_TIMER
       // 每拍兜底 —— 那样最小化后最长 1 秒内还会照旧 5Hz 重绘。
       if (wParam == SIZE_MINIMIZED) {
-        render::discard_d2d_resources();
         tick_paint_cadence(hwnd);
         return 0;
       }
       runtime::invalidate();
       if (wParam == SIZE_RESTORED) {
         // 恢复窗口时同步完成首帧，避免 DWM 先显示上一张客户区位图再等待异步 WM_PAINT。
-        // 先把离屏双缓冲更新到当前状态，再用 RDW_NOERASE 提交，避免恢复瞬间出现系统
-        // 背景色闪烁。这个路径覆盖任务栏恢复，不只覆盖托盘菜单恢复。
-        paint_backbuffer(hwnd);
+        // RDW_NOERASE 继续沿用双缓冲，避免恢复瞬间出现系统背景色闪烁。
         RedrawWindow(hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
       }
       return 0;
@@ -1898,7 +1813,6 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_SHOWWINDOW:
       // 隐藏到托盘（SW_HIDE）与从托盘恢复（SW_SHOW）都会到达这里：
       // 恢复时立即切档并补一帧，隐藏时切到 Hidden 档停掉周期重绘。
-      if (!wParam) render::discard_d2d_resources();
       on_attention_changed(hwnd);
       break;
     case WM_SETTINGCHANGE: {
@@ -2580,7 +2494,8 @@ int run(GuiContext ctx) {
   // 避免出现「窗口没影、托盘也没图标」的隐形进程。
   const bool hide_on_start = ctx.start_hidden && tray_ready;
   if (!hide_on_start) {
-    show_main_window(hwnd);
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
   }
   if (!tray_ready) {
     //托盘注册失败**一律**提示，不只 --tray 启动时。

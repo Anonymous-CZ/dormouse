@@ -121,8 +121,6 @@ void load(UiState& st) {
   st.settings.cloud_push_interval_text = std::to_string(push_interval_sec);
   st.settings.cloud_push_interval_sec.store(push_interval_sec);
   st.settings.theme = theme_mode_parse(s.value("themeMode", "system"));
-  const std::string render_backend = s.value("renderBackend", "d2d");
-  st.settings.render_backend = render_backend == "gdi" ? "gdi" : "d2d";
   st.settings.last_notified_update = s.value("lastNotifiedUpdate", "");
   // 保持清醒时长：手改过的配置文件可能写出负数/超大值，先钳制再落地。生效值必须写进
   // wake_keepawake 的原子量 —— 调度线程读的是它，只改 UiState 不会真的生效。
@@ -305,7 +303,6 @@ void persist(UiState& st) {
   s["remindEnabled"] = power_remind::remind_enabled();
   s["remindSec"] = power_remind::remind_lead_sec();
   s["themeMode"] = theme_mode_str(st.settings.theme);
-  s["renderBackend"] = st.settings.render_backend == "gdi" ? "gdi" : "d2d";
   s["cloudPollIntervalSec"] = st.settings.cloud_poll_interval_sec.load();
   s["cloudPushIntervalSec"] = st.settings.cloud_push_interval_sec.load();
   s["lastNotifiedUpdate"] = st.settings.last_notified_update;

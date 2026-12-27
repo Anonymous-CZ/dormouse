@@ -105,8 +105,8 @@ void draw_button(Canvas& canvas, const Button& btn, BtnState state) {
     stroke = p.stroke_control;
   }
 
-  if (fill.a > 0) canvas.fill_rounded_rect(cr(r), fill, 6.0f);
-  if (stroke.a > 0) canvas.stroke_rounded_rect(cr(r), stroke, 6.0f, 1.0f);
+  if (fill.a > 0) canvas.fill_rounded_rect(cr(r), fill, 4.0f);
+  if (stroke.a > 0) canvas.stroke_rounded_rect(cr(r), stroke, 4.0f, 1.0f);
 
   const float text_w = canvas.measure_text(btn.text, FontRole::Body).width;
   constexpr float icon_size = 16.0f;
@@ -171,7 +171,7 @@ void draw_info_bar(Canvas& canvas, const InfoBar& bar) {
 
 void draw_segmented(Canvas& canvas, const Segmented& seg) {
   const Palette& p = current_palette();
-  canvas.fill_rounded_rect(cr(seg.rect), p.control_alt, 6.0f);
+  canvas.fill_rounded_rect(cr(seg.rect), p.control_alt, 4.0f);
   const float n = static_cast<float>(seg.items.size());
   if (n <= 0.0f) return;
   const float seg_w = seg.rect.w / n;
@@ -179,11 +179,11 @@ void draw_segmented(Canvas& canvas, const Segmented& seg) {
       seg.hover != seg.selected) {
     canvas.fill_rounded_rect(
         cr(RectF(seg.rect.x + seg.hover * seg_w, seg.rect.y, seg_w, seg.rect.h)),
-        p.control_hover, 6.0f);
+        p.control_hover, 4.0f);
   }
   const RectF sel(seg.rect.x + seg.selected * seg_w, seg.rect.y, seg_w, seg.rect.h);
-  canvas.fill_rounded_rect(cr(sel), p.surface_card, 6.0f);
-  canvas.stroke_rounded_rect(cr(sel), p.stroke_control, 6.0f, 1.0f);
+  canvas.fill_rounded_rect(cr(sel), p.surface_card, 4.0f);
+  canvas.stroke_rounded_rect(cr(sel), p.stroke_control, 4.0f, 1.0f);
   for (std::size_t i = 0; i < seg.items.size(); ++i) {
     const Color& c = (static_cast<int>(i) == seg.selected) ? p.text_primary : p.text_secondary;
     const float tw = canvas.measure_text(seg.items[i], FontRole::Body).width;

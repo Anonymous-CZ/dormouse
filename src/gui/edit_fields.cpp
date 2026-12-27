@@ -263,10 +263,6 @@ void paint_placeholder(HWND h, const EditField& e) {
 LRESULT CALLBACK field_proc(HWND h, UINT msg, WPARAM w, LPARAM l) {
   auto* e = reinterpret_cast<EditField*>(GetWindowLongPtrW(h, GWLP_USERDATA));
   if (e && e->orig_proc) {
-    if (msg == WM_KEYDOWN && w == VK_TAB) {
-      focus_next((GetKeyState(VK_SHIFT) & 0x8000) != 0);
-      return 0;
-    }
     if (msg == WM_KILLFOCUS && e->binding) {
       *e->binding = read_text(h);
     }
@@ -608,35 +604,6 @@ void focus_by_index(int index) {
   // 不显式设置的话光标会停在 0（上次的选择位置），像是「从第一个字开始改」。
   const LRESULT len = SendMessageW(h, WM_GETTEXTLENGTH, 0, 0);
   SendMessageW(h, EM_SETSEL, static_cast<WPARAM>(len), static_cast<LPARAM>(len));
-}
-
-void focus_next(bool reverse) {
-  const HWND current = GetFocus();
-  const auto& names = ordered_names();
-  std::vector<int> visible;
-  visible.reserve(names.size());
-  for (int i = 0; i < static_cast<int>(names.size()); ++i) {
-    const auto it = fields().find(names[static_cast<std::size_t>(i)]);
-    if (it != fields().end() && it->second && it->second->hwnd &&
-        IsWindowVisible(it->second->hwnd)) {
-      visible.push_back(i);
-    }
-  }
-  if (visible.empty()) return;
-  int current_pos = -1;
-  for (int i = 0; i < static_cast<int>(visible.size()); ++i) {
-    const auto it = fields().find(
-        names[static_cast<std::size_t>(visible[static_cast<std::size_t>(i)])]);
-    if (it != fields().end() && it->second && it->second->hwnd == current) {
-      current_pos = i;
-      break;
-    }
-  }
-  const int step = reverse ? -1 : 1;
-  int next = current_pos < 0 ? (reverse ? static_cast<int>(visible.size()) - 1 : 0)
-                             : (current_pos + step + static_cast<int>(visible.size())) %
-                                   static_cast<int>(visible.size());
-  focus_by_index(visible[static_cast<std::size_t>(next)]);
 }
 
 HBRUSH ctl_color(HDC dc, HWND child) {

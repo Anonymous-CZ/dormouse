@@ -1,6 +1,6 @@
 ---
 name: windows-cpp-developer
-description: 睡鼠管家（dormouse）的 Windows 原生 C++ 开发技能。用于编写、重构、审查 src/ 下的 Win32 代码（托盘、DDC/CI 亮度、WASAPI 音量、WMI、电源计划、全局钩子、热键、截图、自绘 UI），以及为纯逻辑头补写单元测试。本项目为 C++20 + MSVC 静态运行时，测试用自研 CHECK 宏而非 Catch2。
+description: 睡鼠管家（dormouse）的 Windows 原生 C++ 开发技能。用于编写、重构、审查 src/ 下的 Win32 代码（托盘、DDC/CI 亮度、WASAPI 音量、WMI、电源计划、全局钩子、热键、截图、自绘 UI），以及为纯逻辑头补写单元测试。本项目为 C++17 + MSVC 静态运行时，测试用自研 CHECK 宏而非 Catch2。
 ---
 
 # Windows C++ 开发（本项目版）
@@ -19,7 +19,7 @@ description: 睡鼠管家（dormouse）的 Windows 原生 C++ 开发技能。用
 
 ## 语言与工具链（硬约束）
 
-- **C++20**。`CMAKE_CXX_STANDARD 20` + `CMAKE_CXX_STANDARD_REQUIRED ON`。保持现有 C++20 设置，不为单个页面引入 C++23 特性或新的语言运行时依赖。
+- **C++17**。`CMAKE_CXX_STANDARD 17` + `CMAKE_CXX_STANDARD_REQUIRED ON`。不要写 concepts / ranges / `std::span` / `std::format` 等 C++20 及以上特性，CI 会直接编译失败。
 - MSVC 静态运行时 `MultiThreaded`（Release /MT、Debug /MTd）。不要动态链接 CRT，也不要在 DLL 边界传递所有权。
 - 第三方库只有 `third_party/nlohmann/json.hpp`（单头）。**不要用 FetchContent / vcpkg / find_package 拉新依赖**；确有必要时先同步 `THIRD_PARTY_NOTICES.md`。
 - 生成器是多配置的 Visual Studio（`-A x64`），构建类型在 `--config` 指定，不要写 `CMAKE_BUILD_TYPE` 逻辑（对 VS 生成器无效）。
@@ -51,6 +51,6 @@ description: 睡鼠管家（dormouse）的 Windows 原生 C++ 开发技能。用
 - [ ] 每个 `GetLastError` / `HRESULT` 都在正确时机取了吗？失败路径有可执行提示吗？
 - [ ] 资源（句柄、COM、注册表、GDI 对象）在每条返回路径上都释放了吗？
 - [ ] 慢调用是否离开了 UI 线程？
-- [ ] 是否引入了 C++23 特性或新的语言运行时依赖？
+- [ ] 用了 C++20 特性吗？（不允许）
 - [ ] 新增了依赖吗？（默认不允许）
 - [ ] Debug 与 Release 都能构建、都能过 ctest 吗？

@@ -131,7 +131,7 @@ void draw_band_meter(void* gfx, const BandMeter& meter);
 // hover=true 时在卡片底色上叠一层 control_hover（半透明，亮/暗主题各一套）：「整张卡片可点」
 // 的容器（软件控制页的软件行）靠它表达可点性 —— 没有这一层，点整行会选中该软件，但鼠标
 // 划过去毫无反应，用户只能靠试。叠加发生在内容之前，所以调用方照旧「先 draw_card 再画内容」。
-void draw_card(void* gfx, const RectF& r, float radius = 10.0f, bool hover = false);
+void draw_card(void* gfx, const RectF& r, float radius = 8.0f, bool hover = false);
 
 // 按钮（四样式 × hover/press/disabled 四态）。
 void draw_button(void* gfx, const Button& btn, BtnState state);

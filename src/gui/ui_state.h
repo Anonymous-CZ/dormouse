@@ -358,9 +358,6 @@ struct SettingsState {
   // 本字段只反映 UI 上的开关状态，翻转时必须同步原子量（见 commands.cpp 的 CMD_SET_REMIND）。
   bool remind = true;
   ThemeMode theme = ThemeMode::System;
-  // 主窗口 Canvas 后端：d2d = Direct2D/DirectWrite，gdi = GDI+。
-  // d2d 初始化失败时仍自动回退 GDI+，这个字段只决定首选路径。
-  std::string render_backend = "d2d";
 
   // 拉取间隔有两份表示：输入框原文（UI 用）+ 生效整数值（云端线程原子读取）。
   // 两者只在「应用」成功时同步，修改时注意保持一致。
@@ -764,15 +761,11 @@ inline int display_brightness_row_shown(const DisplayPageState& dp,
 
 struct UiState {
   Page page = Page::Home;
-  Page page_transition_from = Page::Home;
-  int64_t page_transition_until_ms = 0;
   // 所有页面切换都走这里：既改页面，又给内置基线记录「导航 → 首帧」的起点。
   // 直接写 page 字段会绕过采样，后续排查页面切换耗时时会得到空数据。
   void set_page(Page value) {
     if (page == value) return;
-    page_transition_from = page;
     page = value;
-    page_transition_until_ms = now_ms() + 220;
     profiler::note_page_request();
   }
   bool nav_collapsed = false;
