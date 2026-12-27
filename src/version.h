@@ -261,7 +261,8 @@
 //        页面主体加入 10px 入场位移，统一渲染后端选择的配置持久化；补齐输入框 Tab 焦点循环
 //        修复长截图文字编辑框的主题、提交与销毁时序
 //        强化长截图文字框的窗口激活和键盘消息接收
-#define DORMOUSE_VERSION "3.41.32"
+//        防止临时失焦时误提交空文本，增加短时焦点恢复
+#define DORMOUSE_VERSION "3.41.33"
 
 // 程序显示名（帮助/启动日志/Web 控制台使用）
 #define DORMOUSE_NAME "dormouse"
