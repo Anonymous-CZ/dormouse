@@ -135,6 +135,26 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
   render::draw_segmented(*canvas, theme);
   y += 48;
 
+  // 渲染后端。页面后端只在下一帧生效，D2D 初始化失败仍由 FrameContext 回退到 GDI+。
+  render::draw_text(*canvas, "渲染后端", l_x, y, 2, p.text_primary);
+  y += 28;
+  render::draw_card(*canvas, RectF(l_x, y, l_w, 58));
+  render::draw_text(*canvas, "界面绘制", l_x + 16, y + 10, 0, p.text_primary);
+  const std::string backend_note = st.settings.render_backend == "gdi"
+                                       ? "GDI+ · 兼容路径，通常占用较少显存"
+                                       : "Direct2D / DirectWrite · 默认路径，失败时回退 GDI+";
+  render::draw_text(*canvas, backend_note, l_x + 16, y + 32, 5, p.text_tertiary);
+  Segmented backend;
+  backend.items = {"D2D / DWrite", "GDI+"};
+  backend.selected = st.settings.render_backend == "gdi" ? 1 : 0;
+  backend.hover = fc.hover_id() == CMD_SET_RENDER_BACKEND_D2D ? 0
+                  : fc.hover_id() == CMD_SET_RENDER_BACKEND_GDI ? 1 : -1;
+  backend.rect = RectF(l_x + l_w - 232, y + 13, 216, 32);
+  fc.register_hit(RectF(l_x + l_w - 232, y + 13, 108, 32), CMD_SET_RENDER_BACKEND_D2D);
+  fc.register_hit(RectF(l_x + l_w - 124, y + 13, 108, 32), CMD_SET_RENDER_BACKEND_GDI);
+  render::draw_segmented(*canvas, backend);
+  y += 72;
+
   // ── 音量与亮度快捷键（3.16.0）──
   // 整组**默认关闭**（hotkey_math::kDefaultEnabled）。关闭时 hotkey_host 一个钩子都不装，
   // 开销真的是0 —— 这一点必须让用户看见，所以下方常驻一行代价说明（照声音锁「峰值灵敏度」

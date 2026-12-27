@@ -216,6 +216,7 @@ struct Session {
   // 文字标注的输入框（唯一需要输入法焦点的工具：临时抢一次焦点，输完立刻放开）。
   HWND annot_edit = nullptr;
   WNDPROC annot_edit_old = nullptr;
+  HBRUSH annot_edit_brush = nullptr;
   POINT annot_text_pt{};  // 文字落点的**画布坐标**
   // 操作条 / 预览条几何（绘制与命中共用一份）。
   int bar_w = 0;
@@ -718,6 +719,20 @@ void commit_annot_text(bool keep) {
   g.annot_active = false;
   redraw_annot();
   invalidate_bar();
+  if (g.frame != nullptr) ::SetFocus(g.frame);
+}
+
+void destroy_annot_edit() {
+  if (g.annot_edit != nullptr) {
+    const HWND edit = g.annot_edit;
+    g.annot_edit = nullptr;
+    g.annot_edit_old = nullptr;
+    ::DestroyWindow(edit);
+  }
+  if (g.annot_edit_brush != nullptr) {
+    ::DeleteObject(g.annot_edit_brush);
+    g.annot_edit_brush = nullptr;
+  }
 }
 
 LRESULT CALLBACK annot_edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -730,6 +745,10 @@ LRESULT CALLBACK annot_edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
       commit_annot_text(false);
       return 0;
     }
+  }
+  if (m == WM_CLOSE) {
+    commit_annot_text(true);
+    return 0;
   }
   if (m == WM_KILLFOCUS) {
     commit_annot_text(true);
@@ -745,7 +764,7 @@ void begin_annot_text(POINT canvas_pt) {
   const int sy = g.sel.top + (canvas_pt.y - g.st.pos);
   g.annot_edit = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"EDIT", L"",
                                    WS_POPUP | WS_BORDER | ES_LEFT | ES_AUTOHSCROLL, sx, sy,
-                                   scaled(240), scaled(26), nullptr, nullptr,
+                                   scaled(240), scaled(26), g.frame, nullptr,
                                    ::GetModuleHandleW(nullptr), nullptr);
   if (g.annot_edit == nullptr) return;
   ::SendMessageW(g.annot_edit, WM_SETFONT,
@@ -1917,6 +1936,15 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   // **前台/焦点窗口**，焦点一落到本进程，滚轮就再也到不了页面，用户看到的是
   // 「长截图打开了，但怎么滚都没反应」（3.33.1 修的正是这个）。
   if (m == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+  if (m == WM_CTLCOLOREDIT && reinterpret_cast<HWND>(lp) == g.annot_edit) {
+    HDC dc = reinterpret_cast<HDC>(wp);
+    ::SetTextColor(dc, RGB(255, 255, 255));
+    ::SetBkColor(dc, RGB(43, 43, 43));
+    if (g.annot_edit_brush == nullptr) {
+      g.annot_edit_brush = ::CreateSolidBrush(RGB(43, 43, 43));
+    }
+    return reinterpret_cast<LRESULT>(g.annot_edit_brush);
+  }
   // 右键取消（3.33.8）：与普通截图覆盖层同一手势（覆盖层的 WM_RBUTTONUP → request_cancel）。
   // 落到本窗口的（边框环带 / 操作条 / 预览条）直接取消；选区内部的右键由低级鼠标钩子
   // 拦住（见 session_mouse），它只投递 kMsgScrollCancel 到这里 —— 钩子里不做任何慢活。
@@ -2108,11 +2136,7 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         destroy_anno_dib();
         destroy_draft_dib();
         destroy_bar_mem();
-        if (g.annot_edit != nullptr) {
-          const HWND edit = g.annot_edit;
-          g.annot_edit = nullptr;  // 先清：WM_KILLFOCUS 会再进来一次
-          ::DestroyWindow(edit);
-        }
+        destroy_annot_edit();
         // 会话结束留一行：rows 与选区高 h 的关系就是「滚动手势有没有被接住」的结论
         // （rows == h 表示一帧都没拼进去）。用户回贴日志时这一行最有信息量。
         {

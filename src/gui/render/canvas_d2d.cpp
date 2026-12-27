@@ -26,6 +26,57 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
+struct SharedD2dResources {
+  ComPtr<ID2D1Factory> d2d_factory;
+  ComPtr<IDWriteFactory> dwrite_factory;
+  ComPtr<ID2D1DCRenderTarget> target;
+  ComPtr<ID2D1SolidColorBrush> brush;
+  std::vector<ComPtr<IDWriteTextFormat>> formats =
+      std::vector<ComPtr<IDWriteTextFormat>>(static_cast<std::size_t>(FontRole::Count));
+  bool initialized = false;
+};
+
+SharedD2dResources& shared_resources_storage() {
+  thread_local SharedD2dResources resources;
+  return resources;
+}
+
+SharedD2dResources& shared_resources() {
+  auto& resources = shared_resources_storage();
+  if (resources.initialized) return resources;
+
+  HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                                 resources.d2d_factory.GetAddressOf());
+  if (FAILED(hr) || !resources.d2d_factory) return resources;
+  hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                           reinterpret_cast<IUnknown**>(resources.dwrite_factory.GetAddressOf()));
+  if (FAILED(hr) || !resources.dwrite_factory) return resources;
+
+  for (std::size_t i = 0; i < resources.formats.size(); ++i) {
+    const FontSpec spec = font_spec(static_cast<int>(i));
+    hr = resources.dwrite_factory->CreateTextFormat(
+        spec.family, nullptr, spec.bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, spec.size, L"zh-cn",
+        resources.formats[i].GetAddressOf());
+    if (FAILED(hr) || !resources.formats[i]) return resources;
+    resources.formats[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    resources.formats[i]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    resources.formats[i]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+  }
+  resources.initialized = true;
+  return resources;
+}
+
+void discard_shared_resources() {
+  auto& resources = shared_resources_storage();
+  resources.target.Reset();
+  resources.brush.Reset();
+  for (auto& format : resources.formats) format.Reset();
+  resources.dwrite_factory.Reset();
+  resources.d2d_factory.Reset();
+  resources.initialized = false;
+}
+
 std::wstring to_wide(const std::string& s) {
   if (s.empty()) return std::wstring();
   const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -55,50 +106,45 @@ class D2dCanvas final : public Canvas {
  public:
   D2dCanvas(void* hdc, int width, int height, float scale) {
     if (hdc == nullptr || width <= 0 || height <= 0) return;
-
-    HRESULT hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d_factory_.GetAddressOf());
-    if (FAILED(hr) || !d2d_factory_) return;
-
-    hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                             reinterpret_cast<IUnknown**>(dwrite_factory_.GetAddressOf()));
-    if (FAILED(hr) || !dwrite_factory_) return;
+    auto& shared = shared_resources();
+    if (!shared.initialized) return;
+    resources_ = &shared;
 
     const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
         D2D1_RENDER_TARGET_TYPE_DEFAULT,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.0f, 96.0f,
         D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT);
-    hr = d2d_factory_->CreateDCRenderTarget(&props, target_.GetAddressOf());
-    if (FAILED(hr) || !target_) return;
+    if (!shared.target) {
+      HRESULT hr = shared.d2d_factory->CreateDCRenderTarget(&props, shared.target.GetAddressOf());
+      if (FAILED(hr) || !shared.target) return;
+    }
+    if (!shared.brush) {
+      HRESULT hr = shared.target->CreateSolidColorBrush(
+          D2D1::ColorF(D2D1::ColorF::Black), shared.brush.GetAddressOf());
+      if (FAILED(hr) || !shared.brush) return;
+    }
+    target_ = shared.target.Get();
+    brush_ = shared.brush.Get();
 
     RECT rc{0, 0, width, height};
-    hr = target_->BindDC(static_cast<HDC>(hdc), &rc);
+    HRESULT hr = target_->BindDC(static_cast<HDC>(hdc), &rc);
     if (FAILED(hr)) return;
 
     const float s = scale > 0.0f ? scale : 1.0f;
     target_->SetTransform(D2D1::Matrix3x2F::Scale(s, s));
-    hr = target_->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::Black), brush_.GetAddressOf());
-    if (FAILED(hr) || !brush_) return;
-
-    for (std::size_t i = 0; i < formats_.size(); ++i) {
-      const FontSpec spec = font_spec(static_cast<int>(i));
-      hr = dwrite_factory_->CreateTextFormat(
-          spec.family, nullptr,
-          spec.bold ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-          DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, spec.size, L"zh-cn",
-          formats_[i].GetAddressOf());
-      if (FAILED(hr) || !formats_[i]) return;
-      formats_[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-      formats_[i]->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-      formats_[i]->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    }
-
     target_->BeginDraw();
     drawing_ = true;
     valid_ = true;
   }
 
   ~D2dCanvas() override {
-    if (drawing_ && target_) target_->EndDraw();
+    if (drawing_ && target_) {
+      const HRESULT hr = target_->EndDraw();
+      if (hr == D2DERR_RECREATE_TARGET && resources_) {
+        resources_->target.Reset();
+        resources_->brush.Reset();
+      }
+    }
   }
 
   bool valid() const override { return valid_; }
@@ -110,7 +156,7 @@ class D2dCanvas final : public Canvas {
   void fill_rect(const CanvasRect& r, const Color& color) override {
     if (!valid_) return;
     brush_->SetColor(to_d2d(color));
-    target_->FillRectangle(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), brush_.Get());
+    target_->FillRectangle(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), brush_);
   }
 
   void fill_rounded_rect(const CanvasRect& r, const Color& color, float radius) override {
@@ -123,7 +169,7 @@ class D2dCanvas final : public Canvas {
     }
     target_->FillRoundedRectangle(
         D2D1::RoundedRect(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), d / 2.0f, d / 2.0f),
-        brush_.Get());
+        brush_);
   }
 
   void stroke_rounded_rect(const CanvasRect& r, const Color& color, float radius,
@@ -132,19 +178,19 @@ class D2dCanvas final : public Canvas {
     brush_->SetColor(to_d2d(color));
     const float d = std::min({radius * 2.0f, r.w, r.h});
     if (d <= 0.0f) {
-      target_->DrawRectangle(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), brush_.Get(), width);
+      target_->DrawRectangle(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), brush_, width);
       return;
     }
     target_->DrawRoundedRectangle(
         D2D1::RoundedRect(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h), d / 2.0f, d / 2.0f),
-        brush_.Get(), width);
+        brush_, width);
   }
 
   void draw_line(float x1, float y1, float x2, float y2, const Color& color,
                  float width) override {
     if (!valid_) return;
     brush_->SetColor(to_d2d(color));
-    target_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brush_.Get(), width);
+    target_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brush_, width);
   }
 
   void draw_text(const std::string& utf8, float x, float y, FontRole font,
@@ -159,7 +205,7 @@ class D2dCanvas final : public Canvas {
       }
     }
     brush_->SetColor(to_d2d(color));
-    target_->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(), brush_.Get(),
+    target_->DrawTextLayout(D2D1::Point2F(x, y), layout.Get(), brush_,
                             D2D1_DRAW_TEXT_OPTIONS_NONE);
   }
 
@@ -186,7 +232,7 @@ class D2dCanvas final : public Canvas {
       for (std::size_t i = 1; i < poly.size(); ++i) {
         target_->DrawLine(
             D2D1::Point2F(org_x + poly[i - 1].first * s, org_y + poly[i - 1].second * s),
-            D2D1::Point2F(org_x + poly[i].first * s, org_y + poly[i].second * s), brush_.Get(),
+            D2D1::Point2F(org_x + poly[i].first * s, org_y + poly[i].second * s), brush_,
             width);
       }
     }
@@ -195,21 +241,21 @@ class D2dCanvas final : public Canvas {
  private:
   bool make_layout(const std::string& utf8, FontRole font, ComPtr<IDWriteTextLayout>& out) {
     const auto idx = static_cast<std::size_t>(static_cast<int>(font));
-    IDWriteTextFormat* format = idx < formats_.size() ? formats_[idx].Get() : formats_[0].Get();
+    if (!resources_) return false;
+    IDWriteTextFormat* format = idx < resources_->formats.size()
+                                    ? resources_->formats[idx].Get()
+                                    : resources_->formats[0].Get();
     if (!format) return false;
     const std::wstring text = to_wide(utf8);
     if (text.empty()) return false;
-    return SUCCEEDED(dwrite_factory_->CreateTextLayout(
+    return SUCCEEDED(resources_->dwrite_factory->CreateTextLayout(
         text.c_str(), static_cast<UINT32>(text.size()), format, FLT_MAX, FLT_MAX,
         out.GetAddressOf()));
   }
 
-  ComPtr<ID2D1Factory> d2d_factory_;
-  ComPtr<IDWriteFactory> dwrite_factory_;
-  ComPtr<ID2D1DCRenderTarget> target_;
-  ComPtr<ID2D1SolidColorBrush> brush_;
-  std::vector<ComPtr<IDWriteTextFormat>> formats_ =
-      std::vector<ComPtr<IDWriteTextFormat>>(static_cast<std::size_t>(FontRole::Count));
+  SharedD2dResources* resources_ = nullptr;
+  ID2D1DCRenderTarget* target_ = nullptr;
+  ID2D1SolidColorBrush* brush_ = nullptr;
   bool drawing_ = false;
   bool valid_ = false;
 };
@@ -219,5 +265,7 @@ class D2dCanvas final : public Canvas {
 std::unique_ptr<Canvas> make_d2d_canvas(void* hdc, int width, int height, float scale) {
   return std::make_unique<D2dCanvas>(hdc, width, height, scale);
 }
+
+void discard_d2d_resources() { discard_shared_resources(); }
 
 }  // namespace gui::render

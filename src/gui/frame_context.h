@@ -127,12 +127,11 @@ class FrameContext {
 
   Gdiplus::Graphics* gfx() const { return gfx_; }
 
-  // 设置页和性能页默认使用 Direct2D/DirectWrite，初始化失败自动回退 GDI+。
-  // 其它窗口保持 GDI+，避免把轻量弹窗和离屏截图一起引入 D2D 设备生命周期。
+  // 主窗口所有页面默认使用 Direct2D/DirectWrite，初始化失败自动回退 GDI+。
+  // 统一侧栏、标题、卡片和控件的文字度量，避免页面之间出现字距和基线差异。
   render::Canvas* canvas() const {
     if (!canvas_) {
-      if ((state_->page == Page::Settings || state_->page == Page::Metrics) &&
-          canvas_hdc_ != nullptr) {
+      if (canvas_hdc_ != nullptr && state_->settings.render_backend != "gdi") {
         canvas_ = render::make_d2d_canvas(canvas_hdc_, canvas_width_, canvas_height_,
                                           canvas_scale_);
         if (!canvas_ || !canvas_->valid()) canvas_.reset();

@@ -1,6 +1,8 @@
 // 侧栏导航：折叠按钮 + 页面入口（含计划中心角标、唤醒已布防提示点）。
 #include "gui/pages.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
@@ -42,6 +44,22 @@ int power_active_count(const std::vector<scheduler::ScheduleOut>& snap) {
   return n;
 }
 
+float nav_item_y(Page page, bool metrics_enabled) {
+  float y = 72.0f;
+  for (const auto& item : kNavItems) {
+    if (item.page == Page::Metrics && !metrics_enabled) continue;
+    if (item.page == page) return y;
+    y += 48.0f;
+  }
+  return -1.0f;
+}
+
+float ease_out_cubic(float t) {
+  const float clamped = std::clamp(t, 0.0f, 1.0f);
+  const float inverse = 1.0f - clamped;
+  return 1.0f - inverse * inverse * inverse;
+}
+
 }  // namespace
 
 void draw_page_nav(FrameContext& fc, const UiState& st) {
@@ -65,6 +83,27 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
 
   const bool collapsed = fc.state().nav_collapsed;
   const Page current = fc.state().page;
+  const int64_t transition_left = st.page_transition_until_ms - now_ms();
+  const bool transition_active = transition_left > 0 && st.page_transition_from != current;
+  const float transition_t =
+      transition_active
+          ? ease_out_cubic(1.0f - static_cast<float>(transition_left) / 220.0f)
+          : 1.0f;
+
+  // 选中背景沿导航行滑动，文字和命中区域保持原位。短暂状态只在换页时存在，
+  // 不会把侧栏变成常驻动画或增加空闲重绘。
+  if (transition_active) {
+    float from_y = nav_item_y(st.page_transition_from, st.metrics.metrics_enabled);
+    const float to_y = nav_item_y(current, st.metrics.metrics_enabled);
+    if (from_y < 0.0f) from_y = to_y;
+    if (to_y >= 0.0f) {
+      const float y_now = from_y + (to_y - from_y) * transition_t;
+      const RectF moving(8.0f, y_now, l.nav_w - 16.0f, 40.0f);
+      canvas->fill_rounded_rect(cr(moving), p.control_alt, 8.0f);
+      canvas->fill_rounded_rect(cr(RectF(moving.x, moving.y + 8.0f, 3.0f, 24.0f)), p.accent,
+                                1.5f);
+    }
+  }
 
   float y = 72;
   for (const auto& item : kNavItems) {
@@ -75,12 +114,12 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
     fc.register_hit(r, item.cmd);
 
     const bool selected = (current == item.page);
-    if (selected) {
-      canvas->fill_rounded_rect(cr(r), p.control_alt, 4);
+    if (selected && !transition_active) {
+      canvas->fill_rounded_rect(cr(r), p.control_alt, 8);
       // 左侧选中指示条
-      canvas->fill_rounded_rect(cr(RectF(r.x, r.y + 10, 3, 20)), p.accent, 1.5f);
+      canvas->fill_rounded_rect(cr(RectF(r.x, r.y + 8, 3, 24)), p.accent, 1.5f);
     } else if (fc.hover_id() == item.cmd) {
-      canvas->fill_rounded_rect(cr(r), p.control_hover, 4);
+      canvas->fill_rounded_rect(cr(r), p.control_hover, 8);
     }
 
     const float icon_x = collapsed ? r.x + r.w / 2 : r.x + 14;

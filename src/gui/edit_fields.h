@@ -70,6 +70,8 @@ void clear_avoid_rect();
 // 把焦点交给第 index 个登记过的输入框（「点击外框聚焦」的命令处理，index 见 ui_ids.h
 // 的 edit_frame_cmd）。找不到时静默返回。
 void focus_by_index(int index);
+// 在当前页面可见的原生输入框之间循环焦点，供 Tab / Shift+Tab 使用。
+void focus_next(bool reverse);
 
 // 父窗口收到 WM_CTLCOLOREDIT 时调用：命中本模块的输入控件则按当前主题设置文字/底色
 // 并返回画刷，否则返回 nullptr（调用方回落到 DefWindowProcW）。

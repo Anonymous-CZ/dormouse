@@ -70,4 +70,8 @@ std::unique_ptr<Canvas> make_gdi_canvas(void* gdiplus_graphics);
 // 创建失败时返回一个 valid()==false 的对象，调用方可据此回退 GDI+，绝不崩溃。
 std::unique_ptr<Canvas> make_d2d_canvas(void* hdc, int width, int height, float scale = 1.0f);
 
+// 窗口隐藏或最小化后释放 Direct2D 的设备相关缓存。工厂和字体格式会在下一帧按需重建，
+// 这样托盘驻留时不会继续保留与最后一张画面相关的设备资源。
+void discard_d2d_resources();
+
 }  // namespace gui::render

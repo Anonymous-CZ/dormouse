@@ -11,7 +11,7 @@
 
 namespace gui::render {
 
-void draw_card(Canvas& canvas, const RectF& rect, float radius = 8.0f, bool hover = false);
+void draw_card(Canvas& canvas, const RectF& rect, float radius = 10.0f, bool hover = false);
 void draw_button(Canvas& canvas, const Button& btn, BtnState state);
 void draw_chip(Canvas& canvas, const RectF& rect, const Chip& chip);
 void draw_info_bar(Canvas& canvas, const InfoBar& bar);

@@ -269,6 +269,8 @@ enum Cmd {
   CMD_SET_PUSH_INTERVAL = 68,
   // 「性能监控页」开关（3.40.15）：开关在设置页常规区，关掉后侧栏不显示性能监控页也不采样。
   CMD_SET_METRICS_PAGE = 69,
+  CMD_SET_RENDER_BACKEND_D2D = 71,
+  CMD_SET_RENDER_BACKEND_GDI = 72,
   CMD_SET_OPEN_PROGRAM_CONFIG = 61,
   CMD_SET_CHECK_UPDATE = 62,
 
@@ -482,7 +484,8 @@ inline bool is_settings_command(int id) {
          id == CMD_SET_OPEN_PROGRAM_CONFIG || id == CMD_SET_CHECK_UPDATE ||
          id == CMD_SET_REMOTE_CAP_0 || id == CMD_SET_REMOTE_CAP_1 || id == CMD_SET_REMOTE_CAP_2 ||
          id == CMD_SET_REMOTE_CAP_3 || id == CMD_SET_REMOTE_CAP_4 || id == CMD_SET_PUSH_INTERVAL ||
-         id == CMD_SET_METRICS_PAGE;
+         id == CMD_SET_METRICS_PAGE || id == CMD_SET_RENDER_BACKEND_D2D ||
+         id == CMD_SET_RENDER_BACKEND_GDI;
 }
 
 // 显示页的「逐行」命令段：每块屏一行亮度滑块、每个程序一行音量滑块 + 静音开关。

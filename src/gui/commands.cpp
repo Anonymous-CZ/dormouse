@@ -38,6 +38,7 @@
 #include "gui/pipeline_ui_host.h"
 #include "gui/program_picker.h"
 #include "gui/program_toast_rules.h"
+#include "gui/render/canvas.h"
 #include "gui/tray.h"
 #include "metrics.h"
 #include "power.h"
@@ -629,6 +630,18 @@ void on_settings_command(Cmd id, UiState& st, HWND hwnd) {
                              ? "已开启性能监控页，开始采集系统性能数据"
                              : "已关闭性能监控页，不再采集系统性能数据",
                          st.metrics.metrics_enabled ? Tone::Success : Tone::Neutral);
+      break;
+    case CMD_SET_RENDER_BACKEND_D2D:
+      st.settings.render_backend = "d2d";
+      render::discard_d2d_resources();
+      settings_host::schedule_persist(st);
+      toast_queue().push("已选择 Direct2D / DirectWrite，失败时自动回退 GDI+", Tone::Success);
+      break;
+    case CMD_SET_RENDER_BACKEND_GDI:
+      st.settings.render_backend = "gdi";
+      render::discard_d2d_resources();
+      settings_host::schedule_persist(st);
+      toast_queue().push("已选择 GDI+ 渲染", Tone::Neutral);
       break;
     case CMD_SET_HISTORY_TOGGLE:
       // 纯展示开关（不落盘，见 SettingsState::history_expanded）：收起后只显示最新一条，
