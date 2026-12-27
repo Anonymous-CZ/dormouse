@@ -45,7 +45,7 @@ int power_active_count(const std::vector<scheduler::ScheduleOut>& snap) {
 }
 
 float nav_item_y(Page page, bool metrics_enabled) {
-  float y = 72.0f;
+  float y = kWindowChromeH + 72.0f;
   for (const auto& item : kNavItems) {
     if (item.page == Page::Metrics && !metrics_enabled) continue;
     if (item.page == page) return y;
@@ -71,10 +71,11 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
   };
 
   // 侧栏底
-  canvas->fill_rect(cr(RectF(0, 0, l.nav_w, l.y + l.h + 20)), p.bg_mica);
+  canvas->fill_rect(cr(RectF(0, kWindowChromeH, l.nav_w,
+                            l.y + l.h + 20.0f - kWindowChromeH)), p.bg_mica);
 
   // 折叠按钮（先画图标再叠 hover 底色，与既有观感一致）
-  RectF btn(12, 16, 32, 32);
+  RectF btn(12, kWindowChromeH + 16.0f, 32, 32);
   fc.register_hit(btn, CMD_NAV_TOGGLE);
   canvas->draw_icon(icons::MENU, btn.x + 16, btn.y + 16, 18, p.text_primary);
   if (fc.hover_id() == CMD_NAV_TOGGLE) {
@@ -105,7 +106,7 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
     }
   }
 
-  float y = 72;
+  float y = kWindowChromeH + 72.0f;
   for (const auto& item : kNavItems) {
     // 「性能监控」是可选页面（设置页里的「性能监控页」开关，默认关）：关着时整条入口不画，
     // 侧栏自然上提补位（continue 在 y += 48 之前，后面的项不会留空行）。

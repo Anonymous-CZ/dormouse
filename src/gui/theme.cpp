@@ -10,25 +10,26 @@ namespace gui {
 // ───────────────────────── 暗色 ─────────────────────────
 static const Palette kDark = []() {
   Palette p;
-  p.bg_mica = Color::from_hex(0x0D141A);
-  p.surface_card = Color::from_hex(0x1B1B1D);
-  p.layer = Color::from_hex(0x202225);
-  p.control = Color::from_hex(0x151719);
-  p.control_alt = Color::from_hex(0x292D30);
+  // 深色主题收向 Argus 的中性灰层级，避免蓝黑底与灰色卡片之间产生割裂感。
+  p.bg_mica = Color::from_hex(0x1F1F1F);
+  p.surface_card = Color::from_hex(0x2B2B2B);
+  p.layer = Color::from_hex(0x242424);
+  p.control = Color::from_hex(0x252525);
+  p.control_alt = Color::from_hex(0x383838);
   p.control_hover = Color(255, 255, 255, 15);
   p.control_press = Color(255, 255, 255, 26);
-  p.stroke_card = Color::from_hex(0x353A3D);
-  p.stroke_control = Color::from_hex(0x292D30);
-  p.stroke_strong = Color::from_hex(0x52585B);
-  p.text_primary = Color::from_hex(0xF0F2F2);
-  p.text_secondary = Color::from_hex(0xB9C0C1);
-  p.text_tertiary = Color::from_hex(0x8B9496);
-  p.text_disabled = Color::from_hex(0x626A6C);
-  p.text_on_accent = Color::from_hex(0x10201E);
-  p.accent = Color::from_hex(0x6CC8B2);
-  p.accent_secondary = Color::from_hex(0x3FA58F);
-  p.accent_tertiary = Color::from_hex(0x2C806F);
-  p.accent_subtle = Color(96, 205, 255, 31);
+  p.stroke_card = Color::from_hex(0x414141);
+  p.stroke_control = Color::from_hex(0x484848);
+  p.stroke_strong = Color::from_hex(0x666666);
+  p.text_primary = Color::from_hex(0xF5F5F5);
+  p.text_secondary = Color::from_hex(0xC6C6C6);
+  p.text_tertiary = Color::from_hex(0x9E9E9E);
+  p.text_disabled = Color::from_hex(0x707070);
+  p.text_on_accent = Color::from_hex(0x10202A);
+  p.accent = Color::from_hex(0x76C7F3);
+  p.accent_secondary = Color::from_hex(0x5BA9D8);
+  p.accent_tertiary = Color::from_hex(0x4387B3);
+  p.accent_subtle = Color(118, 199, 243, 31);
   p.success = Color::from_hex(0x79D6A1);
   p.success_soft = Color(108, 203, 95, 36);
   p.caution = Color::from_hex(0xF0C000);
@@ -41,7 +42,7 @@ static const Palette kDark = []() {
   p.meter_low = Color::from_hex(0xA6E3A1);
   p.meter_mid = Color::from_hex(0xF2E28B);
   p.meter_high = Color::from_hex(0xFF9B9B);
-  p.meter_track = Color::from_hex(0x292D30);
+  p.meter_track = Color::from_hex(0x454545);
   p.limit_line = Color::from_hex(0xFF5A5A);
   return p;
 }();

@@ -2331,6 +2331,18 @@ void on_screenshot_command(Cmd id, UiState& st) {
 
 void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hwnd) {
   if (id == CMD_NONE) return;
+  if (id == CMD_WINDOW_MINIMIZE) {
+    ShowWindow(hwnd, SW_MINIMIZE);
+    return;
+  }
+  if (id == CMD_WINDOW_MAXIMIZE) {
+    ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+    return;
+  }
+  if (id == CMD_WINDOW_CLOSE) {
+    SendMessageW(hwnd, WM_CLOSE, 0, 0);
+    return;
+  }
   // 「文件名模板」就地展开的下拉：点到任何其它地方都先收起（3.23.6）。
   // 用槽位判定而不是命令对象：下拉项复用的就是 kShotSlotTemplateFirst..+7 那 7 个号。
   if (st.screenshot.template_dropdown_open) {

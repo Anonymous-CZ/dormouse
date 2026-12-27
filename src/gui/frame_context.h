@@ -53,7 +53,7 @@ inline Layout current_layout(float client_w_logical, float client_h_logical,
   Layout l;
   l.nav_w = static_cast<float>(nav_collapsed ? kNavCollapsedW : kNavW);
   l.x = l.nav_w + kContentPadX;
-  l.y = kContentPadTop;
+  l.y = kWindowChromeH + kContentPadTop;
   l.w = client_w_logical - l.x - kContentPadX;
   l.h = client_h_logical - l.y - kContentPadBottom;
   return l;

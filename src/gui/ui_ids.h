@@ -36,6 +36,10 @@ inline std::string fmt_countdown(int64_t seconds) {
 constexpr int kWindowW = 960;
 constexpr int kWindowH = 680;
 constexpr int kMinW = 760;
+// 自绘窗口框架的标题栏高度。窗口使用 WS_POPUP + WS_THICKFRAME，标题栏属于客户区，
+// 这样关闭 / 最大化按钮和应用内容可以共用同一套主题与 DPI 坐标。
+constexpr float kWindowChromeH = 52.0f;
+constexpr float kWindowResizeBorder = 8.0f;
 // 最小高度 700（620 → 700，跟 3.9.6 的唤醒页改版）：唤醒页是**固定布局、不参与滚动**的页面。
 // 3.9.6 起顶部布防状态压成 56 高单行条、「自定义」拆成「倒计时唤醒」72 与「定点唤醒」108
 // 两张卡片（后者多一行重复日程选择与一行说明），内容底部 ≈ 654 逻辑单位（含顶部 20 内边距），
@@ -395,6 +399,11 @@ enum Cmd {
   CMD_UPDATE_INSTALL = 73,  // 立即升级（下载 + 校验 + 自替换 + 重启）
   CMD_UPDATE_LATER = 74,    // 稍后（下载中禁用）
   CMD_UPDATE_SHOW = 75,     // 重新打开升级对话框（设置页「有新版本」入口，非模态命令）
+
+  // 自绘窗口框架。使用独立高号位，避免和历史页面命令的上下文复用混淆。
+  CMD_WINDOW_MINIMIZE = 220,
+  CMD_WINDOW_MAXIMIZE = 221,
+  CMD_WINDOW_CLOSE = 222,
 };
 
 // 唤醒页「每周」勾选：0=周日 … 6=周六。与计划中心的同名段语义一致，但**号位必须不同**：
