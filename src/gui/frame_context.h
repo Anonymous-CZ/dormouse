@@ -156,7 +156,6 @@ class FrameContext {
   // （那是主窗口那一帧的产物）。面板绘制前调 set_hover_id 覆盖，于是 draw_command_button
   // 等复用控件一行不用改就能正确高亮；不调用覆盖时行为与从前完全一致。
   Cmd hover_id() const { return has_hover_override_ ? hover_override_ : state_->hover_id; }
-  Cmd pressed_id() const { return state_->pressed_id; }
   void set_hover_id(Cmd id) {
     hover_override_ = id;
     has_hover_override_ = true;

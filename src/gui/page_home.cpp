@@ -99,9 +99,9 @@ void draw_page_home(FrameContext& fc) {
     } else {
       status = "未布防";
     }
-    const float status_w = canvas->measure_text(status, render::FontRole::Small).width + 20.0f;
-    render::draw_chip(*canvas, RectF(l.x + w - 20.0f - status_w, y + 14.0f, status_w, 22.0f),
-                      Chip{status, armed > 0 ? Tone::Accent : Tone::Neutral});
+    canvas->draw_text(status,
+                      l.x + w - 20 - canvas->measure_text(status, render::FontRole::Small).width,
+                      y + 18, render::FontRole::Small, status_color);
 
     for (int i = 0; i < home_presets::kPresetCount; ++i) {
       const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 44, preset_w,
@@ -135,9 +135,10 @@ void draw_page_home(FrameContext& fc) {
     canvas->draw_text("快捷休眠", l.x + 20, y + 14, render::FontRole::Title, p.text_primary);
     const auto pending = home_status::pending_hibernate(fc.schedules(), now);
     const std::string status = home_status::hibernate_status_text(pending);
-    const float status_w = canvas->measure_text(status, render::FontRole::Small).width + 20.0f;
-    render::draw_chip(*canvas, RectF(l.x + w - 20.0f - status_w, y + 14.0f, status_w, 22.0f),
-                      Chip{status, pending.count > 0 ? Tone::Accent : Tone::Neutral});
+    canvas->draw_text(status,
+                      l.x + w - 20 - canvas->measure_text(status, render::FontRole::Small).width,
+                      y + 18, render::FontRole::Small,
+                      pending.count > 0 ? p.accent : p.text_tertiary);
     for (int i = 0; i < home_presets::kPresetCount; ++i) {
       const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 44, preset_w,
                     32);

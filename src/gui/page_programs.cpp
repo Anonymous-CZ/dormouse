@@ -338,10 +338,7 @@ float draw_page_programs(FrameContext& fc, UiState& st, const Layout& layout) {
       sw.on = value;
       sw.rect = RectF(x, form_y + (kRowH - kSwitchTrackH) / 2.0f, kSwitchTrackW,
                       kSwitchTrackH);
-      const BtnState state = fc.hover_id() == command
-                                 ? (fc.pressed_id() == command ? BtnState::Press : BtnState::Hover)
-                                 : BtnState::Normal;
-      render::draw_switch(*canvas, sw, state);
+      render::draw_switch(*canvas, sw, fc.hover_id() == command ? BtnState::Hover : BtnState::Normal);
       render::draw_text(*canvas, label, x + kSwitchTrackW + kLabelGap, form_y, 0,
                 palette.text_primary, true, kRowH);
     };

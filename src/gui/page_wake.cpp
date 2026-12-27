@@ -103,9 +103,8 @@ void draw_page_wake(FrameContext& fc) {
     int64_t remain = wake->due_at_ms - now_ms();
     if (remain < 0) remain = 0;
     float bx = l.x + 20;
-    const float armed_badge_w = draw_row_badge(canvas, bx, badges_limit, y, row_h, "已布防",
-                                                Tone::Success, true);
-    if (armed_badge_w > 0) bx += armed_badge_w + 8;
+    render::draw_text(*canvas, "已布防", bx, y, 1, p.caution, true, row_h);
+    bx += render::measure_text(*canvas, "已布防", 1) + 12;
     const std::string remain_text = "剩余 " + fmt_countdown(remain / 1000);
     render::draw_text(*canvas, remain_text, bx, y, 6, p.text_primary, true, row_h);
     bx += render::measure_text(*canvas, remain_text, 6) + 12;
@@ -133,9 +132,8 @@ void draw_page_wake(FrameContext& fc) {
     draw_canvas_command_button(fc, b2, CMD_WAKE_DISARM);
   } else {
     float bx = l.x + 20;
-    const float unarmed_badge_w = draw_row_badge(canvas, bx, badges_limit, y, row_h, "未布防",
-                                                  Tone::Neutral, true);
-    if (unarmed_badge_w > 0) bx += unarmed_badge_w + 8;
+    render::draw_text(*canvas, "未布防", bx, y, 2, p.text_secondary, true, row_h);
+    bx += render::measure_text(*canvas, "未布防", 2) + 12;
     const std::string pending = pending_repeat_text(fc.schedules());
     if (!pending.empty()) {
       // 「重复日程还在、但当前没有布防」= 上一次布防失败（无唤醒权限等）。这不是正常
@@ -300,9 +298,8 @@ void draw_page_wake(FrameContext& fc) {
     // 保持清醒中：右侧给一眼可见的剩余时长。本页属秒级动态页（paint_cadence 对 Wake
     // 为 second_ticker），秒数会随心跳跨秒自然刷新，无需额外 invalidate。
     const std::string status = "保持清醒中 · 剩余 " + fmt_countdown(keep_remain);
-    const float tw = render::measure_text(*canvas, status, 5) + 20.0f;
-    render::draw_chip(*canvas, RectF(l.x + l.w - 16 - tw, y + 8, tw, 22),
-                      Chip{status, Tone::Accent});
+    const float tw = render::measure_text(*canvas, status, 5);
+    render::draw_text(*canvas, status, l.x + l.w - 16 - tw, y + 10, 5, p.accent);
   }
   render::draw_text(*canvas, "定时唤醒到点后阻止系统自动睡眠 / 休眠；显示器仍按原设置关闭", l.x + 16,
             y + 32, 5, p.text_tertiary);

@@ -72,8 +72,7 @@ void apply_dark_titlebar(HWND hwnd, bool dark) {
   // 这两步放在同一个函数里，就不存在「某条主题变更路径忘了刷新标题栏」的可能。
   SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-  RedrawWindow(hwnd, nullptr, nullptr,
-               RDW_FRAME | RDW_INVALIDATE | RDW_NOERASE | RDW_UPDATENOW);
+  RedrawWindow(hwnd, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
 }
 
 // 把唤醒页「重复方式 + 定点时刻」这组**输入意图**写进已加载的配置树（调用方负责 load/save）。

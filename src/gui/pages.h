@@ -73,12 +73,10 @@ inline void draw_toggle_cell(FrameContext& fc, const RectF& r, Cmd id, const std
   const Palette& p = fc.palette();
   void* gfx = fc.gfx();
   const bool hovered = fc.hover_id() == id;
-  const bool pressed = hovered && fc.pressed_id() == id;
   if (selected) {
     fill_rounded_safe(gfx, r, p.accent_subtle, 4);
-    if (pressed) fill_rounded_safe(gfx, r, p.control_press, 4);
   } else if (hovered) {
-    fill_rounded_safe(gfx, r, pressed ? p.control_press : p.control_hover, 4);
+    fill_rounded_safe(gfx, r, p.control_hover, 4);
   }
   draw_rounded_stroke(gfx, r,
                       selected ? p.accent : (hovered ? p.stroke_strong : p.stroke_control), 4);
@@ -94,15 +92,10 @@ inline void draw_canvas_toggle_cell(FrameContext& fc, const RectF& r, Cmd id,
   const Palette& p = fc.palette();
   render::Canvas* canvas = fc.canvas();
   const bool hovered = fc.hover_id() == id;
-  const bool pressed = hovered && fc.pressed_id() == id;
   if (selected) {
     canvas->fill_rounded_rect(render::CanvasRect(r.x, r.y, r.w, r.h), p.accent_subtle, 4);
-    if (pressed) {
-      canvas->fill_rounded_rect(render::CanvasRect(r.x, r.y, r.w, r.h), p.control_press, 4);
-    }
   } else if (hovered) {
-    canvas->fill_rounded_rect(render::CanvasRect(r.x, r.y, r.w, r.h),
-                              pressed ? p.control_press : p.control_hover, 4);
+    canvas->fill_rounded_rect(render::CanvasRect(r.x, r.y, r.w, r.h), p.control_hover, 4);
   }
   canvas->stroke_rounded_rect(render::CanvasRect(r.x, r.y, r.w, r.h),
                               selected ? p.accent : (hovered ? p.stroke_strong : p.stroke_control),
@@ -126,10 +119,7 @@ inline void draw_command_button(FrameContext& fc, const Button& btn, Cmd id) {
     return;
   }
   fc.register_hit(btn.rect, id, btn.tooltip);
-  const BtnState state = (fc.pressed_id() == id && fc.hover_id() == id) ? BtnState::Press
-                         : fc.hover_id() == id ? BtnState::Hover
-                                               : BtnState::Normal;
-  draw_button(fc.gfx(), btn, state);
+  draw_button(fc.gfx(), btn, fc.hover_id() == id ? BtnState::Hover : BtnState::Normal);
 }
 
 // 迁移中的页面用这条：绘制走 FrameContext 的 Canvas 后端，命中/禁用语义与上面一致。
@@ -140,10 +130,7 @@ inline void draw_canvas_command_button(FrameContext& fc, const Button& btn, Cmd 
     return;
   }
   fc.register_hit(btn.rect, id, btn.tooltip);
-  const BtnState state = (fc.pressed_id() == id && fc.hover_id() == id) ? BtnState::Press
-                         : fc.hover_id() == id ? BtnState::Hover
-                                               : BtnState::Normal;
-  render::draw_button(*canvas, btn, state);
+  render::draw_button(*canvas, btn, fc.hover_id() == id ? BtnState::Hover : BtnState::Normal);
 }
 
 // ───────────────────────── 绘制入口 ─────────────────────────
