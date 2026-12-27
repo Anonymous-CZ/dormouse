@@ -86,7 +86,6 @@ constexpr UINT_PTR kHotThickMinus = 0x5030;  // Ctrl+[
 constexpr UINT_PTR kHotThickPlus = 0x5031;   // Ctrl+]
 // 缩略图滚动条跳转（3.35.6）：驱动页面滚动到目标画布行的状态机节拍。
 constexpr UINT_PTR kJumpTimer = 0x5009;
-constexpr UINT_PTR kAnnotFocusTimer = 0x5012;
 
 // 操作条：按钮做成**两行**（名称 + 快捷键），否则用户看不到「按哪个键能干这件事」——
 // 覆盖层工具栏靠 hover 浮层提示键位，这里没有浮层空间，就把键位常驻印在按钮上。
@@ -703,7 +702,6 @@ void commit_annot_text(bool keep) {
                                    static_cast<int>(sizeof(buf) / sizeof(buf[0])));
   const HWND edit = g.annot_edit;
   g.annot_edit = nullptr;  // 先清：WM_KILLFOCUS 会再进来一次
-  if (g.frame != nullptr) ::KillTimer(g.frame, kAnnotFocusTimer);
   ::DestroyWindow(edit);
   g.annot_edit_old = nullptr;
   if (keep && len > 0) {
@@ -725,7 +723,6 @@ void commit_annot_text(bool keep) {
 }
 
 void destroy_annot_edit() {
-  if (g.frame != nullptr) ::KillTimer(g.frame, kAnnotFocusTimer);
   if (g.annot_edit != nullptr) {
     const HWND edit = g.annot_edit;
     g.annot_edit = nullptr;
@@ -757,10 +754,7 @@ LRESULT CALLBACK annot_edit_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return 0;
   }
   if (m == WM_KILLFOCUS) {
-    // 长截图的 frame 设为 MA_NOACTIVATE，系统在切换临时编辑框时可能先发一次
-    // WM_KILLFOCUS。这里不要把空文本误提交，交给短时焦点守护恢复输入框，真正提交只走
-    // Enter / Esc / 会话销毁。
-    if (g.frame != nullptr) ::SetTimer(g.frame, kAnnotFocusTimer, 20, nullptr);
+    commit_annot_text(true);
     return 0;
   }
   if (g.annot_edit_old != nullptr) return ::CallWindowProcW(g.annot_edit_old, h, m, w, l);
@@ -786,26 +780,6 @@ void begin_annot_text(POINT canvas_pt) {
   ::SetActiveWindow(g.annot_edit);
   ::SetFocus(g.annot_edit);
   ::SendMessageW(g.annot_edit, EM_SETSEL, 0, 0);
-  ::SetTimer(g.frame, kAnnotFocusTimer, 20, nullptr);
-}
-
-void restore_annot_focus() {
-  if (g.annot_edit == nullptr || !::IsWindow(g.annot_edit)) return;
-  const HWND foreground = ::GetForegroundWindow();
-  const DWORD edit_thread = ::GetWindowThreadProcessId(g.annot_edit, nullptr);
-  const DWORD foreground_thread = foreground == nullptr
-                                      ? 0
-                                      : ::GetWindowThreadProcessId(foreground, nullptr);
-  const bool attached = foreground_thread != 0 && edit_thread != 0 &&
-                        foreground_thread != edit_thread &&
-                        ::AttachThreadInput(foreground_thread, edit_thread, TRUE) != FALSE;
-  ::SetForegroundWindow(g.annot_edit);
-  ::SetActiveWindow(g.annot_edit);
-  ::SetFocus(g.annot_edit);
-  if (attached) ::AttachThreadInput(foreground_thread, edit_thread, FALSE);
-  if (::GetFocus() == g.annot_edit && g.frame != nullptr) {
-    ::KillTimer(g.frame, kAnnotFocusTimer);
-  }
 }
 
 void annot_down(int sx, int sy) {
@@ -2128,7 +2102,6 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
       case WM_TIMER:
         if (wp == kTimerTick) tick();
         if (wp == kJumpTimer) jump_tick();
-        if (wp == kAnnotFocusTimer) restore_annot_focus();
         return 0;
       // 直接标注：钩子投递过来的左键三件套（屏幕坐标）。
       case kMsgAnnotDown:
