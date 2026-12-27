@@ -193,6 +193,17 @@ class D2dCanvas final : public Canvas {
     target_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), brush_, width);
   }
 
+  void push_clip(const CanvasRect& r) override {
+    if (!valid_) return;
+    target_->PushAxisAlignedClip(D2D1::RectF(r.x, r.y, r.x + r.w, r.y + r.h),
+                                 D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+  }
+
+  void pop_clip() override {
+    if (!valid_) return;
+    target_->PopAxisAlignedClip();
+  }
+
   void draw_text(const std::string& utf8, float x, float y, FontRole font,
                  const Color& color, bool vcenter_in, float line_h) override {
     if (!valid_ || utf8.empty()) return;
@@ -221,19 +232,23 @@ class D2dCanvas final : public Canvas {
   void draw_icon(const char* path_d, float cx, float cy, float size, const Color& color,
                  float stroke) override {
     if (!valid_ || !path_d) return;
-    constexpr float kView = 24.0f;
-    const float s = size / kView;
-    const float org_x = cx - size / 2.0f;
-    const float org_y = cy - size / 2.0f;
+    const auto& polys = cached_polys(path_d);
+    const auto box = svg_path::bounds(polys);
+    if (!box.valid) return;
+    const float geom_w = std::max(0.001f, box.max_x - box.min_x);
+    const float geom_h = std::max(0.001f, box.max_y - box.min_y);
+    const float s = size / std::max(geom_w, geom_h);
+    const float org_x = cx - (box.min_x + geom_w * 0.5f) * s;
+    const float org_y = cy - (box.min_y + geom_h * 0.5f) * s;
     brush_->SetColor(to_d2d(color));
-    const float width = std::max(0.75f, stroke * s);
-    for (const auto& poly : cached_polys(path_d)) {
+    const float stroke_width = std::max(0.75f, stroke * s);
+    for (const auto& poly : polys) {
       if (poly.size() < 2) continue;
       for (std::size_t i = 1; i < poly.size(); ++i) {
         target_->DrawLine(
             D2D1::Point2F(org_x + poly[i - 1].first * s, org_y + poly[i - 1].second * s),
             D2D1::Point2F(org_x + poly[i].first * s, org_y + poly[i].second * s), brush_,
-            width);
+            stroke_width);
       }
     }
   }

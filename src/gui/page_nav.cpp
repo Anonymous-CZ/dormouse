@@ -123,12 +123,12 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
       canvas->fill_rounded_rect(cr(r), p.control_hover, 8);
     }
 
-    const float icon_x = collapsed ? r.x + r.w / 2 : r.x + 14;
+    const float icon_x = collapsed ? r.x + r.w / 2 : r.x + 22;
     canvas->draw_icon(item.icon, icon_x, r.y + r.h / 2, 20,
                       selected ? p.accent : p.text_secondary);
 
     if (!collapsed) {
-      canvas->draw_text(item.label, r.x + 44, r.y, render::FontRole::Body,
+      canvas->draw_text(item.label, r.x + 58, r.y, render::FontRole::Body,
                         selected ? p.text_primary : p.text_secondary, true, r.h);
 
       // 计划中心角标：待执行计划数（**两类来源合计** —— 电源计划从本帧快照数，

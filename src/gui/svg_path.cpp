@@ -392,4 +392,23 @@ Polylines parse(const std::string& d) {
   return out;
 }
 
+Bounds bounds(const Polylines& paths) {
+  Bounds out;
+  for (const auto& poly : paths) {
+    for (const auto& point : poly) {
+      if (!out.valid) {
+        out.min_x = out.max_x = point.first;
+        out.min_y = out.max_y = point.second;
+        out.valid = true;
+      } else {
+        out.min_x = std::min(out.min_x, point.first);
+        out.min_y = std::min(out.min_y, point.second);
+        out.max_x = std::max(out.max_x, point.first);
+        out.max_y = std::max(out.max_y, point.second);
+      }
+    }
+  }
+  return out;
+}
+
 }  // namespace gui::svg_path

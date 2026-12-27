@@ -15,7 +15,19 @@ using Point = std::pair<float, float>;
 using Polyline = std::vector<Point>;
 using Polylines = std::vector<Polyline>;
 
+struct Bounds {
+  float min_x = 0.0f;
+  float min_y = 0.0f;
+  float max_x = 0.0f;
+  float max_y = 0.0f;
+  bool valid = false;
+};
+
 // 解析 path 数据（坐标系即 viewBox 坐标系，不做平移/缩放）。
 Polylines parse(const std::string& d);
+
+// 返回路径实际几何包围盒。Lucide 图标虽然共用 24×24 viewBox，内部留白不同，
+// 绘制器用它把视觉轮廓归一到同一尺寸，避免房子、齿轮、扫描框看起来大小不一。
+Bounds bounds(const Polylines& paths);
 
 }  // namespace gui::svg_path
