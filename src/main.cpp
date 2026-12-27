@@ -32,6 +32,7 @@
 #include "device_auth.h"
 #include "power.h"
 #include "power_remind.h"
+#include "resource_diagnostics.h"
 #include "scheduler.h"
 #include "version.h"
 
@@ -131,6 +132,8 @@ void print_help() {
       "                           窗口链（类名 / 属主 pid / 是否属于 explorer），卡片因右键或\n"
       "                           菜单展开而收起时也会记一行。给「光标下的元素到底是什么」\n"
       "                           这类只能在用户机器上取到的问题留通道\n"
+      "  --debug-resource[=N]     正常运行并按 N 秒间隔记录进程资源到\n"
+      "                           <app_data>\\resource_diagnostics.csv（缺省 5 秒）\n"
       "\n"
       "示例:\n"
       "  dormouse.exe                       （默认启动图形界面）\n"
@@ -234,6 +237,7 @@ int run_cli(int argc, char** argv) {
   bool debug_overlay = false;
   std::string debug_tip_name;
   bool debug_uia_trace = false;
+  int debug_resource_sec = 0;
 
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -349,6 +353,14 @@ int run_cli(int argc, char** argv) {
     }
     if (arg == "--debug-uia-trace") {
       debug_uia_trace = true;
+      continue;
+    }
+    if (arg == "--debug-resource" || arg.rfind("--debug-resource=", 0) == 0) {
+      debug_resource_sec = 5;
+      if (arg.size() > 17) {
+        debug_resource_sec = static_cast<int>(std::strtol(arg.c_str() + 17, nullptr, 10));
+        if (debug_resource_sec < 1) debug_resource_sec = 1;
+      }
       continue;
     }
     if (arg.rfind("--debug-thermal=", 0) == 0) {
@@ -478,6 +490,7 @@ int run_cli(int argc, char** argv) {
   // 干跑倒计时的目的是验证「主窗口没被看着时弹置顶浮层」这条路径，所以隐含按托盘模式启动
   // （窗口不显示 → 判定必然走浮层分支）。
   if (debug_no_suspend_sec > 0) ctx.start_hidden = true;
+  auto resource_sampler = resource_diagnostics::start(debug_resource_sec);
   const int rc = gui::run(ctx);
   stop_scheduler();
   return rc;  // 正常返回，由 CRT 收尾；不要 std::exit()，跳过栈上对象析构会留下隐患

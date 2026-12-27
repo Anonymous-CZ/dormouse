@@ -56,6 +56,8 @@ set(DORMOUSE_SOURCES
   src/power.cpp
   src/program_control.cpp
   src/program_store.cpp
+  # 运行时资源诊断（默认关闭）：仅由 --debug-resource 启动采样线程，不随普通启动产生开销
+  src/resource_diagnostics.cpp
   src/scheduler.cpp
   src/timeutil.cpp
   src/toml_lite.cpp
