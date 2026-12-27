@@ -84,10 +84,10 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
   const bool collapsed = fc.state().nav_collapsed;
   const Page current = fc.state().page;
   const int64_t transition_left = st.page_transition_until_ms - now_ms();
-  const bool transition_active = st.settings.animations && transition_left > 0 && st.page_transition_from != current;
+  const bool transition_active = transition_left > 0 && st.page_transition_from != current;
   const float transition_t =
       transition_active
-          ? ease_out_cubic(1.0f - static_cast<float>(transition_left) / 280.0f)
+          ? ease_out_cubic(1.0f - static_cast<float>(transition_left) / 220.0f)
           : 1.0f;
 
   // 选中背景沿导航行滑动，文字和命中区域保持原位。短暂状态只在换页时存在，

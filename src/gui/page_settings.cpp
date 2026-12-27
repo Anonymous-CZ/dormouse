@@ -80,7 +80,6 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
       {"执行前提醒", "计划触发前弹提醒（系统通知 + 置顶浮层）", st.settings.remind, CMD_SET_REMIND},
       {"性能监控页", "开启后在侧栏显示「性能监控」页并采集系统性能数据（默认关闭）",
        st.metrics.metrics_enabled, CMD_SET_METRICS_PAGE},
-      {"动画效果", "页面切换时显示淡入和移动动画", st.settings.animations, CMD_SET_ANIMATIONS},
   };
   for (const auto& row : rows) {
     RectF r(l_x, y, l_w, 44);

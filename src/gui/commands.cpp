@@ -631,11 +631,6 @@ void on_settings_command(Cmd id, UiState& st, HWND hwnd) {
                              : "已关闭性能监控页，不再采集系统性能数据",
                          st.metrics.metrics_enabled ? Tone::Success : Tone::Neutral);
       break;
-    case CMD_SET_ANIMATIONS:
-      st.settings.animations = !st.settings.animations;
-      if (!st.settings.animations) st.page_transition_until_ms = 0;
-      settings_host::schedule_persist(st);
-      break;
     case CMD_SET_RENDER_BACKEND_D2D:
       st.settings.render_backend = "d2d";
       render::discard_d2d_resources();

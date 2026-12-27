@@ -361,7 +361,6 @@ struct SettingsState {
   // 主窗口 Canvas 后端：d2d = Direct2D/DirectWrite，gdi = GDI+。
   // d2d 初始化失败时仍自动回退 GDI+，这个字段只决定首选路径。
   std::string render_backend = "d2d";
-  bool animations = true;
 
   // 拉取间隔有两份表示：输入框原文（UI 用）+ 生效整数值（云端线程原子读取）。
   // 两者只在「应用」成功时同步，修改时注意保持一致。
@@ -773,7 +772,7 @@ struct UiState {
     if (page == value) return;
     page_transition_from = page;
     page = value;
-    page_transition_until_ms = now_ms() + 280;
+    page_transition_until_ms = now_ms() + 220;
     profiler::note_page_request();
   }
   bool nav_collapsed = false;
