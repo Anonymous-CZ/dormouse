@@ -5,7 +5,7 @@ alwaysApply: true
 
 # 项目基线
 
-Windows x64 托盘工具（C++17 + Win32），云控制台是 `cloud/web`（Vue 3 + TS + Vite），后端是 `cloud/supabase`，发布走 GitHub Actions。程序名 `dormouse.exe` / `dormouse-paired.exe`、配置目录 `%APPDATA%\dormouse`、宏与 CMake 选项前缀 `DORMOUSE_`（3.26.0 由 hibernate-ctl 全面改名，首次启动自动整体迁移旧配置目录）。旧名只作为迁移来源出现在代码里，**不要**新增对 hibernate-ctl 的引用，也不要再改动可执行文件名。
+Windows x64 托盘工具（C++20 + Win32），云控制台是 `cloud/web`（Vue 3 + TS + Vite），后端是 `cloud/supabase`，发布走 GitHub Actions。程序名 `dormouse.exe` / `dormouse-paired.exe`、配置目录 `%APPDATA%\dormouse`、宏与 CMake 选项前缀 `DORMOUSE_`（3.26.0 由 hibernate-ctl 全面改名，首次启动自动整体迁移旧配置目录）。旧名只作为迁移来源出现在代码里，**不要**新增对 hibernate-ctl 的引用，也不要再改动可执行文件名。
 
 ## 构建与验证
 
@@ -21,7 +21,7 @@ CI 矩阵跑 Debug 与 Release 两套（`windows-2022`），**两套都必须能
 
 ## 代码约定
 
-- C++ 标准是 **C++17**（`CMAKE_CXX_STANDARD 17`）。不要引入 C++20/23 特性（concepts、ranges、`std::span` 等）。
+- C++ 标准是 **C++20**（`CMAKE_CXX_STANDARD 20`）。保持现有 C++20 设置，不为单个页面引入 C++23 特性或新的语言运行时依赖。
 - MSVC 静态运行时：`CMAKE_MSVC_RUNTIME_LIBRARY` 为 `MultiThreaded$<$<CONFIG:Debug>:Debug>`（Release 是 /MT）。只链接系统库（WinSock2/bcrypt/winhttp/advapi32/powrprof），第三方只有 vendored 的 `third_party/nlohmann/json.hpp`。**新增任何第三方依赖前先确认是否必要**；确需引入时同步更新 `THIRD_PARTY_NOTICES.md`（注明来源、版本、许可证）。
 - 可单测的逻辑要放在纯头文件里（如 `display_math.h`、`power_remind.h`、`wake_repeat.h`）：**不 include `<windows.h>`、不碰 COM/DDC 句柄**，这样才能被测试目标独立链接。业务约束与踩坑写在对应模块头注释里，不往 `src/version.h` 堆。
 - CMake 缓存变量必须是 `set(... CACHE STRING ...)` 而不是 `option()`：`option()` 会生成 BOOL，把 `-D...=https://...` 折叠成 `ON`，端点字符串丢失。

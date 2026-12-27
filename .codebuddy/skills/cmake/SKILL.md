@@ -10,7 +10,7 @@ description: 睡鼠管家（dormouse）的 CMake 构建技能。用于修改根�
 ## 事实基线
 
 - `cmake_minimum_required(VERSION 3.21)`，`project(dormouse CXX)`，`include(CTest)`。
-- `CMAKE_CXX_STANDARD 17` + `CMAKE_CXX_STANDARD_REQUIRED ON`。
+- `CMAKE_CXX_STANDARD 20` + `CMAKE_CXX_STANDARD_REQUIRED ON`。
 - `CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"`（Release /MT）。
 - 唯一产物目标 `dormouse`，源文件来自 `DORMOUSE_SOURCES` 列表。
 - 约 50 个测试目标（当前 `test/` 下 49 个 `.cpp`），每个 `add_executable(test_xxx test/test_xxx.cpp)` + `add_test(...)`。
@@ -69,4 +69,4 @@ add_test(NAME test_xxx COMMAND test_xxx)
 - 不要引入 `FetchContent` / `find_package` 拉第三方（唯一例外是已 vendored 的 nlohmann 单头）。
 - 不要用 `include_directories()` / `link_libraries()` 这类目录级命令改全局状态；用 `target_*`（现有代码已按此写）。
 - 不要为"现代化"重构顶层结构；这个文件的价值在于每条注释记录了一个真实踩坑。
-- 不要加 sanitizer / C++20 标准 / 动态 CRT 切换，Windows + /MT + MSVC 下不成立。
+- 不要为单个页面引入 C++23 特性、sanitizer 或动态 CRT 切换，Windows + /MT + MSVC 下不成立。
