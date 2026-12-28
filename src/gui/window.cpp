@@ -16,11 +16,13 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cwchar>
 #include <optional>
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <windows.h>
 #include <windowsx.h>
@@ -105,9 +107,23 @@ HBITMAP g_mem_bmp = nullptr;
 HBITMAP g_mem_bmp_old = nullptr;
 SIZE g_mem_size{0, 0};
 
-// 自绘顶栏使用的窗口图标。窗口类和 WM_SETICON 仍使用同一份资源句柄，避免标题栏、
-// Alt+Tab、任务栏看到不同图标。
-HICON g_titlebar_icon = nullptr;
+// 自绘顶栏图标的像素缓存。
+//
+// 为什么不用 Gdiplus::Bitmap(HICON) 直接画：GdipCreateBitmapFromHICON 在本项目
+// 这种「PNG 压缩、带真 alpha 的多分辨率 .ico」上会把亮色区域渲染成深色（时钟盘面
+// 变成一团黑），再叠加默认双线性缩放，顶栏图标就发糊发脏。这里改为自己从
+// HICON 的 hbmColor 取 32bpp 像素、转成预乘 alpha，交给 GDI+ 以高质量插值缩放，
+// 得到的图标与资源里的时钟月亮一致（100/150/200% 均清晰）。
+//
+// 缓存的是**普通像素缓冲**而不是 Gdiplus::Bitmap：GDI+ 位图若活到 GdiplusShutdown
+// 之后再析构会崩（离屏截图 / 退出路径都会 GdiplusShutdown）。每帧用这份缓冲临时
+// 构造一个只读 Gdiplus::Bitmap（不拷贝像素，生命周期止于本次绘制）即可。
+struct TitlebarIconCache {
+  std::vector<BYTE> pixels;  // 预乘 BGRA，自上而下，stride = native_px * 4
+  int native_px = 0;         // pixels 里图标的边长（取自最接近的原生资源尺寸）
+  int target_px = 0;         // 生成这份缓存时用的物理目标尺寸，DPI 变化即失效
+};
+TitlebarIconCache g_titlebar_icon_cache;
 
 // 当前顶栏系统按钮的非客户区命中码。只用于绘制 hover 反馈，真正的按钮行为交给
 // DefWindowProcW 处理标准 HTMINBUTTON / HTMAXBUTTON / HTCLOSE 命中码。
@@ -185,6 +201,63 @@ Gdiplus::Color titlebar_gp_color(const Color& c) {
   return Gdiplus::Color::MakeARGB(c.a, c.r, c.g, c.b);
 }
 
+// HICON → 预乘 alpha 的 BGRA 像素（原生边长、方形），成功返回边长，失败返回 0。
+//
+// 刻意绕开 Gdiplus::Bitmap(HICON)：后者在本项目的 PNG 压缩 .ico 上会画成深色块
+// （见 g_titlebar_icon_cache 上方说明）。这里直接从 hbmColor 取 32bpp DIB，既拿到
+// 真 alpha，也避免 GetIconInfo 的 mask/color 双位图被 GDI+ 误解。
+int rasterize_icon_argb(HICON hicon, std::vector<BYTE>& out) {
+  ICONINFO info{};
+  if (!GetIconInfo(hicon, &info)) return 0;
+
+  BITMAP bm{};
+  const bool has_bm = GetObjectW(info.hbmColor, sizeof(bm), &bm) != 0;
+  const int w = has_bm ? bm.bmWidth : 0;
+  const int h = has_bm ? bm.bmHeight : 0;
+  int native = 0;
+
+  if (w > 0 && w == h && info.hbmColor != nullptr) {
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;  // 负数 = 顶向下，与 GDI+ 扫描线方向一致
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    out.assign(static_cast<size_t>(w) * h * 4, 0);
+
+    HDC dc = GetDC(nullptr);
+    const int lines =
+        dc ? GetDIBits(dc, info.hbmColor, 0, h, out.data(), &bi, DIB_RGB_COLORS) : 0;
+    if (dc != nullptr) ReleaseDC(nullptr, dc);
+
+    if (lines != 0) {
+      // 有些老图标没有 alpha 通道（GetDIBits 全 0），直接当预乘会整张透明、
+      // 顶栏什么也看不见。检测到全 0 就退化为不透明。
+      bool any_alpha = false;
+      for (size_t i = 3; i < out.size(); i += 4) {
+        if (out[i] != 0) {
+          any_alpha = true;
+          break;
+        }
+      }
+      // BGRA(直通) → PARGB(预乘)：GDI+ 的 32bppPARGB 位图要求颜色已乘 alpha。
+      for (size_t i = 0; i < out.size(); i += 4) {
+        const unsigned a = any_alpha ? static_cast<unsigned>(out[i + 3]) : 255u;
+        out[i + 3] = static_cast<BYTE>(a);
+        out[i + 0] = static_cast<BYTE>(out[i + 0] * a / 255);
+        out[i + 1] = static_cast<BYTE>(out[i + 1] * a / 255);
+        out[i + 2] = static_cast<BYTE>(out[i + 2] * a / 255);
+      }
+      native = w;
+    }
+  }
+
+  if (info.hbmColor != nullptr) DeleteObject(info.hbmColor);
+  if (info.hbmMask != nullptr) DeleteObject(info.hbmMask);
+  return native;
+}
+
 void draw_titlebar_glyph(Gdiplus::Graphics& g, int hit, const RectF& r, const Color& color) {
   Gdiplus::Pen pen(titlebar_gp_color(color), 1.75f);
   pen.SetStartCap(Gdiplus::LineCapRound);
@@ -211,10 +284,31 @@ void draw_titlebar(Gdiplus::Graphics& g, float client_w_logical) {
   fill_rect(&g, RectF(0, 0, client_w_logical, kTitlebarH), p.layer);
   draw_hline(&g, 0, client_w_logical, kTitlebarH - 1.0f, p.stroke_card);
 
-  if (g_titlebar_icon != nullptr) {
-    Gdiplus::Bitmap icon(g_titlebar_icon);
-    if (icon.GetLastStatus() == Gdiplus::Ok) {
-      g.DrawImage(&icon, Gdiplus::RectF(18.0f, 15.0f, 30.0f, 30.0f));
+  // 顶栏图标：按「物理目标尺寸」选最接近的原生图标，转预乘 alpha 后高质量缩放。
+  // 直接用 30 逻辑像素的 32px 位图会在高 DPI 上被放大发糊，所以尺寸按 dpi::scale()
+  // 换算成物理像素再挑资源档位（16/24/32/48/64/128/256）。缩放系数只有约 1.07
+  // （下行），HighQualityBicubic 下 100% / 150% / 200% 都清晰。
+  constexpr float kIconBox = 30.0f;
+  const int icon_target_px = static_cast<int>(std::lround(kIconBox * dpi::scale()));
+  if (icon_target_px > 0) {
+    if (g_titlebar_icon_cache.target_px != icon_target_px) {
+      const int load_px = app_icon::best_loaded_size(icon_target_px);
+      HICON hic = app_icon::load(load_px);
+      g_titlebar_icon_cache.native_px =
+          hic != nullptr ? rasterize_icon_argb(hic, g_titlebar_icon_cache.pixels) : 0;
+      if (hic != nullptr) DestroyIcon(hic);
+      if (g_titlebar_icon_cache.native_px == 0) g_titlebar_icon_cache.pixels.clear();
+      g_titlebar_icon_cache.target_px = icon_target_px;
+    }
+    const int native = g_titlebar_icon_cache.native_px;
+    if (native > 0) {
+      Gdiplus::Bitmap icon(native, native, native * 4, PixelFormat32bppPARGB,
+                           g_titlebar_icon_cache.pixels.data());
+      if (icon.GetLastStatus() == Gdiplus::Ok) {
+        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+        g.DrawImage(&icon, Gdiplus::RectF(18.0f, 15.0f, kIconBox, kIconBox));
+        g.SetInterpolationMode(Gdiplus::InterpolationModeDefault);
+      }
     }
   }
   draw_text(&g, "睡鼠管家 · 电源计划", 62.0f, 0.0f, 2, p.text_primary, true, kTitlebarH);
@@ -2555,7 +2649,6 @@ int run(GuiContext ctx) {
   // ICON_BIG (32px 标题栏) / ICON_SMALL (16px 任务栏) 都明确给一次。
   SendMessageW(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)hIconBig);
   SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIconSm);
-  g_titlebar_icon = hIconBig;
   runtime::main_hwnd.store(hwnd);
 
   // 自绘顶栏跟随当前 Palette。DWM 暗色属性仍然同步设置，避免系统边框或兼容路径出现
