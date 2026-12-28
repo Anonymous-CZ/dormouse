@@ -49,8 +49,14 @@ constexpr int kMinH = 700;
 // 3.37.0：240 → 180，侧边栏原先比内容区的一半还宽，视觉上主次失衡（用户反馈）。
 constexpr int kNavW = 152;
 
+// 主窗口自绘顶栏。使用客户区绘制后，标题、图标和系统按钮可以与应用主题保持一致，
+// 同时仍通过 WM_NCHITTEST 返回标准 HTMINBUTTON / HTMAXBUTTON / HTCLOSE 命中码。
+constexpr float kTitlebarH = 60.0f;
+constexpr float kTitlebarButtonW = 46.0f;
+constexpr float kWindowResizeBorder = 8.0f;
+
 // 内容区相对侧栏 / 窗口边缘的内边距（current_layout 用）
-constexpr float kContentPadX = 24.0f;
+constexpr float kContentPadX = 16.0f;
 constexpr float kContentPadTop = 20.0f;
 constexpr float kContentPadBottom = 20.0f;
 

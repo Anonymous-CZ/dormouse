@@ -41,7 +41,7 @@ struct Layout {
   float nav_w = 0;                   // 侧栏宽度
 };
 
-// 依据当前窗口尺寸与侧栏折叠状态计算布局。
+// 依据当前窗口尺寸计算布局。
 // client_w / client_h 必须是「逻辑单位」客户区尺寸（物理像素 / scale），
 // 由 window.cpp 在 on_paint 里把 GetClientRect 的物理像素换算后传入。
 // 布局常量（kWindowW / kNavW / kContentPadX …）均以 96-DPI 逻辑单位书写，
@@ -50,7 +50,7 @@ inline Layout current_layout(float client_w_logical, float client_h_logical) {
   Layout l;
   l.nav_w = static_cast<float>(kNavW);
   l.x = l.nav_w + kContentPadX;
-  l.y = kContentPadTop;
+  l.y = kTitlebarH + kContentPadTop;
   l.w = client_w_logical - l.x - kContentPadX;
   l.h = client_h_logical - l.y - kContentPadBottom;
   return l;

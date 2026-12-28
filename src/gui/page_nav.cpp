@@ -56,11 +56,11 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
   void* gfx = fc.gfx();
 
   // 侧栏底
-  fill_rect(gfx, RectF(0, 0, l.nav_w, l.y + l.h + 20), p.bg_mica);
+  fill_rect(gfx, RectF(0, kTitlebarH, l.nav_w, l.y + l.h + 20 - kTitlebarH), p.bg_mica);
 
   const Page current = fc.state().page;
 
-  float y = 24;
+  float y = kTitlebarH + 24;
   for (const auto& item : kNavItems) {
     // 「性能监控」是可选页面（设置页里的「性能监控页」开关，默认关）：关着时整条入口不画，
     // 侧栏自然上提补位（continue 在 y += 48 之前，后面的项不会留空行）。

@@ -105,6 +105,15 @@ HBITMAP g_mem_bmp = nullptr;
 HBITMAP g_mem_bmp_old = nullptr;
 SIZE g_mem_size{0, 0};
 
+// 自绘顶栏使用的窗口图标。窗口类和 WM_SETICON 仍使用同一份资源句柄，避免标题栏、
+// Alt+Tab、任务栏看到不同图标。
+HICON g_titlebar_icon = nullptr;
+
+// 当前顶栏系统按钮的非客户区命中码。只用于绘制 hover 反馈，真正的按钮行为交给
+// DefWindowProcW 处理标准 HTMINBUTTON / HTMAXBUTTON / HTCLOSE 命中码。
+int g_titlebar_hover = HTNOWHERE;
+bool g_titlebar_tracking = false;
+
 void release_backbuffer() {
   if (g_mem_dc && g_mem_bmp_old) SelectObject(g_mem_dc, g_mem_bmp_old);
   if (g_mem_bmp) {
@@ -117,6 +126,114 @@ void release_backbuffer() {
   }
   g_mem_bmp_old = nullptr;
   g_mem_size = SIZE{0, 0};
+}
+
+int legacy_nonclient_height_for_dpi() {
+  RECT frame{0, 0, 0, 0};
+  const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+  if (AdjustWindowRectExForDpi(&frame, style, FALSE, 0, dpi::current()) != 0) {
+    return frame.bottom - frame.top;
+  }
+  return dpi::to_physical(32.0f);
+}
+
+// 旧窗口尺寸常量按外框定义。自绘顶栏占用客户区后，把旧外框扣除原生非客户区，
+// 再补回新的顶栏高度，保持页面可用高度基本不变。
+int custom_frame_outer_height(int legacy_outer_logical) {
+  const int old_outer = dpi::to_physical(static_cast<float>(legacy_outer_logical));
+  const int old_client = std::max(1, old_outer - legacy_nonclient_height_for_dpi());
+  return old_client + dpi::to_physical(kTitlebarH);
+}
+
+int titlebar_hit_test(HWND hwnd, LPARAM lParam) {
+  POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+  ScreenToClient(hwnd, &pt);
+  RECT rc{};
+  GetClientRect(hwnd, &rc);
+  const int border = std::max(1, dpi::to_physical(kWindowResizeBorder));
+
+  if (!IsZoomed(hwnd)) {
+    const bool left = pt.x < border;
+    const bool right = pt.x >= rc.right - border;
+    const bool top = pt.y < border;
+    const bool bottom = pt.y >= rc.bottom - border;
+    if (top && left) return HTTOPLEFT;
+    if (top && right) return HTTOPRIGHT;
+    if (bottom && left) return HTBOTTOMLEFT;
+    if (bottom && right) return HTBOTTOMRIGHT;
+    if (left) return HTLEFT;
+    if (right) return HTRIGHT;
+    if (top) return HTTOP;
+    if (bottom) return HTBOTTOM;
+  }
+
+  const int titlebar_h = dpi::to_physical(kTitlebarH);
+  if (pt.y >= border && pt.y < titlebar_h) {
+    const int button_w = dpi::to_physical(kTitlebarButtonW);
+    const int close_x = rc.right - button_w;
+    const int max_x = close_x - button_w;
+    const int min_x = max_x - button_w;
+    if (pt.x >= close_x) return HTCLOSE;
+    if (pt.x >= max_x) return HTMAXBUTTON;
+    if (pt.x >= min_x) return HTMINBUTTON;
+    return HTCAPTION;
+  }
+  return HTCLIENT;
+}
+
+Gdiplus::Color titlebar_gp_color(const Color& c) {
+  return Gdiplus::Color::MakeARGB(c.a, c.r, c.g, c.b);
+}
+
+void draw_titlebar_glyph(Gdiplus::Graphics& g, int hit, const RectF& r, const Color& color) {
+  Gdiplus::Pen pen(titlebar_gp_color(color), 1.75f);
+  pen.SetStartCap(Gdiplus::LineCapRound);
+  pen.SetEndCap(Gdiplus::LineCapRound);
+  const float cx = r.x + r.w * 0.5f;
+  const float cy = r.y + r.h * 0.5f;
+  if (hit == HTMINBUTTON) {
+    g.DrawLine(&pen, cx - 8.0f, cy + 1.0f, cx + 8.0f, cy + 1.0f);
+  } else if (hit == HTMAXBUTTON) {
+    if (IsZoomed(runtime::main_hwnd.load(std::memory_order_relaxed))) {
+      g.DrawRectangle(&pen, cx - 5.0f, cy - 5.0f, 10.0f, 9.0f);
+      g.DrawRectangle(&pen, cx - 8.0f, cy - 2.0f, 10.0f, 9.0f);
+    } else {
+      g.DrawRectangle(&pen, cx - 7.0f, cy - 6.0f, 14.0f, 12.0f);
+    }
+  } else if (hit == HTCLOSE) {
+    g.DrawLine(&pen, cx - 7.0f, cy - 7.0f, cx + 7.0f, cy + 7.0f);
+    g.DrawLine(&pen, cx + 7.0f, cy - 7.0f, cx - 7.0f, cy + 7.0f);
+  }
+}
+
+void draw_titlebar(Gdiplus::Graphics& g, float client_w_logical) {
+  const Palette& p = current_palette();
+  fill_rect(&g, RectF(0, 0, client_w_logical, kTitlebarH), p.layer);
+  draw_hline(&g, 0, client_w_logical, kTitlebarH - 1.0f, p.stroke_card);
+
+  if (g_titlebar_icon != nullptr) {
+    Gdiplus::Bitmap icon(g_titlebar_icon);
+    if (icon.GetLastStatus() == Gdiplus::Ok) {
+      g.DrawImage(&icon, Gdiplus::RectF(18.0f, 15.0f, 30.0f, 30.0f));
+    }
+  }
+  draw_text(&g, "睡鼠管家 · 电源计划", 62.0f, 0.0f, 2, p.text_primary, true, kTitlebarH);
+
+  const float button_w = kTitlebarButtonW;
+  const float right = client_w_logical;
+  const int hits[] = {HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
+  for (int i = 0; i < 3; ++i) {
+    const RectF r(right - button_w * static_cast<float>(3 - i), 4.0f, button_w,
+                  kTitlebarH - 8.0f);
+    if (g_titlebar_hover == hits[i]) {
+      const Color fill = hits[i] == HTCLOSE ? p.danger_fill : p.control_hover;
+      fill_rect(&g, r, fill);
+    }
+    const Color fg = g_titlebar_hover == hits[i] && hits[i] == HTCLOSE
+                         ? p.text_primary
+                         : p.text_secondary;
+    draw_titlebar_glyph(g, hits[i], r, fg);
+  }
 }
 
 // ───────────────────────── 应用状态 ─────────────────────────
@@ -789,6 +906,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
   // GDI+ DrawString 在世界变换下走矢量渲染，不会像 DWM 拉伸那样变糊）。
   g.ScaleTransform(s, s);
 
+  draw_titlebar(g, static_cast<float>(W) / s);
+
   // 换页时重置滚动；进入显示页顺带读一次真值（音量即时、逐屏亮度走 DDC 较慢，
   // 因此 request_display_refresh 只入队，结果由 kMsgDisplayResult 异步回来）。
   // 放在这里而不是各条命令里：导航、Ctrl+6、托盘等所有入口都经过这一处。
@@ -1394,6 +1513,42 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   switch (msg) {
     case WM_CREATE:
       return 0;
+    case WM_NCCALCSIZE:
+      // 客户区覆盖整个窗口。边缘缩放与顶栏按钮命中由 WM_NCHITTEST 提供，
+      // 这样顶栏能使用应用自己的高度、图标和背景层次。
+      return 0;
+    case WM_NCPAINT:
+      return 0;
+    case WM_NCACTIVATE:
+      return TRUE;
+    case WM_NCHITTEST:
+      return titlebar_hit_test(hwnd, lParam);
+    case WM_NCMOUSEMOVE: {
+      const int hit = static_cast<int>(wParam);
+      const int next = (hit == HTMINBUTTON || hit == HTMAXBUTTON || hit == HTCLOSE)
+                           ? hit
+                           : HTNOWHERE;
+      if (next != g_titlebar_hover) {
+        g_titlebar_hover = next;
+        runtime::invalidate();
+      }
+      if (!g_titlebar_tracking) {
+        TRACKMOUSEEVENT tme{};
+        tme.cbSize = sizeof(tme);
+        tme.dwFlags = TME_LEAVE | TME_NONCLIENT;
+        tme.hwndTrack = hwnd;
+        TrackMouseEvent(&tme);
+        g_titlebar_tracking = true;
+      }
+      return 0;
+    }
+    case WM_NCMOUSELEAVE:
+      g_titlebar_tracking = false;
+      if (g_titlebar_hover != HTNOWHERE) {
+        g_titlebar_hover = HTNOWHERE;
+        runtime::invalidate();
+      }
+      return 0;
     case WM_ERASEBKGND:
       return 1;  // 避免闪烁
     case WM_PAINT:
@@ -1757,7 +1912,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       dpi::refresh(hwnd);
       auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
       mmi->ptMinTrackSize.x = dpi::to_physical(static_cast<float>(kMinW));
-      mmi->ptMinTrackSize.y = dpi::to_physical(static_cast<float>(kMinH));
+      mmi->ptMinTrackSize.y = custom_frame_outer_height(kMinH);
       return 0;
     }
     case WM_GETDPISCALEDSIZE: {
@@ -2375,14 +2530,16 @@ int run(GuiContext ctx) {
   // 若仍传 960×680 逻辑值，4K 屏(200%)上窗口只会是桌面的约 1/4 大。
   dpi::refresh(nullptr);
   const int win_cx = dpi::to_physical(static_cast<float>(kWindowW));
-  const int win_cy = dpi::to_physical(static_cast<float>(kWindowH));
+  const int win_cy = custom_frame_outer_height(kWindowH);
   const int sw = GetSystemMetrics(SM_CXSCREEN);
   const int sh = GetSystemMetrics(SM_CYSCREEN);
   const int x = (sw - win_cx) / 2;
   const int y = (sh - win_cy) / 2;
 
-  HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"睡鼠管家 · 电源计划",
-                              WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, win_cx,
+  const DWORD window_style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX |
+                             WS_SYSMENU | WS_CLIPCHILDREN;
+  HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, wc.lpszClassName, L"睡鼠管家 · 电源计划",
+                              window_style, x, y, win_cx,
                               win_cy, nullptr, nullptr, wc.hInstance, nullptr);
   if (!hwnd) {
     Gdiplus::GdiplusShutdown(gdi_token);
@@ -2398,10 +2555,11 @@ int run(GuiContext ctx) {
   // ICON_BIG (32px 标题栏) / ICON_SMALL (16px 任务栏) 都明确给一次。
   SendMessageW(hwnd, WM_SETICON, ICON_BIG,   (LPARAM)hIconBig);
   SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)hIconSm);
+  g_titlebar_icon = hIconBig;
   runtime::main_hwnd.store(hwnd);
 
-  // 标题栏（非客户区）不归我们画：把当前主题同步给 DWM，深色模式下首帧就是暗色标题栏。
-  // settings_host::load() 里那次 apply_theme() 发生在建窗之前，那时只能空操作，这里必须补一次。
+  // 自绘顶栏跟随当前 Palette。DWM 暗色属性仍然同步设置，避免系统边框或兼容路径出现
+  // 亮色闪烁；settings_host::load() 里建窗前的调用为空操作，这里再补一次。
   settings_host::apply_titlebar_theme();
 
   edit_fields::create(hwnd, g_ui);
