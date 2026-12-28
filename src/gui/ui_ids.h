@@ -51,7 +51,7 @@ constexpr int kNavW = 152;
 
 // 主窗口自绘顶栏。使用客户区绘制后，标题、图标和系统按钮可以与应用主题保持一致，
 // 同时仍通过 WM_NCHITTEST 返回标准 HTMINBUTTON / HTMAXBUTTON / HTCLOSE 命中码。
-constexpr float kTitlebarH = 60.0f;
+constexpr float kTitlebarH = 50.0f;
 constexpr float kTitlebarButtonW = 46.0f;
 constexpr float kWindowResizeBorder = 8.0f;
 

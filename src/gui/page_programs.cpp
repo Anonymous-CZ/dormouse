@@ -288,7 +288,6 @@ float draw_page_programs(FrameContext& fc, UiState& st, const Layout& layout) {
 
   Button add_button;
   add_button.text = "新增软件";
-  add_button.icon = icons::PLUS;
   add_button.style = BtnStyle::Accent;
   add_button.rect = RectF(layout.x, y, 112, 32);
   add_button.tooltip = "新增一条软件托管配置（路径、参数与关闭规则）";

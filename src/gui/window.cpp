@@ -305,8 +305,10 @@ void draw_titlebar(Gdiplus::Graphics& g, float client_w_logical) {
       Gdiplus::Bitmap icon(native, native, native * 4, PixelFormat32bppPARGB,
                            g_titlebar_icon_cache.pixels.data());
       if (icon.GetLastStatus() == Gdiplus::Ok) {
+        // 垂直居中：顶栏高度改小后（3.41.x 60 → 50）图标不能再写死 y=15，否则偏下。
+        const float icon_y = (kTitlebarH - kIconBox) * 0.5f;
         g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-        g.DrawImage(&icon, Gdiplus::RectF(18.0f, 15.0f, kIconBox, kIconBox));
+        g.DrawImage(&icon, Gdiplus::RectF(18.0f, icon_y, kIconBox, kIconBox));
         g.SetInterpolationMode(Gdiplus::InterpolationModeDefault);
       }
     }

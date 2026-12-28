@@ -48,6 +48,13 @@ inline constexpr const char* GRID_3X3 =
     "M9 3v18 "
     "M15 3v18";
 
+// app-window：外框窗口 + 左侧两个竖条 + 顶部标题栏横线（软件页导航用）。
+inline constexpr const char* APP_WINDOW =
+    "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-16a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2z "
+    "M6 4v4 "
+    "M10 4v4 "
+    "M2 8h20";
+
 inline constexpr const char* TYPE =
     "M12 4v16 "
     "M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2 "
