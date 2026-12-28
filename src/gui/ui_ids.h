@@ -47,8 +47,7 @@ constexpr int kMinW = 760;
 // 另：默认窗口高 kWindowH = 680 仍容得下新的内容底部（654 + 20 内边距 = 674），不需要动。
 constexpr int kMinH = 700;
 // 3.37.0：240 → 180，侧边栏原先比内容区的一半还宽，视觉上主次失衡（用户反馈）。
-constexpr int kNavW = 180;
-constexpr int kNavCollapsedW = 48;
+constexpr int kNavW = 152;
 
 // 内容区相对侧栏 / 窗口边缘的内边距（current_layout 用）
 constexpr float kContentPadX = 24.0f;
@@ -163,11 +162,12 @@ enum class Page {
   Programs = 3,
   Settings = 4,
   Display = 5,
-  Metrics = 6,
-  Screenshot = 7
+  Volume = 6,
+  Metrics = 7,
+  Screenshot = 8
 };
 
-constexpr int kPageCount = 8;
+constexpr int kPageCount = 9;
 
 // ───────────────────────── 命令 ─────────────────────────
 
@@ -177,7 +177,6 @@ enum Cmd {
   CMD_NONE = 0,
 
   // 导航
-  CMD_NAV_TOGGLE = 1,
   CMD_NAV_HOME = 2,
   CMD_NAV_PLANS = 3,
   CMD_NAV_WAKE = 4,
@@ -187,6 +186,8 @@ enum Cmd {
   CMD_NAV_METRICS = 8,
   // 「截图」页（3.23.0）。9 是导航段里唯一空位（10 起是主页命令）。
   CMD_NAV_SCREENSHOT = 9,
+  // 独立音量页沿用显示与音量页原有后台数据，只增加一个导航入口。
+  CMD_NAV_VOLUME = 21,
 
   // 主页
   CMD_HOME_HIB30 = 10,
@@ -441,20 +442,21 @@ inline bool is_home_command(int id) {
 
 // 导航 / 页面归属判定。
 //
-// 原先 dispatch_command 与 on_nav_command 各写一份区间比较（`>= CMD_NAV_TOGGLE &&
-// <= CMD_NAV_PROGRAMS`），加页面时漏改一处就会「点了没反应」——CMD_NAV_DISPLAY(7)
+// 原先 dispatch_command 与 on_nav_command 各写一份导航命令区间比较，
+// 加页面时漏改一处就会「点了没反应」——CMD_NAV_DISPLAY(7)
 // 正好落在两个旧区间之外。改成显式谓词：新增页面时只在这里登记一次。
 inline bool is_nav_command(int id) {
-  return id == CMD_NAV_TOGGLE || id == CMD_NAV_HOME || id == CMD_NAV_PLANS ||
+  return id == CMD_NAV_HOME || id == CMD_NAV_PLANS ||
          id == CMD_NAV_WAKE || id == CMD_NAV_PROGRAMS || id == CMD_NAV_SETTINGS ||
-         id == CMD_NAV_DISPLAY || id == CMD_NAV_METRICS || id == CMD_NAV_SCREENSHOT;
+         id == CMD_NAV_DISPLAY || id == CMD_NAV_VOLUME || id == CMD_NAV_METRICS ||
+         id == CMD_NAV_SCREENSHOT;
 }
 
 // 切页命令（不含折叠按钮）：切页后要把滚动偏移归零。
 inline bool is_nav_page_command(int id) {
   return id == CMD_NAV_HOME || id == CMD_NAV_PLANS || id == CMD_NAV_WAKE ||
          id == CMD_NAV_PROGRAMS || id == CMD_NAV_SETTINGS || id == CMD_NAV_DISPLAY ||
-         id == CMD_NAV_METRICS || id == CMD_NAV_SCREENSHOT;
+         id == CMD_NAV_VOLUME || id == CMD_NAV_METRICS || id == CMD_NAV_SCREENSHOT;
 }
 
 // 唤醒页命令。改成显式谓词而不是 `id >= CMD_WAKE_8H && id <= CMD_WAKE_COPY_CMD`：

@@ -546,22 +546,32 @@ void draw_info_bar(void* gfx_, const InfoBar& bar) {
 void draw_segmented(void* gfx_, const Segmented& seg) {
   Graphics* g_ = g(gfx_);
   const Palette& p = pal();
-  fill_rounded(g_, seg.rect, p.control_alt, 4.0f);
   float n = static_cast<float>(seg.items.size());
   if (n <= 0) return;
   float seg_w = seg.rect.w / n;
+  if (!seg.underline) fill_rounded(g_, seg.rect, p.control_alt, 4.0f);
   // 悬停格：只给「未选中」的格子叠色 —— 选中格已经是当前值，再叠一层反而分不清
   // 「我悬停的」和「已选中的」这两件事。
-  if (seg.hover >= 0 && seg.hover < static_cast<int>(seg.items.size()) &&
+  if (!seg.underline && seg.hover >= 0 && seg.hover < static_cast<int>(seg.items.size()) &&
       seg.hover != seg.selected) {
     fill_rounded(g_, RectF(seg.rect.x + seg.hover * seg_w, seg.rect.y, seg_w, seg.rect.h),
                  p.control_hover, 4.0f);
   }
-  RectF sel(seg.rect.x + seg.selected * seg_w, seg.rect.y, seg_w, seg.rect.h);
-  fill_rounded(g_, sel, p.surface_card, 4.0f);
-  stroke_rounded(g_, sel, p.stroke_control, 4.0f, 1.0f);
+  if (!seg.underline) {
+    RectF sel(seg.rect.x + seg.selected * seg_w, seg.rect.y, seg_w, seg.rect.h);
+    fill_rounded(g_, sel, p.surface_card, 4.0f);
+    stroke_rounded(g_, sel, p.stroke_control, 4.0f, 1.0f);
+  } else {
+    const float indicator_h = 2.0f;
+    fill_rounded(g_, RectF(seg.rect.x + seg.selected * seg_w + 8.0f,
+                           seg.rect.y + seg.rect.h - indicator_h,
+                           std::max(0.0f, seg_w - 16.0f), indicator_h),
+                 p.accent, 1.0f);
+  }
   for (size_t i = 0; i < seg.items.size(); ++i) {
-    const Color& c = (static_cast<int>(i) == seg.selected) ? p.text_primary : p.text_secondary;
+    const bool selected = static_cast<int>(i) == seg.selected;
+    const bool hovered = static_cast<int>(i) == seg.hover;
+    const Color& c = selected || hovered ? p.text_primary : p.text_secondary;
     float tw = measure_text(seg.items[i], 0);
     draw_text(gfx_, seg.items[i], seg.rect.x + i * seg_w + (seg_w - tw) / 2, seg.rect.y, 0, c,
               true, seg.rect.h);
@@ -704,18 +714,53 @@ const std::vector<std::vector<std::pair<float, float>>>& cached_polys(
   return *p;
 }
 
+struct IconBounds {
+  float min_x = 0.0f;
+  float min_y = 0.0f;
+  float max_x = 24.0f;
+  float max_y = 24.0f;
+};
+
+const IconBounds& cached_icon_bounds(const char* path_d) {
+  static std::unordered_map<const char*, IconBounds> cache;
+  auto it = cache.find(path_d);
+  if (it != cache.end()) return it->second;
+
+  IconBounds bounds{24.0f, 24.0f, 0.0f, 0.0f};
+  for (const auto& poly : cached_polys(path_d)) {
+    for (const auto& pt : poly) {
+      bounds.min_x = std::min(bounds.min_x, pt.first);
+      bounds.min_y = std::min(bounds.min_y, pt.second);
+      bounds.max_x = std::max(bounds.max_x, pt.first);
+      bounds.max_y = std::max(bounds.max_y, pt.second);
+    }
+  }
+  if (bounds.max_x <= bounds.min_x || bounds.max_y <= bounds.min_y) {
+    bounds = IconBounds{};
+  }
+  auto [slot, inserted] = cache.emplace(path_d, bounds);
+  (void)inserted;
+  return slot->second;
+}
+
 void draw_icon(void* gfx_, const char* path_d, float cx, float cy, float size,
                const Color& color, float stroke) {
   Graphics* g_ = g(gfx_);
   if (!path_d) return;
-  // Lucide 图标统一 24×24 viewBox，stroke 即在 24 网格里的描边宽度（默认 2，Lucide 标准）。
+  // Lucide 图标统一 24×24 viewBox。不同图标的有效几何范围并不相同，先按外接框归一化，
+  // 再以传入的 size 作为视觉尺寸。这样房子、文件夹、音量和盾牌不会因路径留白不同而
+  // 看起来忽大忽小。描边宽度按目标像素尺寸计算，避免归一化后细图标的线条变粗。
   const float VIEW = 24.0f;
-  float s = size / VIEW;
-  float org_x = cx - size / 2.0f;
-  float org_y = cy - size / 2.0f;
-
   const auto& polys = cached_polys(path_d);
-  Gdiplus::Pen pen(to_gp(color), std::max(0.75f, stroke * s));
+  const IconBounds& bounds = cached_icon_bounds(path_d);
+  const float bw = bounds.max_x - bounds.min_x;
+  const float bh = bounds.max_y - bounds.min_y;
+  const float s = std::min(size / std::max(1.0f, bw), size / std::max(1.0f, bh));
+  const float org_x = cx - (bounds.min_x + bw * 0.5f) * s;
+  const float org_y = cy - (bounds.min_y + bh * 0.5f) * s;
+
+  const float stroke_px = std::max(0.75f, stroke * size / VIEW);
+  Gdiplus::Pen pen(to_gp(color), stroke_px);
   pen.SetLineJoin(Gdiplus::LineJoinRound);
   pen.SetStartCap(Gdiplus::LineCapRound);
   pen.SetEndCap(Gdiplus::LineCapRound);

@@ -133,7 +133,7 @@ int brightness_shown(int row) {
 // 状态文案分两类，这是「卡片贴着任务栏、又不跳版」的关键：
 //   footer = true  —— 需要一整行的文案（失败原因、屏数溢出提示），画在按钮行下方，
 //                     会让面板变高；变高时底边不动、顶边上移（见 sync_size 的贴底语义）。
-//   footer = false —— 瞬时提示（读取中 / 已取消息屏），画在标题行右侧、紧贴「更多 ⋯」，
+//   footer = false —— 瞬时提示（读取中 / 已点亮显示器），画在标题行右侧、紧贴「更多 ⋯」，
 //                     **不占高度**。这类提示每开一次面板就出现一次，若让它们撑高卡片，
 //                     用户会看到卡片「先长出来再缩回去」，正是历史上被反复投诉的跳动。
 struct PanelStatus {
@@ -156,7 +156,7 @@ PanelStatus resolve_status(const DisplayPageState& dp, int rows, int64_t now) {
     s.color = p.text_tertiary;
     s.footer = true;
   } else if (!dp.monitor_off_pending && monitor_off_hint_active(dp, now)) {
-    // 息屏倒计时本身不在这里重复（按钮就地写着「N 秒后息屏…」），只提示「已取消息屏」这种
+    // 息屏恢复窗口本身不在这里重复（按钮就地写着剩余秒数），只提示「已点亮显示器」这种
     // 一次性结果 —— 它短，放标题行右侧正合适。
     s.text = monitor_off_hint(dp, now);
     s.color = p.success;
@@ -323,7 +323,7 @@ void render(Gdiplus::Graphics& gfx, int W, int H) {
   draw_text(&gfx, "快捷控制", m.content_x, m.title_y, 2, p.text_primary, true, kRowH);
   {
     const RectF more_rect = to_rect(more_button(m, kMoreBtnW));
-    // 瞬时状态（读取中 / 已取消息屏）画在标题行右侧、紧贴「更多 ⋯」左边：短、次要、不占高度。
+    // 瞬时状态（读取中 / 已点亮显示器）画在标题行右侧、紧贴「更多 ⋯」左边：短、次要、不占高度。
     // 它若撑高卡片，用户每开一次面板都会看到卡片长出来再缩回去；放这里则完全不影响布局。
     if (!lay.status.footer && !lay.status.text.empty()) {
       const float gap = kInnerGap;
@@ -344,7 +344,7 @@ void render(Gdiplus::Graphics& gfx, int W, int H) {
 
   // ── 2. 音量标签行：图标 + 「音量」 + 静音开关 ──
   const bool volume_ok = dp.volume_ok;
-  draw_icon(&gfx, icons::VOLUME, m.content_x + 9, m.volume_label_y + kRowH * 0.5f, 18,
+  draw_icon(&gfx, icons::VOLUME, m.content_x + 9, m.volume_label_y + kRowH * 0.5f, 16,
             volume_ok ? p.accent : p.text_disabled);
   draw_text(&gfx, "音量", m.content_x + 26, m.volume_label_y, 0, p.text_primary, true, kRowH);
   {
@@ -385,7 +385,7 @@ void render(Gdiplus::Graphics& gfx, int W, int H) {
   {
     const bool lock_on = dp.sound_lock_on;
     const float lock_y = m.sound_lock_y;
-    draw_icon(&gfx, icons::SHIELD, m.content_x + 9, lock_y + kRowH * 0.5f, 18,
+    draw_icon(&gfx, icons::SHIELD, m.content_x + 9, lock_y + kRowH * 0.5f, 16,
               lock_on ? p.accent : p.text_disabled);
     draw_text(&gfx, "声音锁", m.content_x + 26, lock_y, 0, p.text_primary, true, kRowH);
     {
@@ -472,13 +472,12 @@ void render(Gdiplus::Graphics& gfx, int W, int H) {
   // ── 6. 电源行 ──
   {
     Button off;
-    // 倒计时期间按钮就地变成倒计时文案并禁用：面板常驻托盘场景下没有别的反馈渠道
-    // （Toast 画在主窗口上，而主窗口可能一直藏着）。
+    // 息屏窗口期间仍保持可点击，第二次点击同一按钮用于点亮显示器。
     const int remain = monitor_off_remaining_seconds(dp, now_ms());
-    off.text = dp.monitor_off_pending ? (std::to_string(remain) + " 秒后息屏…") : "息屏";
+    off.text = dp.monitor_off_pending ? (std::to_string(remain) + " 秒内点亮") : "息屏";
     off.icon = icons::MOON;
     off.style = BtnStyle::Standard;
-    off.enabled = !dp.monitor_off_pending;
+    off.enabled = true;
     off.rect = to_rect(power_button(m, 0));
     draw_command_button(fc, off, quick_panel_cmd(kQuickPanelSlotMonitorOff));
 

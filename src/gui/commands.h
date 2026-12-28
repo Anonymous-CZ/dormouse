@@ -159,26 +159,28 @@ std::string sound_lock_status_text(const DisplayPageState& dp);
 // 「这一拍还需不需要重绘」——见 sound_lock_math::same_meter_pixels。
 sound_lock_math::MeterPixels sound_lock_meter_pixels(const DisplayPageState& dp);
 
-// ── 息屏 3 秒倒计时 ──
+// ── 息屏按钮的 3 秒恢复窗口 ──
 //
 // 只有本机 GUI 的「息屏」按钮（显示页 + 快捷面板）走倒计时；云端下发的 monitor_off
 // 仍立即执行，回执语义不变。判定逻辑在 gui/monitor_off_countdown.h（纯函数 + 单测）。
 //
-// 起倒计时。重复调用按「重新计时」处理（用户连点等于重新开始 3 秒）。
+// 第一次调用立即息屏并打开 3 秒恢复窗口。
 void begin_monitor_off_countdown(UiState& st);
-// 推进一拍（主窗口 200ms 心跳调用）：到期真正息屏；期间检测到键鼠输入则取消。
+// 在 3 秒窗口到期后收起恢复状态。鼠标和键盘输入不会改变状态。
 void tick_monitor_off_countdown(UiState& st);
-// 主动取消（换页 / 退出等）。by_input=true 时计入「已取消息屏」提示。
+// 主动取消窗口（换页 / 退出等）。by_input 仅为兼容既有调用点保留。
 void cancel_monitor_off_countdown(UiState& st, bool by_input);
+// 息屏按钮的单按钮切换：窗口内再次点击点亮，其他情况开启新一轮息屏窗口。
+void toggle_monitor_off_button(UiState& st);
 
-// 倒计时提示是否仍在展示期内（含「已取消息屏」的淡出窗口）。
+// 息屏提示是否仍在展示期内（含「已点亮显示器」的淡出窗口）。
 // 显示页与快捷面板共用同一份时效判定 —— 它也决定这两个窗口要不要按 5Hz 重绘。
 bool monitor_off_hint_active(const DisplayPageState& dp, int64_t now);
 // 就地提示文案（空 = 无提示）。刻意与「是否显示」分开：面板按优先级挑文案，
 // 页面用同一份文本，改文案只改一处。
 std::string monitor_off_hint(const DisplayPageState& dp, int64_t now);
-// 倒计时剩余秒数（向上取整，无在途倒计时为 0）。显示页与面板的「N 秒后息屏…」
-// 按钮文案共用它，免得两处各写一份取整规则而出现 3/2 秒的错位。
+// 息屏恢复窗口剩余秒数（向上取整，无在途窗口为 0）。显示页与面板的按钮文案
+// 共用它，免得两处各写一份取整规则而出现 3/2 秒的错位。
 int monitor_off_remaining_seconds(const DisplayPageState& dp, int64_t now);
 
 // 快捷面板命令（静音 / 息屏 / 退出）。

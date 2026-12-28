@@ -114,6 +114,7 @@ void test_start() {
   CHECK(s.x0 == 200 / 16, "左边距 = w/16（滚动条排除区）");
   CHECK(s.sw == std::max((200 - 2 * s.x0) / st::kStrips, 1), "条宽按 8 等分");
   CHECK(s.canvas.empty(), "start() 不再按 max_rows 预分配画布（3.40.10 按需增长）");
+  CHECK(s.last_frame.capacity() == 0, "start() 延迟分配最近帧缓冲（首次入帧前不清零 w*h）");
   CHECK((s.chash.size() == static_cast<std::size_t>(s.max_rows) * st::kStrips), "画布哈希表按 max_rows 预分配");
   CHECK(st::output_rows(s) == 0, "尚未入帧时只读输出高度为 0");
   st::stitch_finish(s);
@@ -666,6 +667,28 @@ void test_owned_frame_swap() {
         "free_all 用 swap 归还全部拼接辅助缓冲容量");
 }
 
+// 借用型帧只保留调用方稳定像素区的视图，不在 State 里再复制一份 w*h。
+// 防的是长截图启动 / 每拍抓帧各保留一份整屏缓冲，4K 选区会把峰值推高几十 MiB。
+void test_borrowed_frame_view() {
+  const int W = 64, H = 48;
+  st::State s;
+  st::start(s, W, H);
+  Page p(W, 400, H);
+  std::vector<uint32_t> first = p.frame(0);
+  std::vector<uint32_t> second = p.frame(8);
+
+  CHECK(st::stitch_frame_borrowed(s, first.data()), "借用型首帧入画布");
+  CHECK(st::last_frame_data(s) == first.data(), "首帧只保存借用视图");
+  CHECK(s.last_frame.capacity() == 0, "借用首帧不分配拥有型最近帧");
+  CHECK(st::stitch_frame_borrowed(s, second.data()), "借用型滚动帧入画布");
+  CHECK(st::last_frame_data(s) == second.data(), "借用视图切换到最新帧");
+  CHECK(s.last_frame.capacity() == 0, "借用滚动帧不产生整帧副本");
+  st::stitch_finish(s);
+  CHECK(s.rows == H + 8, "借用型收尾仍能补齐页脚");
+  st::free_all(s);
+  CHECK(st::last_frame_data(s) == nullptr, "释放会话后清除借用视图");
+}
+
 }  // namespace
 
 int main() {
@@ -689,6 +712,7 @@ int main() {
   run("test_side_fixed", test_side_fixed);
   run("test_max_rows", test_max_rows);
   run("test_owned_frame_swap", test_owned_frame_swap);
+  run("test_borrowed_frame_view", test_borrowed_frame_view);
 
   if (g_fail != 0) {
     std::fprintf(stderr, "\n%d check(s) FAILED\n", g_fail);

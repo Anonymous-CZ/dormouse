@@ -145,15 +145,25 @@ inline constexpr int64_t kLockCountdownMs = 10000;
 // 「已取消锁屏」提示的展示时长（与息屏的 kMonitorOffHintMs 同款）。
 inline constexpr int64_t kCancelledHintMs = 2500;
 
-// 倒计时判定直接复用息屏那一支：第一拍只建基线、输入取消优先于到期、32 位 tick 用 !=
-// 比较（GetTickCount 会在 49.7 天回绕）。换个窗口长度而已，语义完全一致。
-using monitor_off_countdown::evaluate;
-using monitor_off_countdown::Tick;
+// 锁屏单独维护自己的判定类型。它仍然保留「第一拍建基线、输入取消优先于到期、32 位
+// tick 用 != 比较」的语义，不能和息屏按钮的单按钮状态机共享枚举，否则两套行为会被
+// 一次界面调整意外绑在一起。
+enum class LockTick {
+  Idle,
+  EstablishBaseline,
+  Wait,
+  Cancel,
+  Fire,
+};
 
-inline Tick evaluate_countdown(bool pending, int64_t now_ms, int64_t deadline_ms,
-                               bool have_baseline, unsigned baseline_tick,
-                               unsigned current_tick) {
-  return evaluate(pending, now_ms, deadline_ms, have_baseline, baseline_tick, current_tick);
+inline LockTick evaluate_countdown(bool pending, int64_t now_ms, int64_t deadline_ms,
+                                   bool have_baseline, unsigned baseline_tick,
+                                   unsigned current_tick) {
+  if (!pending) return LockTick::Idle;
+  if (!have_baseline) return LockTick::EstablishBaseline;
+  if (current_tick != baseline_tick) return LockTick::Cancel;
+  if (now_ms >= deadline_ms) return LockTick::Fire;
+  return LockTick::Wait;
 }
 
 // ───────────────────────── 活动探测的节流 ─────────────────────────

@@ -268,7 +268,7 @@ void draw_dialog(FrameContext& fc) {
     // 候选来自 UiState 里打开弹层那一刻拍下的快照 —— 行号与点击命中必须严格同源，
     // 因此这里只用 pick_items（= 同一份快照），不要在现场重新枚举进程/配置。
     draw_text(gfx, "选择目标软件", dx + 28, dy + 22, 2, p.text_primary);
-    draw_text(gfx, "只能选已启用且已托管的软件（在「软件控制」页新增）", dx + 28, dy + 50, 1,
+    draw_text(gfx, "只能选已启用且已托管的软件（在「软件」页新增）", dx + 28, dy + 50, 1,
               p.text_tertiary);
 
     if (pick_items.empty()) {

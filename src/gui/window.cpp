@@ -130,8 +130,8 @@ HitRegistry g_hits;
 
 bool g_mouse_tracked = false;
 
-// 上一拍心跳是否在展示「息屏倒计时 / 已取消息屏」提示。用于在提示消失的那一拍补一次重绘：
-// 显示页是静态页、面板也只在提示期内按需重绘，少了这一帧，「已取消息屏」会作为最后一帧
+// 上一拍心跳是否在展示息屏恢复窗口或「已点亮显示器」提示。用于在提示消失的那一拍补一次重绘：
+// 显示页是静态页、面板也只在提示期内按需重绘，少了这一帧，反馈文案会作为最后一帧
 // 留在窗口上永不消失（真机验证时肉眼可见）。
 bool g_monitor_off_hint_last_tick = false;
 
@@ -400,7 +400,7 @@ paint_cadence::Visibility current_visibility(HWND hwnd) {
 //  2) 升级进度（对话框意外关闭时的兜底）
 //  3) Toast 的**过渡时刻**（刚入队 / 即将过期）：见 ToastQueue::needs_repaint ——
 //     Toast 画面是静态的，「有可见 Toast 就保持 5Hz」会让一条常驻错误提示把 CPU 永久顶高；
-//  4) 息屏倒计时与「已取消息屏」淡出窗口（kMonitorOffHintMs=2500，秒数文案要跳动）
+//  4) 息屏恢复窗口与「已点亮显示器」淡出窗口（kMonitorOffHintMs=2500，秒数文案要跳动）
 bool has_subsecond_content() {
   return g_ui.dialog.is_open() || g_ui.update.installing ||
          toast_queue().needs_repaint(now_ms()) ||
@@ -430,7 +430,8 @@ bool page_has_second_ticker() {
 // 主窗口隐藏这件事由 decide() 用 visibility 自己判断（隐藏则不重画主窗口）。
 // 音频采集与压制根本不依赖 UI 可见性（音频线程独立跑，关掉窗口也照常限幅）。
 bool sound_lock_meter_in_main() {
-  return sound_lock::enabled() && g_ui.page == Page::Display;
+  return sound_lock::enabled() &&
+         (g_ui.page == Page::Display || g_ui.page == Page::Volume);
 }
 
 bool sound_lock_meter_in_panel() {
@@ -802,7 +803,7 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
     // （锚点矩形来自上一页的命中表，位置也早已没有意义）。
     clear_hover_tooltip(g_ui);
     g_ui.hover_id = CMD_NONE;
-    if (g_ui.page == Page::Display) request_display_refresh(g_ui);
+    if (g_ui.page == Page::Display || g_ui.page == Page::Volume) request_display_refresh(g_ui);
     // 唤醒页同理读一次电源策略（RTCWAKE 与当前供电方式），判定在 src/wake_policy.h。
     // 同样放在换页这一处：导航、Ctrl+4、托盘「唤醒定时器」等入口都经过它。
     if (g_ui.page == Page::Wake) request_wake_policy(g_ui);
@@ -817,7 +818,7 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
   // 客户区物理像素 ÷ scale → 逻辑单位，交给布局计算。
   const float lw = static_cast<float>(W) / s;
   const float lh = static_cast<float>(H) / s;
-  const Layout base = current_layout(lw, lh, g_ui.nav_collapsed);
+  const Layout base = current_layout(lw, lh);
 
   // 命中表**每帧重建**（这里就是那个「每帧」）：少了这一句，上一帧乃至上一个页面/上一个窗口
   // 尺寸留下的命中矩形会一直留在表里，而 hit_test 反向遍历取最新的那个 —— 于是出现
@@ -845,7 +846,7 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
   g_ui.scroll.max_offset = 0;
   const bool clip =
       (g_ui.page == Page::Settings || g_ui.page == Page::Programs ||
-       g_ui.page == Page::Display || g_ui.page == Page::Plans ||
+       g_ui.page == Page::Display || g_ui.page == Page::Volume || g_ui.page == Page::Plans ||
        g_ui.page == Page::Metrics || g_ui.page == Page::Screenshot);
   const Gdiplus::GraphicsState clip_state = g.Save();
   if (clip) {
@@ -890,6 +891,14 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
     case Page::Display: {
       // 同设置页：带滚动偏移的布局副本进页面，命中与滚动条仍用未滚动的 base。
       // 页面回写的两条滑块轨迹也在同一个（已偏移的）坐标系里，与鼠标逻辑坐标一致。
+      Layout page_layout = base;
+      page_layout.y = base.y - g_ui.scroll.offset;
+      const float content_bottom = draw_page_display(fc, g_ui, page_layout);
+      g_ui.scroll.max_offset =
+          scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
+      break;
+    }
+    case Page::Volume: {
       Layout page_layout = base;
       page_layout.y = base.y - g_ui.scroll.offset;
       const float content_bottom = draw_page_display(fc, g_ui, page_layout);
@@ -975,6 +984,7 @@ std::optional<Page> page_from_name(const std::string& name) {
   if (name == "programs") return Page::Programs;
   if (name == "metrics") return Page::Metrics;
   if (name == "display") return Page::Display;
+  if (name == "volume") return Page::Volume;
   if (name == "settings") return Page::Settings;
   if (name == "screenshot") return Page::Screenshot;
   return std::nullopt;
@@ -1946,7 +1956,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
               power_countdown::Tick::Fire) {
         execute_power_action(g_ui, *g_app);
       }
-      // 息屏 3 秒倒计时：到期真正息屏，期间检测到键鼠输入即取消。复用这拍 200ms 心跳
+      // 息屏恢复窗口：3 秒内允许同按钮点亮。复用这拍 200ms 心跳收起窗口
       // （不新开定时器）；起停的状态变化由 commands 侧 invalidate 立即反映。
       tick_monitor_off_countdown(g_ui);
       // 闲置检测（3.19.0）：每拍推进（取键鼠空闲 → 需要时入队一次活动探测 → 执行动作 /
@@ -1978,7 +1988,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       taskbar_tip::set_tray_icons_enabled(g_ui.metrics.tray_tip_enabled);
       taskbar_tip::tick();
       {
-        // 提示期内每拍刷新（「N 秒后息屏」的秒数要动），提示消失的那一拍再补一次，
+        // 提示期内每拍刷新（恢复窗口秒数要动），提示消失的那一拍再补一次，
         // 把文案清掉。主窗口与面板都要（面板是独立窗口，主窗口的重绘带不上它）。
         const bool hint_now = monitor_off_hint_active(g_ui.display, now_ms());
         if (hint_now || g_monitor_off_hint_last_tick) {

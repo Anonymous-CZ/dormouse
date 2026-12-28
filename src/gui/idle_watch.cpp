@@ -21,7 +21,6 @@ namespace gui::idle_watch {
 namespace {
 
 using idle_watch_math::Action;
-using idle_watch_math::Tick;
 
 // 当前键鼠空闲毫秒数。GetLastInputInfo 是每拍唯一的系统调用（微秒级），
 // 因此「功能开着但一直有人在用」这条路径上的开销可以忽略。
@@ -126,11 +125,11 @@ void restore_brightness(UiState& st) {
   runtime::invalidate();
 }
 
-// 起「息屏」：复用既有的 3 秒反悔窗口（命令层那一套），只是来源是闲置。
+// 起「息屏」：复用既有的单按钮息屏状态机，只是来源是闲置。
 void arm_monitor_off(UiState& st) {
-  st.idle_watch.monitor_off_done = true;  // 闩锁：Fire 之后反悔窗口状态就没了
+  st.idle_watch.monitor_off_done = true;
   begin_monitor_off_countdown(st);
-  announce("因闲置 3 秒后息屏", "移动鼠标或按键可取消");
+  announce("因闲置立即息屏", "3 秒内点击息屏按钮可点亮");
 }
 
 void arm_lock(UiState& st) {
@@ -186,14 +185,14 @@ void tick_lock_countdown(UiState& st, int64_t now) {
   const unsigned tick = GetLastInputInfo(&li) ? li.dwTime : 0;
   switch (idle_watch_math::evaluate_countdown(iw.lock_pending, now, iw.lock_deadline_ms,
                                               iw.lock_have_baseline, iw.lock_input_tick, tick)) {
-    case Tick::EstablishBaseline:
+    case idle_watch_math::LockTick::EstablishBaseline:
       iw.lock_input_tick = tick;
       iw.lock_have_baseline = true;
       break;
-    case Tick::Cancel:
+    case idle_watch_math::LockTick::Cancel:
       cancel_countdown(st, /*by_input=*/true);
       break;
-    case Tick::Fire: {
+    case idle_watch_math::LockTick::Fire: {
       iw.lock_pending = false;
       iw.lock_have_baseline = false;
       iw.lock_deadline_ms = 0;
@@ -210,8 +209,8 @@ void tick_lock_countdown(UiState& st, int64_t now) {
       }
       break;
     }
-    case Tick::Wait:
-    case Tick::Idle:
+    case idle_watch_math::LockTick::Wait:
+    case idle_watch_math::LockTick::Idle:
       break;
   }
 }

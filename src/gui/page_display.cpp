@@ -315,10 +315,13 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
   void* gfx = fc.gfx();
   DisplayPageState& dp = st.display;
   float y = page_layout.y;
+  const bool volume_only = st.page == Page::Volume;
 
   // ── 标题 ──
-  draw_text(gfx, "显示与音量", l_x, y, 3, p.text_primary);
-  draw_text(gfx, "主音量、屏幕亮度与显示器开关（与网页端远程指令同源能力）", l_x, y + 30, 1,
+  draw_text(gfx, volume_only ? "音量" : "显示", l_x, y, 3, p.text_primary);
+  draw_text(gfx, volume_only ? "系统音量、软件音量与声音锁"
+                             : "屏幕亮度、显示器开关与闲置检测",
+            l_x, y + 30, 1,
             p.text_tertiary);
   y += 56;
 
@@ -340,6 +343,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
   y += 22;
 
   // ───────────────────────── 卡片一：系统音量 + 声音锁 + 软件音量（可展开） ─────────────────────────
+  if (volume_only) {
   {
     const auto m = volume_card(dp.volume_expanded, static_cast<int>(dp.sessions.size()),
                                dp.sound_lock_on,
@@ -348,7 +352,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                                dp.sound_lock_preset == sound_lock_math::ResponsePreset::Custom);
     const RectF card(l_x, y, l_w, m.height);
     draw_card(gfx, card);
-    draw_icon(gfx, icons::VOLUME, l_x + kPad + 9, y + m.header_y + 14, 18,
+    draw_icon(gfx, icons::VOLUME, l_x + kPad + 9, y + m.header_y + 14, 16,
               dp.volume_ok ? p.accent : p.text_disabled);
     draw_text(gfx, "系统音量", l_x + kPad + 26, y + m.header_y, 0, p.text_primary);
 
@@ -402,7 +406,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     {
       const bool on = dp.sound_lock_on;
       const float row_center_y = y + m.lock_y + kRowH * 0.5f;
-      draw_icon(gfx, icons::SHIELD, l_x + kPad + 9, row_center_y, 18,
+      draw_icon(gfx, icons::SHIELD, l_x + kPad + 9, row_center_y, 16,
                 on ? p.accent : p.text_disabled);
       draw_text(gfx, "声音锁", l_x + kPad + 26, y + m.lock_y, 0, p.text_primary, true, kRowH);
 
@@ -647,8 +651,10 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     }
     y += m.height + 12;
   }
+  }
 
   // ───────────────────────── 卡片二：屏幕亮度（逐屏一行） ─────────────────────────
+  if (!volume_only) {
   {
     // 屏数取两份结果的较大者：采集在途时 monitor_info 还是空的，但屏数从 monitors
     // 已经拿得到 —— 这样展开瞬间算出的卡片高度与采到之后逐字相同，不会先塌再长。
@@ -658,7 +664,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                                    dp.monitor_info_expanded, info_monitors);
     const RectF card(l_x, y, l_w, m.height);
     draw_card(gfx, card);
-    draw_icon(gfx, icons::SUN, l_x + kPad + 9, y + 22, 18,
+    draw_icon(gfx, icons::SUN, l_x + kPad + 9, y + 22, 16,
               dp.bright_ok ? p.accent : p.text_disabled);
     draw_text(gfx, "屏幕亮度", l_x + kPad + 26, y + 12, 0, p.text_primary);
 
@@ -836,7 +842,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     const auto bm = display_page_math::bright_schedule_card(
         l_x, y, l_w, static_cast<int>(bs.rows.size()), bs.form_open);
     draw_card(gfx, RectF(l_x, y, l_w, bm.height));
-    draw_icon(gfx, icons::CLOCK, l_x + kPad + 9, y + 22, 18,
+    draw_icon(gfx, icons::CLOCK, l_x + kPad + 9, y + 22, 16,
               bs.form_open ? p.accent : p.text_secondary);
     draw_text(gfx, "定时亮度", l_x + kPad + 26, y + 12, 0, p.text_primary);
     // 说明按「右侧还给新建按钮」的宽度截断：窄窗口下不压到按钮上。
@@ -998,25 +1004,17 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     draw_text(gfx, "显示器", l_x + kPad, y + 12, 0, p.text_primary);
 
     Button off;
-    // 息屏走 3 秒反悔窗口：倒计时期间按钮就地变成倒计时文案并禁用（禁用按钮不注册命中，
-    // 天然防重复点击），到期才真正广播；期间任意键鼠输入由 WM_TIMER 侧取消。
+    // 息屏走单按钮状态机：第一次点击立即息屏，3 秒内再次点击同一按钮点亮。
     off.text = dp.monitor_off_pending
-                   ? (std::to_string(monitor_off_remaining_seconds(dp, now)) + " 秒后息屏…")
+                   ? (std::to_string(monitor_off_remaining_seconds(dp, now)) + " 秒内点亮")
                    : "息屏";
     off.icon = icons::MOON;
     off.style = BtnStyle::Standard;
-    off.enabled = !dp.monitor_off_pending;
-    off.rect = RectF(l_x + kPad, y + 40, 116, 30);
+    off.enabled = true;
+    off.rect = RectF(l_x + kPad, y + 40, 132, 30);
     draw_command_button(fc, off, CMD_DISPLAY_MONITOR_OFF);
-
-    Button on;
-    on.text = "点亮显示器";
-    on.icon = icons::SUN;
-    on.style = BtnStyle::Standard;
-    on.rect = RectF(l_x + kPad + 112, y + 40, 128, 30);
-    draw_command_button(fc, on, CMD_DISPLAY_MONITOR_ON);
-
-    draw_text(gfx, "息屏只关背光，不影响本机计划与唤醒定时器", l_x + kPad + 252, y + 40, 5,
+    draw_text(gfx, "息屏只关背光，3 秒内再点此按钮可点亮，不影响本机计划与唤醒定时器",
+              l_x + kPad + 148, y + 40, 5,
               p.text_tertiary, true, 30);
     y += 96;
   }
@@ -1124,6 +1122,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     y += 202;
   }
 
+  }
   return y;
 }
 

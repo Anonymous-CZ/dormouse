@@ -126,7 +126,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
   PlanCenterState& form = st.plan_center;
   float y = l.y;
 
-  draw_text(gfx, "计划中心", l.x, y, 3, p.text_primary);
+  draw_text(gfx, "计划", l.x, y, 3, p.text_primary);
   draw_text(gfx, "统一管理电源计划与软件计划（定时启动 / 停止软件）", l.x, y + 30, 1,
             p.text_tertiary);
   y += 52;
@@ -149,6 +149,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
                  : filter_hover == CMD_PLANS_FILTER_DONE   ? 2
                                                            : -1;
   filter.rect = RectF(l.x + l.w - fw, y, fw, 32);
+  filter.underline = true;
   fc.register_hit(RectF(filter.rect.x, filter.rect.y, fw / 3, 32), CMD_PLANS_FILTER_ALL);
   fc.register_hit(RectF(filter.rect.x + fw / 3, filter.rect.y, fw / 3, 32),
                   CMD_PLANS_FILTER_ACTIVE);
@@ -220,7 +221,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
       pick.text = text;
       pick.style = BtnStyle::Standard;
       pick.rect = RectF(l.x + 80, fy - 5, 220, 30);
-      pick.tooltip = "从已托管的软件里选一个（在「软件控制」页新增）";
+      pick.tooltip = "从已托管的软件里选一个（在「软件」页新增）";
       draw_command_button(fc, pick, CMD_PLANS_PICK_PROGRAM);
       fy += kFormRowStep;
     }
@@ -307,7 +308,7 @@ float draw_page_plan_center(FrameContext& fc, UiState& st, const Layout& page_la
     form.visible_rows.push_back(PlanRowRef{row.source, row.id});
 
     draw_card(gfx, RectF(l.x, y, l.w, 52));
-    draw_icon(gfx, row_icon(row), l.x + 26, y + 26, 20, row_color(row));
+    draw_icon(gfx, row_icon(row), l.x + 26, y + 26, 16, row_color(row));
 
     // 标题行把「重复描述」一并写进去：否则「每天 07:30」与「一次性」在列表里长得一模一样，
     // 用户会以为删掉就没事了（实际它每天都会自己排下一次）。

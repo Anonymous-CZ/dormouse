@@ -81,6 +81,8 @@ struct Segmented {
   // 悬停格下标（-1 = 无）。分段选择「一格一个命令」，命中表里没有它的 BtnState，
   // 因此由页面把 hover_id 换算成下标传进来；不传时与从前完全一致（无悬停反馈）。
   int hover = -1;
+  // 标签页样式：不画整块轨道和边框，只在选中格底部画主色指示条。
+  bool underline = false;
   RectF rect;
 };
 

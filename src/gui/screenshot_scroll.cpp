@@ -131,11 +131,8 @@ struct Session {
   HWND view = nullptr;
   HHOOK mouse_hook = nullptr;  // 会话期间的低级鼠标钩子（只为右键取消，见 create_windows）
   screenshot::stitch::State st{};
-  // 下一拍抓帧缓冲（w*h BGRA）：tick 里与 st.last_frame 交换，最新一帧始终在
-  // st.last_frame；这样省掉每拍整帧 memcpy，绘图取样也必须读 st.last_frame。
-  std::vector<uint32_t> frame_buf;
   // 抓帧用 DIB / 内存 DC：会话期间复用，避免 30ms / 10ms 一拍反复创建销毁最多
-  // 32MiB 的 DIB section 与 DC。BitBlt 后仍拷进 frame_buf（owned 交换需要 vector）。
+  // 32MiB 的位图与 DC。拼接状态直接借用 cap_bits，不再为每拍复制一份 vector。
   HDC cap_dc = nullptr;
   HBITMAP cap_bmp = nullptr;
   HGDIOBJ cap_old = nullptr;
@@ -386,7 +383,6 @@ bool grab_frame() {
   const BOOL blt = ::BitBlt(g.cap_dc, 0, 0, g.w, g.h, scr, g.sel.left, g.sel.top, rop);
   ::ReleaseDC(nullptr, scr);
   if (!blt) return false;
-  std::memcpy(g.frame_buf.data(), g.cap_bits, static_cast<std::size_t>(g.w) * g.h * 4);
   return true;
 }
 
@@ -494,7 +490,7 @@ bool ensure_anno_dib() {
   BITMAPINFO bi{};
   bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
   bi.bmiHeader.biWidth = g.w;
-  bi.bmiHeader.biHeight = -g.h;  // 自顶向下（与 frame_buf / draw_shape 的坐标一致）
+  bi.bmiHeader.biHeight = -g.h;  // 自顶向下（与抓帧 DIB / draw_shape 的坐标一致）
   bi.bmiHeader.biPlanes = 1;
   bi.bmiHeader.biBitCount = 32;
   bi.bmiHeader.biCompression = BI_RGB;
@@ -544,8 +540,8 @@ void redraw_annot() {
     gfx.TranslateTransform(0.0f, -static_cast<float>(g.st.pos));
 
     screenshot::RenderContext rc;
-    // 当前帧在 st.last_frame（owned 交换后 frame_buf 只是下一拍的抓帧缓冲）。
-    rc.desktop = reinterpret_cast<const uint8_t*>(g.st.last_frame.data());
+    // 当前帧借用会话 DIB 的像素，直到下一次 BitBlt 前都有效。
+    rc.desktop = reinterpret_cast<const uint8_t*>(screenshot::stitch::last_frame_data(g.st));
     rc.desktop_pitch = g.w * 4;
     rc.vx = 0;
     rc.vy = -g.st.pos;  // 取样点 = 画布坐标 + (vx,vy) = 屏幕坐标，正好落在当前帧上
@@ -661,7 +657,7 @@ void redraw_draft() {
     // 草稿存的是画布坐标：平移到窗口局部（-x0, -(y0 + top)）。
     gfx.TranslateTransform(-static_cast<float>(x0), -static_cast<float>(y0 + top));
     screenshot::RenderContext rc;
-    rc.desktop = reinterpret_cast<const uint8_t*>(g.st.last_frame.data());
+    rc.desktop = reinterpret_cast<const uint8_t*>(screenshot::stitch::last_frame_data(g.st));
     rc.desktop_pitch = g.w * 4;
     rc.vx = 0;
     rc.vy = -top;  // 取样点 = 画布坐标 + (0,-top) = 选区局部
@@ -891,9 +887,9 @@ void tick() {
   const int rows_before = g.st.rows;
   const int pos_before = g.st.pos;
   const bool lost_before = g.st.lost;
-  // owned 版本把本拍抓帧缓冲与 st.last_frame 交换，省掉每拍一次整帧 memcpy；
-  // 交换后 frame_buf 拿回旧帧缓冲，下一拍 grab_frame 直接覆盖。
-  const bool changed = screenshot::stitch::stitch_frame_owned(g.st, g.frame_buf);
+  // 借用常驻 DIB 的像素，省掉每拍把整帧复制到 vector 的成本。
+  const bool changed = screenshot::stitch::stitch_frame_borrowed(
+      g.st, static_cast<const uint32_t*>(g.cap_bits));
 
   // 采样节奏（3.33.6）：丢帧的根因是「一拍内页面走过一屏」，采样越稀越容易踩中。
   // 丢帧、或这一拍位移已经接近半屏，就切 10ms 快档若干拍 —— 既降低丢帧概率，也让
@@ -961,9 +957,7 @@ void tick() {
 void release_pixel_buffers() {
   screenshot::stitch::free_all(g.st);
   destroy_capture_dib();
-  // 会话已结束：最新帧随 free_all 释放，这里归还下一拍抓帧缓冲与缩略图；
-  // 4K 的 frame_buf 一份就约 32MiB。
-  std::vector<uint32_t>().swap(g.frame_buf);
+  // 会话已结束：最新帧视图随 free_all 清空，DIB 与缩略图一并归还。
   std::vector<uint32_t>().swap(g.thumb);
 }
 
@@ -995,7 +989,8 @@ bool build_final_image(std::vector<uint32_t>& out, int* out_rows) {
   const int extra = rows - g.st.rows;
   if (extra > 0) {
     const int rest = g.st.rows - g.st.pos;
-    const uint32_t* tail = g.st.last_frame.data() + pitch * static_cast<std::size_t>(rest);
+  const uint32_t* tail = screenshot::stitch::last_frame_data(g.st) +
+                         pitch * static_cast<std::size_t>(rest);
     out.insert(out.end(), tail, tail + pitch * static_cast<std::size_t>(extra));
   }
   if (out.size() != total) return false;
@@ -2359,7 +2354,6 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
   g.w = sel.right - sel.left;
   g.h = sel.bottom - sel.top;
   g.opt = opt;
-  g.frame_buf.assign(static_cast<std::size_t>(g.w) * g.h, 0);
   if (!screenshot::stitch::start(g.st, g.w, g.h)) {
     error = "长截图画布初始化失败";
     release_pixel_buffers();
@@ -2400,7 +2394,13 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
       return false;
     }
     g.tiles = snap.tiles;
-    screenshot::copy_rect(snap, sel, g.frame_buf.data(), g.w * 4);
+    if (!ensure_capture_dib()) {
+      error = "长截图首帧缓冲创建失败";
+      screenshot::free_snapshot(snap);
+      release_pixel_buffers();
+      return false;
+    }
+    screenshot::copy_rect(snap, sel, g.cap_bits, g.w * 4);
     screenshot::free_snapshot(snap);
   }
 
@@ -2409,7 +2409,8 @@ bool begin(const RECT& sel, const Options& opt, std::string& error) {
     return false;
   }
 
-  if (!screenshot::stitch::stitch_frame_owned(g.st, g.frame_buf)) {
+  if (!screenshot::stitch::stitch_frame_borrowed(
+          g.st, static_cast<const uint32_t*>(g.cap_bits))) {
     error = "长截图首帧入画布失败";
     end();
     return false;

@@ -261,16 +261,29 @@ float draw_page_programs(FrameContext& fc, UiState& st, const Layout& layout) {
   float y = layout.y;
   st.programs_page.visible_program_ids.clear();
 
-  draw_text(gfx, "软件控制", layout.x, y, 3, palette.text_primary);
+  draw_text(gfx, "软件", layout.x, y, 3, palette.text_primary);
   draw_text(gfx, "管理本机软件配置与自动联动流水线", layout.x, y + 30, 1,
             palette.text_tertiary);
   y += 56;
 
-  pipeline_button(fc, "软件配置", st.programs_page.pipelines_workspace ? BtnStyle::Subtle : BtnStyle::Accent,
-                  RectF(layout.x, y, 112, 32), CMD_PROGRAMS_CONFIG);
-  pipeline_button(fc, "软件联动", st.programs_page.pipelines_workspace ? BtnStyle::Accent : BtnStyle::Subtle,
-                  RectF(layout.x + 122, y, 112, 32), CMD_PROGRAMS_PIPELINES);
-  y += 48;
+  // 两个工作区使用同一条标签页控件，避免用两个独立按钮表达互斥状态时出现
+  // 高亮面积、文字基线和悬停反馈不一致。
+  const RectF tabs_rect(layout.x, y, 240, 36);
+  const float tab_w = tabs_rect.w / 2.0f;
+  fc.register_hit(RectF(tabs_rect.x, tabs_rect.y, tab_w, tabs_rect.h), CMD_PROGRAMS_CONFIG,
+                  "查看软件配置");
+  fc.register_hit(RectF(tabs_rect.x + tab_w, tabs_rect.y, tab_w, tabs_rect.h), CMD_PROGRAMS_PIPELINES,
+                  "查看软件联动流水线");
+  Segmented tabs;
+  tabs.items = {"软件配置", "软件联动"};
+  tabs.selected = st.programs_page.pipelines_workspace ? 1 : 0;
+  tabs.underline = true;
+  tabs.hover = fc.hover_id() == CMD_PROGRAMS_CONFIG ? 0
+               : fc.hover_id() == CMD_PROGRAMS_PIPELINES ? 1
+                                                         : -1;
+  tabs.rect = tabs_rect;
+  draw_segmented(gfx, tabs);
+  y += 52;
   if (st.programs_page.pipelines_workspace) return draw_pipeline_workspace(fc, st, layout, y);
 
   Button add_button;

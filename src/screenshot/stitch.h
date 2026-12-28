@@ -1,7 +1,7 @@
 // 长截图拼接算法（3.31.0）。
 //
 // 与 screenshot_naming.h / screenshot_math.h 同一约定：**刻意不 include <windows.h>`**。
-// 像素是调用方从 Snapshot 里裁出来的 `std::vector<uint32_t>`（BGRA，一行 w 个），
+// 像素由调用方提供（BGRA，一行 w 个），可以是 vector，也可以是会话 DIB 的借用视图，
 // 本头只做纯数据运算，因此 test/test_stitch.cpp 能在无显示器的机器上独立链接验证。
 //
 // 算法照搬 sniplite 的 scroll.c（手动滚动长截图）：
@@ -153,7 +153,8 @@ struct State {
   std::vector<uint32_t> chash;   // rows * kStrips，画布行哈希
   std::vector<uint32_t> fhash;   // h * kStrips，当前帧哈希
   std::vector<uint32_t> phash;   // h * kStrips，上一帧哈希
-  std::vector<uint32_t> last_frame; // 最近一次放进去的帧（w*h，stitch_finish 补页脚用）
+  std::vector<uint32_t> last_frame; // 拥有型路径的最近一帧（w*h，借用型路径为空）
+  const uint32_t* last_frame_view = nullptr; // 借用型路径的最近一帧，不拥有其内存
   std::vector<Slot> table;       // 哈希槽表（place 期间复用）
   std::vector<int> vote;         // 2h+1 个投票桶
   int tsize = 0;                // 槽表大小（2 的幂）
@@ -170,6 +171,8 @@ inline bool start(State& st, int w, int h) {
   st.rows = 0;
   st.pos = 0;
   st.head = 0;
+  std::vector<uint32_t>().swap(st.last_frame);
+  st.last_frame_view = nullptr;
   st.max_rows = std::max(std::min(kMaxRows, kMaxPixels / w), 2 * h);
   st.x0 = w / 16;
   st.sw = std::max((w - 2 * st.x0) / kStrips, 1);
@@ -182,7 +185,8 @@ inline bool start(State& st, int w, int h) {
   st.chash.assign(static_cast<std::size_t>(st.max_rows) * kStrips, 0);
   st.fhash.assign(static_cast<std::size_t>(h) * kStrips, 0);
   st.phash.assign(static_cast<std::size_t>(h) * kStrips, 0);
-  st.last_frame.assign(static_cast<std::size_t>(w) * h, 0);
+  // 最近帧只在普通 / owned 路径首次入帧时获得所有权。持续抓屏路径可以直接借用
+  // 会话 DIB 的像素，避免在启动时先清零一份 w*h 缓冲（4K 选区约 32MiB）。
   st.table.assign(static_cast<std::size_t>(st.tsize), Slot{});
   st.vote.assign(static_cast<std::size_t>(2 * h + 1), 0);
   return true;
@@ -199,6 +203,7 @@ inline void free_all(State& st) {
   std::vector<uint32_t>().swap(st.fhash);
   std::vector<uint32_t>().swap(st.phash);
   std::vector<uint32_t>().swap(st.last_frame);
+  st.last_frame_view = nullptr;
   std::vector<Slot>().swap(st.table);
   std::vector<int>().swap(st.vote);
 }
@@ -369,7 +374,8 @@ inline void append(State& st, const uint32_t* frame, int y, int n) {
 // stitch_frame 的实现。owned_frame 非空时，函数末尾把调用方缓冲区与 last_frame 交换，
 // 省掉每拍一次整帧 memcpy；交换后 frame 指针指向旧 last_frame，不能再读。
 inline bool stitch_frame_impl(State& st, const uint32_t* frame,
-                              std::vector<uint32_t>* owned_frame) {
+                              std::vector<uint32_t>* owned_frame,
+                              bool borrowed_frame) {
   hash_frame(st, frame);
   // 先定顶部固定区再定位：本帧的投票要跳过它（见 detect_top_fixed 的注释）。
   st.head = detect_top_fixed(st);
@@ -423,8 +429,13 @@ inline bool stitch_frame_impl(State& st, const uint32_t* frame,
     }
   }
   if (owned_frame != nullptr) {
+    st.last_frame_view = nullptr;
     st.last_frame.swap(*owned_frame);
+  } else if (borrowed_frame) {
+    st.last_frame_view = frame;
+    std::vector<uint32_t>().swap(st.last_frame);
   } else {
+    st.last_frame_view = nullptr;
     st.last_frame.assign(frame, frame + static_cast<std::size_t>(st.w) * st.h);
   }
   return changed;
@@ -433,7 +444,7 @@ inline bool stitch_frame_impl(State& st, const uint32_t* frame,
 // 放一帧。返回 true 表示画布有变化（第一帧 / 定位成功并追加）。
 // 与上一帧哈希完全相同则返回 false（页面没动，整帧跳过）。
 inline bool stitch_frame(State& st, const uint32_t* frame) {
-  return stitch_frame_impl(st, frame, nullptr);
+  return stitch_frame_impl(st, frame, nullptr, false);
 }
 
 // 零拷贝版本：frame 必须恰好是 w*h 个 BGRA 像素。函数返回后它与 st.last_frame
@@ -444,7 +455,24 @@ inline bool stitch_frame_owned(State& st, std::vector<uint32_t>& frame) {
       frame.size() != static_cast<std::size_t>(st.w) * static_cast<std::size_t>(st.h)) {
     return false;
   }
-  return stitch_frame_impl(st, frame.data(), &frame);
+  // owned API 保证调用方在交换后仍拿回一块同尺寸缓冲。延迟分配只针对借用型
+  // 持续抓帧路径，因此把这块备用缓冲放到首次真正使用 owned API 时才创建。
+  if (st.last_frame.size() != frame.size()) {
+    st.last_frame.assign(frame.size(), 0);
+  }
+  return stitch_frame_impl(st, frame.data(), &frame, false);
+}
+
+// 借用型版本：frame 必须在下一次调用前保持有效。适合会话内复用的 DIB section，
+// 拼接只在当前调用中读取它，结束后由 State 保存指针供绘制与收尾取样，不复制整帧。
+inline bool stitch_frame_borrowed(State& st, const uint32_t* frame) {
+  if (st.w <= 0 || st.h <= 0 || frame == nullptr) return false;
+  return stitch_frame_impl(st, frame, nullptr, true);
+}
+
+inline const uint32_t* last_frame_data(const State& st) {
+  if (st.last_frame_view != nullptr) return st.last_frame_view;
+  return st.last_frame.empty() ? nullptr : st.last_frame.data();
 }
 
 // 结束：把扣住的页脚补上（最后一帧在画布下方还有 h-rest 行）。
@@ -452,7 +480,7 @@ inline void stitch_finish(State& st) {
   if (st.rows <= 0) return;
   const int rest = st.rows - st.pos;
   if (!st.lost && rest >= 0 && rest < st.h) {
-    append(st, st.last_frame.data(), rest, st.h - rest);
+    append(st, last_frame_data(st), rest, st.h - rest);
   }
 }
 

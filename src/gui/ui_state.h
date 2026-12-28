@@ -656,18 +656,15 @@ struct DisplayPageState {
   // 一模一样就一个像素都不重画 —— 开着锁但没放声音时（表最常待的状态）重绘降到 0。
   sound_lock_math::MeterPixels sound_lock_drawn;
 
-  // ── 息屏 3 秒倒计时（只有本机 GUI 的「息屏」按钮走它；云端 monitor_off 仍立即执行）──
+  // ── 息屏按钮的 3 秒恢复窗口（云端 monitor_off 仍立即执行）──
   //
+  // 第一次点击立即息屏，3 秒内再次点击同一按钮才点亮。鼠标移动和键盘输入不取消窗口。
   // 只有 UI 线程读写：起点由命令处理写，推进由主窗口 200ms 心跳（WM_TIMER）写，
   // 显示页与快捷面板只读。判定逻辑在 gui/monitor_off_countdown.h（纯函数，带单测）。
   bool monitor_off_pending = false;
   int64_t monitor_off_deadline_ms = 0;
-  // 输入基线：GetLastInputInfo 的 dwTime。have_baseline=false 表示「起倒计时后的第一拍
-  // 还没到」——必须先把「点击息屏按钮」这次输入吃进基线，否则下一拍就会自我取消。
-  unsigned monitor_off_input_tick = 0;
-  bool monitor_off_have_baseline = false;
-  // 最近一次「被取消」的时刻（0 = 无）。用于就地显示「已取消息屏」并在约 2.5s 后自动消失。
-  int64_t monitor_off_cancelled_at_ms = 0;
+  // 最近一次点亮或主动取消的反馈时刻（0 = 无），用于短暂显示结果。
+  int64_t monitor_off_feedback_at_ms = 0;
 };
 
 // 定时亮度（3.22.0）的全部界面状态。只有 UI 线程读写（没有第二个读者，因此不需要锁）。
@@ -757,7 +754,6 @@ inline int display_brightness_row_shown(const DisplayPageState& dp,
 
 struct UiState {
   Page page = Page::Home;
-  bool nav_collapsed = false;
 
   // 当前鼠标悬停的命令 ID。跨帧保留（不是每帧数据），故放在 UiState 而非 FrameContext；
   // 模态对话框打开时由 window.cpp 屏蔽为 CMD_NONE。

@@ -46,10 +46,9 @@ struct Layout {
 // 由 window.cpp 在 on_paint 里把 GetClientRect 的物理像素换算后传入。
 // 布局常量（kWindowW / kNavW / kContentPadX …）均以 96-DPI 逻辑单位书写，
 // 全程不参与物理像素，缩放完全交给 GDI+ 世界变换。
-inline Layout current_layout(float client_w_logical, float client_h_logical,
-                             bool nav_collapsed) {
+inline Layout current_layout(float client_w_logical, float client_h_logical) {
   Layout l;
-  l.nav_w = static_cast<float>(nav_collapsed ? kNavCollapsedW : kNavW);
+  l.nav_w = static_cast<float>(kNavW);
   l.x = l.nav_w + kContentPadX;
   l.y = kContentPadTop;
   l.w = client_w_logical - l.x - kContentPadX;

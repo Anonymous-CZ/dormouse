@@ -452,7 +452,7 @@ float draw_page_settings(FrameContext& fc, const Layout& page_layout) {
          cloud_link::CapGroup::Display, false},
         {CMD_SET_REMOTE_CAP_1, "远程电源与计划", "休眠 / 睡眠 / 唤醒 / 计划 / 状态刷新",
          cloud_link::CapGroup::Power, false},
-        {CMD_SET_REMOTE_CAP_2, "远程软件控制", "启动 / 停止 / 计划与配置",
+        {CMD_SET_REMOTE_CAP_2, "远程软件", "启动 / 停止 / 计划与配置",
          cloud_link::CapGroup::Programs, false},
         {CMD_SET_REMOTE_CAP_3, "远程性能操作", "高温守卫 / 按名字结束进程（危险）",
          cloud_link::CapGroup::Performance, true},

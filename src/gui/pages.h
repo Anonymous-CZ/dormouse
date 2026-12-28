@@ -102,7 +102,7 @@ inline void draw_command_button(FrameContext& fc, const Button& btn, Cmd id) {
 
 // ───────────────────────── 绘制入口 ─────────────────────────
 
-// 左侧导航（含折叠按钮、计划角标、唤醒提示点）。3.14.0 起要读 UiState：计划中心的角标
+// 左侧导航（含计划角标、唤醒提示点）。3.14.0 起要读 UiState：计划页的角标
 // 是**两类来源**（电源 + 软件）的待执行合计，软件那一半在程序托管状态里。
 void draw_page_nav(FrameContext& fc, const UiState& st);
 
@@ -135,9 +135,8 @@ inline std::string pipeline_seconds_text(int milliseconds) {
 // 返回内容底部（同一个滚动坐标系），供 on_paint 计算滚动范围。
 float draw_page_settings(FrameContext& fc, const Layout& page_layout);
 
-// 显示与音量页。收 UiState& 是为了回写「本帧两条滑块的轨迹矩形」（拖拽换算用，
-// 与 draw_page_plans 回写 plans_visible_ids 同一约定）；page_layout 同样是
-// 已减去滚动偏移的副本，返回内容底部供滚动范围计算。
+// 显示页 / 音量页共享绘制实现。由 UiState::page 选择要显示的卡片。
+// 收 UiState& 是为了回写本帧滑块轨迹矩形，page_layout 同样是已减去滚动偏移的副本。
 float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout);
 
 // 性能监控页（3.20.0）。三个约定与本文件其余页面一致：

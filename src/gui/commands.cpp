@@ -141,13 +141,13 @@ void apply_time_picker(UiState& st) {
 
 void on_nav_command(Cmd id, UiState& st) {
   switch (id) {
-    case CMD_NAV_TOGGLE: st.nav_collapsed = !st.nav_collapsed; break;
     case CMD_NAV_HOME: st.page = Page::Home; break;
     case CMD_NAV_PLANS: st.page = Page::Plans; break;
     case CMD_NAV_WAKE: st.page = Page::Wake; break;
     case CMD_NAV_PROGRAMS: st.page = Page::Programs; break;
     case CMD_NAV_SETTINGS: st.page = Page::Settings; break;
     case CMD_NAV_DISPLAY: st.page = Page::Display; break;
+    case CMD_NAV_VOLUME: st.page = Page::Volume; break;
     case CMD_NAV_METRICS:
       if (st.metrics.metrics_enabled) st.page = Page::Metrics;
       break;
@@ -652,9 +652,8 @@ void on_display_command(Cmd id, UiState& st) {
       display_host::request_apply(display_host::ReqKind::ToggleMute, 0, -1);
       break;
     case CMD_DISPLAY_MONITOR_OFF:
-      // 不再立刻息屏：先进 3 秒反悔窗口（期间任意键鼠输入即取消），到期才真正广播
-      // （见 monitor_off_countdown.h 与 window.cpp 的 WM_TIMER）。
-      begin_monitor_off_countdown(st);
+      // 单按钮状态机：第一次点击息屏，3 秒内再次点击同一按钮点亮。
+      toggle_monitor_off_button(st);
       break;
     case CMD_DISPLAY_MONITOR_ON:
       dp.error.clear();
@@ -1885,21 +1884,18 @@ void toggle_display_monitor_info_expanded(UiState& st) {
   display_host::request_monitor_info_refresh();
 }
 
-// ───────────────────────── 息屏 3 秒倒计时 ─────────────────────────
+// ───────────────────────── 息屏按钮的 3 秒恢复窗口 ─────────────────────────
 
-// 「已取消息屏」提示的展示时长：比倒计时略短，避免用户误以为又开了新一轮。
+// 点亮结果提示的展示时长：比恢复窗口略短，避免用户误以为又开了新一轮。
 constexpr int64_t kMonitorOffHintMs = 2500;
 
 void begin_monitor_off_countdown(UiState& st) {
   auto& dp = st.display;
   dp.error.clear();
+  display_host::request_apply(display_host::ReqKind::MonitorOff, 0, -1);
   dp.monitor_off_pending = true;
   dp.monitor_off_deadline_ms = now_ms() + monitor_off_countdown::kCountdownMs;
-  // 基线一律留到下一拍心跳再采：起倒计时的这次点击本身就是一次输入，
-  // 此刻就采的话，下一拍一比较就会判成「用户又操作了」而自我取消（功能永不生效）。
-  dp.monitor_off_have_baseline = false;
-  dp.monitor_off_input_tick = 0;
-  dp.monitor_off_cancelled_at_ms = 0;
+  dp.monitor_off_feedback_at_ms = 0;
   runtime::invalidate();
 }
 
@@ -1907,35 +1903,36 @@ void cancel_monitor_off_countdown(UiState& st, bool by_input) {
   auto& dp = st.display;
   if (!dp.monitor_off_pending) return;
   dp.monitor_off_pending = false;
-  dp.monitor_off_have_baseline = false;
   dp.monitor_off_deadline_ms = 0;
-  if (by_input) dp.monitor_off_cancelled_at_ms = now_ms();
+  if (by_input) dp.monitor_off_feedback_at_ms = now_ms();
   runtime::invalidate();
+}
+
+void toggle_monitor_off_button(UiState& st) {
+  auto& dp = st.display;
+  if (dp.monitor_off_pending &&
+      monitor_off_countdown::click(true, now_ms(), dp.monitor_off_deadline_ms) ==
+          monitor_off_countdown::ClickAction::TurnOn) {
+    dp.error.clear();
+    display_host::request_apply(display_host::ReqKind::MonitorOn, 0, -1);
+    dp.monitor_off_pending = false;
+    dp.monitor_off_deadline_ms = 0;
+    dp.monitor_off_feedback_at_ms = now_ms();
+    runtime::invalidate();
+    return;
+  }
+  begin_monitor_off_countdown(st);
 }
 
 void tick_monitor_off_countdown(UiState& st) {
   auto& dp = st.display;
   if (!dp.monitor_off_pending) return;
 
-  LASTINPUTINFO li{sizeof(li)};
-  const unsigned tick = GetLastInputInfo(&li) ? li.dwTime : 0;
   switch (monitor_off_countdown::evaluate(dp.monitor_off_pending, now_ms(),
-                                          dp.monitor_off_deadline_ms,
-                                          dp.monitor_off_have_baseline, dp.monitor_off_input_tick,
-                                          tick)) {
-    case monitor_off_countdown::Tick::EstablishBaseline:
-      dp.monitor_off_input_tick = tick;
-      dp.monitor_off_have_baseline = true;
-      break;
-    case monitor_off_countdown::Tick::Cancel:
-      cancel_monitor_off_countdown(st, /*by_input=*/true);
-      break;
-    case monitor_off_countdown::Tick::Fire:
+                                          dp.monitor_off_deadline_ms)) {
+    case monitor_off_countdown::Tick::Expire:
       dp.monitor_off_pending = false;
-      dp.monitor_off_have_baseline = false;
       dp.monitor_off_deadline_ms = 0;
-      // 到期：入队息屏广播（真正的系统调用在 display_host 工作线程，UI 线程不做）。
-      display_host::request_apply(display_host::ReqKind::MonitorOff, 0, -1);
       break;
     case monitor_off_countdown::Tick::Wait:
     case monitor_off_countdown::Tick::Idle:
@@ -1945,8 +1942,8 @@ void tick_monitor_off_countdown(UiState& st) {
 
 bool monitor_off_hint_active(const DisplayPageState& dp, int64_t now) {
   if (dp.monitor_off_pending) return true;
-  return dp.monitor_off_cancelled_at_ms > 0 &&
-         now - dp.monitor_off_cancelled_at_ms < kMonitorOffHintMs;
+  return dp.monitor_off_feedback_at_ms > 0 &&
+         now - dp.monitor_off_feedback_at_ms < kMonitorOffHintMs;
 }
 
 int monitor_off_remaining_seconds(const DisplayPageState& dp, int64_t now) {
@@ -1959,11 +1956,11 @@ int monitor_off_remaining_seconds(const DisplayPageState& dp, int64_t now) {
 std::string monitor_off_hint(const DisplayPageState& dp, int64_t now) {
   if (dp.monitor_off_pending) {
     return std::to_string(monitor_off_remaining_seconds(dp, now)) +
-           " 秒后息屏，移动鼠标或按键可取消";
+           " 秒内再次点击可点亮显示器";
   }
-  if (dp.monitor_off_cancelled_at_ms > 0 &&
-      now - dp.monitor_off_cancelled_at_ms < kMonitorOffHintMs) {
-    return "已取消息屏";
+  if (dp.monitor_off_feedback_at_ms > 0 &&
+      now - dp.monitor_off_feedback_at_ms < kMonitorOffHintMs) {
+    return "已点亮显示器";
   }
   return std::string();
 }
@@ -1977,8 +1974,8 @@ void on_quick_panel_command(Cmd id, UiState& st) {
       display_host::request_apply(display_host::ReqKind::ToggleMute, 0, -1);
       break;
     case kQuickPanelSlotMonitorOff:
-      // 面板里的息屏按钮与显示页共用同一个 3 秒反悔窗口（状态在 dp 里，两个窗口都能看到）。
-      begin_monitor_off_countdown(st);
+      // 面板里的息屏按钮与显示页共用同一个单按钮状态机。
+      toggle_monitor_off_button(st);
       break;
     case kQuickPanelSlotQuit:
       // 复用托盘菜单「退出」的同一条路径（window::request_quit → kMsgTrayAction(Quit)）：

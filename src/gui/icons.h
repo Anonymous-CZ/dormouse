@@ -31,6 +31,7 @@ extern const char* CHEVRON;
 extern const char* DOWN;
 extern const char* COPY;
 extern const char* SHIELD;
+extern const char* APP;
 extern const char* TRASH;
 extern const char* TIMER;
 extern const char* VOLUME;
