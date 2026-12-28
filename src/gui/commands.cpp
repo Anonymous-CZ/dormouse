@@ -2412,7 +2412,7 @@ static bool commit_hotkey_binding(UiState& st, int action, const hk::Binding& ca
   settings_host::apply_hotkey(st);
   settings_host::persist(st);
   if (auto_enabled) {
-    toast_queue().push("已自动开启全局快捷键，现在按这条组合键即可截图（可在「设置」页关闭）",
+    toast_queue().push("已自动开启全局快捷键，现在按这条组合键即可截图（可在「截图」页关闭）",
                        Tone::Success);
   }
   runtime::invalidate();

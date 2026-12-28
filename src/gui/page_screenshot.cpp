@@ -253,7 +253,8 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
   if (!sc.last_error.empty()) {
     draw_text(gfx, ellipsize("上次截图：" + sc.last_error, 5, l_w - 8), l_x, y, 5, p.danger);
   } else {
-    draw_text(gfx, "全局快捷键需在「设置 → 音量与亮度快捷键」里启用", l_x, y, 5, p.text_tertiary);
+    draw_text(gfx, "全局快捷键默认关闭，需先打开下方「启用全局快捷键」才生效", l_x, y, 5,
+              p.text_tertiary);
   }
   y += 26;
 

@@ -899,7 +899,7 @@ constexpr int kHotkeyRowCmdStride = 4;
 // 但**两个页面各自展示一部分**：设置页只看前 4 个动作，截图页看后 4 个。
 // 行命令的编号始终用「动作下标」编码，因此同一套录制状态机两个页面通用。
 constexpr int kHotkeyRowCount = 8;
-constexpr int kHotkeySettingsRowCount = 4;   // 设置页：音量上调/下调、亮度上调/下调
+constexpr int kHotkeySettingsRowCount = 4;   // 音量页 / 显示页：音量上调/下调、亮度上调/下调
 constexpr int kHotkeyScreenshotRowFirst = 4; // 截图页：截图/快速截图/贴图/显隐贴图
 constexpr int kHotkeyScreenshotRowCount = 4;
 

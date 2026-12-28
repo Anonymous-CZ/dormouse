@@ -47,7 +47,7 @@ enum class Action {
 };
 inline constexpr int kActionCount = 8;
 
-// 设置页展示的「音量与亮度」动作数（前四个）。截图动作在「截图」页展示，
+// 音量页 / 显示页展示的「音量与亮度」动作数（前四个）。截图动作在「截图」页展示，
 // 但录制 / 冲突检测与它们完全共用同一套行命令编码（行号 = 动作下标）。
 inline constexpr int kVolumeActionCount = 4;
 
