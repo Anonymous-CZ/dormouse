@@ -1718,6 +1718,36 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         runtime::invalidate();
       }
       return 0;
+    case WM_NCLBUTTONDOWN: {
+      // 自绘顶栏的最小化 / 最大化 / 关闭按钮：WM_NCCALCSIZE 把整窗变成客户区后，
+      // DefWindowProcW 不会再把 HTMINBUTTON / HTMAXBUTTON / HTCLOSE 的点击翻译成
+      // SC_* 系统命令（实测三个按钮点了毫无反应），必须在这里显式转发。其余命中
+      // （HTCAPTION 拖动、四边缩放）仍 break 给 DefWindowProcW。
+      const int hit = static_cast<int>(wParam);
+      if (hit == HTMINBUTTON) {
+        SendMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        return 0;
+      }
+      if (hit == HTMAXBUTTON) {
+        SendMessageW(hwnd, WM_SYSCOMMAND, IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+        return 0;
+      }
+      if (hit == HTCLOSE) {
+        // 走 WM_CLOSE 以沿用「最小化到托盘 / 退出」的设置，别绕过它直接 DestroyWindow。
+        // Post（非 Send）是为了不在本消息处理中销毁窗口。
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        return 0;
+      }
+      break;
+    }
+    case WM_NCLBUTTONDBLCLK: {
+      // 双击标题栏空白处切换最大化：popup 自定义框同样拿不到这个默认行为。
+      if (static_cast<int>(wParam) == HTCAPTION) {
+        SendMessageW(hwnd, WM_SYSCOMMAND, IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
+        return 0;
+      }
+      break;
+    }
     case WM_ERASEBKGND:
       return 1;  // 避免闪烁
     case WM_PAINT:
@@ -2082,6 +2112,21 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
       mmi->ptMinTrackSize.x = dpi::to_physical(static_cast<float>(kMinW));
       mmi->ptMinTrackSize.y = custom_frame_outer_height(kMinH);
+      // 最大化尺寸钉到显示器工作区：无边框自绘窗口（WM_NCCALCSIZE 返回 0，客户区 = 整窗）
+      // 若走系统默认，会按「带边框窗口」把窗口四边各越出屏幕约一个边框宽（边框藏到屏外），
+      // 于是最大化后内容被裁掉一圈、还盖住任务栏。per-monitor DPI 感知下 rcWork/rcMonitor
+      // 均为物理像素，直接用来算 ptMaxPosition / ptMaxSize 即可。
+      HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(mi);
+      if (mon != nullptr && GetMonitorInfoW(mon, &mi)) {
+        const RECT& wa = mi.rcWork;
+        const RECT& ma = mi.rcMonitor;
+        mmi->ptMaxPosition.x = wa.left - ma.left;
+        mmi->ptMaxPosition.y = wa.top - ma.top;
+        mmi->ptMaxSize.x = wa.right - wa.left;
+        mmi->ptMaxSize.y = wa.bottom - wa.top;
+      }
       return 0;
     }
     case WM_GETDPISCALEDSIZE: {
