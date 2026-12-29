@@ -127,9 +127,13 @@ struct TitlebarIconCache {
 };
 TitlebarIconCache g_titlebar_icon_cache;
 
-// 当前顶栏系统按钮的非客户区命中码。只用于绘制 hover 反馈，真正的按钮行为交给
-// DefWindowProcW 处理标准 HTMINBUTTON / HTMAXBUTTON / HTCLOSE 命中码。
-int g_titlebar_hover = HTNOWHERE;
+// 顶栏三个系统按钮（最小化 / 最大化 / 关闭）按**客户区控件**处理：hover 与按下都是
+// 我们自己的状态，按下后松手才执行。不能把这三个区域交给 WM_NCHITTEST 返回
+// HTMINBUTTON/HTMAXBUTTON/HTCLOSE —— 那会让 Windows 按原生标题栏按钮去画一个白色按钮、
+// 并走原生「按下→在按钮上松开」的机制，与自绘按钮完全是两套，表现为「按下冒出白按钮、
+// 得把鼠标移到它上面才生效」。
+int g_titlebar_hover = HTNOWHERE;    // 当前 hover 的按钮（HTMINBUTTON/HTMAXBUTTON/HTCLOSE）
+int g_titlebar_pressed = HTNOWHERE;  // 当前按下的按钮（松手时若仍在同一按钮上才执行）
 bool g_titlebar_tracking = false;
 
 void release_backbuffer() {
@@ -190,15 +194,47 @@ int titlebar_hit_test(HWND hwnd, LPARAM lParam) {
   const int titlebar_h = dpi::to_physical(kTitlebarH);
   if (pt.y >= border && pt.y < titlebar_h) {
     const int button_w = dpi::to_physical(kTitlebarButtonW);
-    const int close_x = rc.right - button_w;
-    const int max_x = close_x - button_w;
-    const int min_x = max_x - button_w;
-    if (pt.x >= close_x) return HTCLOSE;
-    if (pt.x >= max_x) return HTMAXBUTTON;
-    if (pt.x >= min_x) return HTMINBUTTON;
+    // 三个按钮所在的区域返回 HTCLIENT，交给 WM_LBUTTON* 自己处理（见文件顶部的说明）。
+    // 其余标题栏空白处返回 HTCAPTION 以保留系统拖动 / 双击最大化。
+    if (pt.x >= rc.right - button_w * 3) return HTCLIENT;
     return HTCAPTION;
   }
   return HTCLIENT;
+}
+
+// 顶栏三个按钮的命中：返回 HTMINBUTTON / HTMAXBUTTON / HTCLOSE，否则 HTNOWHERE。
+// 只给客户区鼠标消息用（绘制与命中共用同一套逻辑坐标常量，避免两处漂移）。
+int titlebar_button_at_logical(float lx, float ly, float client_w_logical) {
+  if (ly < 0.0f || ly >= kTitlebarH) return HTNOWHERE;
+  const float close_x = client_w_logical - kTitlebarButtonW;
+  const float max_x = close_x - kTitlebarButtonW;
+  const float min_x = max_x - kTitlebarButtonW;
+  if (lx >= close_x) return HTCLOSE;
+  if (lx >= max_x) return HTMAXBUTTON;
+  if (lx >= min_x) return HTMINBUTTON;
+  return HTNOWHERE;
+}
+
+// 物理像素坐标 → 顶栏按钮命中。
+int titlebar_button_at(HWND hwnd, int px, int py) {
+  RECT rc{};
+  GetClientRect(hwnd, &rc);
+  const float s = dpi::scale();
+  if (s <= 0.0f) return HTNOWHERE;
+  return titlebar_button_at_logical(static_cast<float>(px) / s, static_cast<float>(py) / s,
+                                    static_cast<float>(rc.right) / s);
+}
+
+// 松手时真正执行（仅在按下与抬起都落在同一按钮上时调用）。
+void execute_titlebar_button(HWND hwnd, int btn) {
+  if (btn == HTMINBUTTON) {
+    ShowWindow(hwnd, SW_MINIMIZE);
+  } else if (btn == HTMAXBUTTON) {
+    ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+  } else if (btn == HTCLOSE) {
+    // 走 WM_CLOSE 以沿用「最小化到托盘 / 退出」的设置；Post 避免在处理中销毁窗口。
+    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+  }
 }
 
 Gdiplus::Color titlebar_gp_color(const Color& c) {
@@ -325,13 +361,16 @@ void draw_titlebar(Gdiplus::Graphics& g, float client_w_logical) {
   for (int i = 0; i < 3; ++i) {
     const RectF r(right - button_w * static_cast<float>(3 - i), 4.0f, button_w,
                   kTitlebarH - 8.0f);
-    if (g_titlebar_hover == hits[i]) {
-      const Color fill = hits[i] == HTCLOSE ? p.danger_fill : p.control_hover;
+    const bool hover = g_titlebar_hover == hits[i];
+    const bool pressed = g_titlebar_pressed == hits[i];
+    if (hover || pressed) {
+      const Color fill = hits[i] == HTCLOSE
+                             ? (pressed ? p.danger_fill_hover : p.danger_fill)
+                             : (pressed ? p.control_press : p.control_hover);
       fill_rect(&g, r, fill);
     }
-    const Color fg = g_titlebar_hover == hits[i] && hits[i] == HTCLOSE
-                         ? p.text_primary
-                         : p.text_secondary;
+    const Color fg = (hover || pressed) && hits[i] == HTCLOSE ? p.text_primary
+                                                              : p.text_secondary;
     draw_titlebar_glyph(g, hits[i], r, fg);
   }
 }
@@ -1718,28 +1757,6 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         runtime::invalidate();
       }
       return 0;
-    case WM_NCLBUTTONDOWN: {
-      // 自绘顶栏的最小化 / 最大化 / 关闭按钮：WM_NCCALCSIZE 把整窗变成客户区后，
-      // DefWindowProcW 不会再把 HTMINBUTTON / HTMAXBUTTON / HTCLOSE 的点击翻译成
-      // SC_* 系统命令（实测三个按钮点了毫无反应），必须在这里显式转发。其余命中
-      // （HTCAPTION 拖动、四边缩放）仍 break 给 DefWindowProcW。
-      const int hit = static_cast<int>(wParam);
-      if (hit == HTMINBUTTON) {
-        SendMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
-        return 0;
-      }
-      if (hit == HTMAXBUTTON) {
-        SendMessageW(hwnd, WM_SYSCOMMAND, IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);
-        return 0;
-      }
-      if (hit == HTCLOSE) {
-        // 走 WM_CLOSE 以沿用「最小化到托盘 / 退出」的设置，别绕过它直接 DestroyWindow。
-        // Post（非 Send）是为了不在本消息处理中销毁窗口。
-        PostMessageW(hwnd, WM_CLOSE, 0, 0);
-        return 0;
-      }
-      break;
-    }
     case WM_NCLBUTTONDBLCLK: {
       // 双击标题栏空白处切换最大化：popup 自定义框同样拿不到这个默认行为。
       if (static_cast<int>(wParam) == HTCAPTION) {
@@ -2199,6 +2216,23 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       break;
     }
     case WM_MOUSEMOVE: {
+      // 顶栏三个系统按钮按客户区控件处理：先更新它们的 hover；命中按钮（或正在按下
+      // 某个按钮）时不再走页面 hover 逻辑，避免和页面命中互相干扰。
+      {
+        const int tb = titlebar_button_at(hwnd, static_cast<int>(GET_X_LPARAM(lParam)),
+                                          static_cast<int>(GET_Y_LPARAM(lParam)));
+        if (tb != g_titlebar_hover) {
+          g_titlebar_hover = tb;
+          runtime::invalidate();
+        }
+        if (tb != HTNOWHERE || g_titlebar_pressed != HTNOWHERE) {
+          if (!g_mouse_tracked) {
+            TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE, hwnd, 0};
+            if (TrackMouseEvent(&t)) g_mouse_tracked = true;
+          }
+          return 0;
+        }
+      }
       // 滑块拖拽优先：带捕获期间不更新 hover（否则光标滑出滑块就会丢高亮），
       // 只把鼠标 x 换算成数值并重绘；真正下发延迟到 WM_LBUTTONUP。
       if (g_drag.active) {
@@ -2244,12 +2278,27 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       return 0;
     }
     case WM_MOUSELEAVE:
+      if (g_titlebar_hover != HTNOWHERE) g_titlebar_hover = HTNOWHERE;
       g_ui.hover_id = CMD_NONE;
       clear_hover_tooltip(g_ui);
       g_mouse_tracked = false;  // 复位：下次 MOUSEMOVE 重新注册追踪
       runtime::invalidate();
       return 0;
     case WM_LBUTTONDOWN: {
+      // 顶栏按钮：按下只记录「按下态」并捕获鼠标，真正执行放到 WM_LBUTTONUP（松手且仍在
+      // 同一按钮上）。这样才是「按下抬起后才执行」，按下后移开再松手可取消。
+      {
+        const int tb = titlebar_button_at(hwnd, static_cast<int>(GET_X_LPARAM(lParam)),
+                                          static_cast<int>(GET_Y_LPARAM(lParam)));
+        if (tb != HTNOWHERE) {
+          g_titlebar_pressed = tb;
+          g_titlebar_hover = tb;
+          SetCapture(hwnd);
+          runtime::invalidate();
+          return 0;
+        }
+        g_titlebar_pressed = HTNOWHERE;
+      }
       // 按下即收起提示：气泡浮在被指控件旁边，按住时留着会挡视线；清掉文案后
       // 在鼠标移出当前目标之前不会重弹（见 clear_hover_tooltip 注释）。
       if (g_ui.hover_tooltip_shown) {
@@ -2273,6 +2322,18 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       return 0;
     }
     case WM_LBUTTONUP: {
+      // 顶栏按钮：仅在松手仍落在按下的同一按钮上时执行。
+      if (g_titlebar_pressed != HTNOWHERE) {
+        const int pressed = g_titlebar_pressed;
+        g_titlebar_pressed = HTNOWHERE;
+        if (GetCapture() == hwnd) ReleaseCapture();
+        const int tb = titlebar_button_at(hwnd, static_cast<int>(GET_X_LPARAM(lParam)),
+                                          static_cast<int>(GET_Y_LPARAM(lParam)));
+        g_titlebar_hover = tb;
+        if (tb == pressed) execute_titlebar_button(hwnd, pressed);
+        runtime::invalidate();
+        return 0;
+      }
       // 拖拽结束：以松手位置为准，释放捕获后再下发（不入队普通命令）
       if (g_drag.active) {
         update_slider_from_cursor(
@@ -2292,6 +2353,10 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CAPTURECHANGED:
       // 捕获被系统/其它窗口抢走（Alt+Tab、被弹窗抢占、拖拽期间窗口失活等）：
       // 必须同步清掉拖拽态，否则下一次 WM_MOUSEMOVE 会继续按旧轨迹改数值。
+      if (g_titlebar_pressed != HTNOWHERE) {
+        g_titlebar_pressed = HTNOWHERE;
+        runtime::invalidate();
+      }
       if (g_drag.active) {
         g_drag = SliderDrag{};
         clear_slider_drag_state(g_ui.display);
