@@ -71,9 +71,10 @@ void draw_arrow(Gdiplus::Graphics* g, const am::Shape& s) {
   const double len = std::sqrt(dx * dx + dy * dy);
   if (len < 1.0) return;
   const double ang = std::atan2(dy, dx);
-  // 箭头长度随线宽增长但有上限：细箭头画 6px 的头会看不清，粗箭头画 40px 又会盖住内容。
-  const double head = std::min(std::max(10.0, s.thickness * 3.0), len * 0.6);
-  const double spread = 0.42;  // 约 24°，比 30° 更「瘦」，在截图上更清楚
+  // 箭头长度：整体放大一档，长箭头的头也要够醒目（用户反馈原来太小）。
+  // 下限 18 保证细线也有明显箭头；随线宽增长（×4.5）；短箭头按总长的一半收，避免头比箭身还长。
+  const double head = std::min(std::max(18.0, s.thickness * 4.5), len * 0.55);
+  const double spread = 0.46;  // 约 26°，比更瘦的箭头填充面积大、更显眼
   const Gdiplus::PointF tip(static_cast<Gdiplus::REAL>(b.x), static_cast<Gdiplus::REAL>(b.y));
   const Gdiplus::PointF left(
       static_cast<Gdiplus::REAL>(b.x - head * std::cos(ang - spread)),
