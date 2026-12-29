@@ -38,6 +38,7 @@ inline constexpr int kMaxPollMs = 5000;
 
 // 「占用前三」的数量：需求原文就是 Top3。
 inline constexpr size_t kTopCount = 3;
+inline constexpr size_t kOverlayRowCount = 6;
 
 // 云端聚合窗口：本地 1s 采样聚合成 1 条/60s（1440 行/天/设备）。
 // 全量上传 1s 原始值是 86400 行/天/设备，写放大两个数量级，不做。
@@ -59,12 +60,23 @@ inline constexpr int kDefaultConfirmSec = 60;
 inline constexpr int kDefaultReleaseSec = 30;
 inline constexpr int kDefaultCooldownSec = 1800;
 
-// 「现在要不要起采样线程」的总判据。
-// 「性能监控页」开关（config.toml metricsEnabled）关掉时一律不采 —— 用户对这两个字的
-// 直觉就是关了就不再采集；只看页面可见的话 set_wanted 照样拉起采样线程，页面读数
-// 还在每拍跳（3.40.x 修的「关了开关还显示各种数据」）。开着时 = 页面可见 || 高温守卫要读数。
-inline bool sampling_wanted(bool metrics_enabled, bool page_visible, bool guard_needs) {
-  return metrics_enabled && (page_visible || guard_needs);
+// 一拍内统一决定本地和云端需求，避免两次独立切换产生短暂的全关或误开。
+// 守卫只用传感器，提示需要完整进程表，页面、悬浮条和云端可以共用 CPU 排名。
+struct SamplingPlan {
+  bool page = false;
+  bool guard = false;
+  bool overlay = false;
+  bool taskbar_tip = false;
+  bool cloud = false;
+
+  bool operator==(const SamplingPlan&) const = default;
+  bool processes() const { return page || overlay || taskbar_tip || cloud; }
+  bool active() const { return guard || processes(); }
+  size_t cpu_count() const { return overlay ? kOverlayRowCount : (page || cloud ? kTopCount : 0); }
+};
+
+inline SamplingPlan sampling_plan(bool metrics_enabled, SamplingPlan consumers) {
+  return metrics_enabled ? consumers : SamplingPlan{};
 }
 
 // 守卫触发后的冷却：防止刚休眠回来又被同一条越线立刻带走。与定时休眠计划撞车时守卫优先。
@@ -191,43 +203,48 @@ enum class SortKey { Cpu, Memory, Gpu };
 //   · 按 Gpu 排序时只保留 gpu_valid 的进程：否则无 NVIDIA/AMD 的机器会排出一串全 0 的
 //     「GPU Top3」，看起来像真的；
 //   · 值相同时按 pid 升序兜底，保证同一秒内两次采样顺序一致（列表不自己抖）。
+inline bool ranks_before(const ProcessUsage& a, const ProcessUsage& b, SortKey key) {
+  const auto value_of = [key](const ProcessUsage& p) {
+    if (key == SortKey::Memory) return p.mem_mb;
+    if (key == SortKey::Gpu) return p.gpu_pct;
+    return p.cpu_pct;
+  };
+  const double av = value_of(a);
+  const double bv = value_of(b);
+  return av != bv ? av > bv : a.pid < b.pid;
+}
+
 inline std::vector<ProcessUsage> top_n(const std::vector<ProcessUsage>& all, size_t n, SortKey key) {
-  std::vector<ProcessUsage> candidates;
+  if (n == 0 || all.empty()) return {};
+  // 只排序指针，最终入榜的进程才复制名称。指针不会离开本函数。
+  std::vector<const ProcessUsage*> candidates;
   candidates.reserve(all.size());
   for (const auto& process : all) {
-    if (process.pid == 0) continue;
-    if (key == SortKey::Gpu && !process.gpu_valid) continue;
-    candidates.push_back(process);
+    if (process.pid == 0 || (key == SortKey::Gpu && !process.gpu_valid)) continue;
+    candidates.push_back(&process);
   }
-  if (n == 0 || candidates.empty()) return {};
-
-  const auto value_of = [key](const ProcessUsage& process) -> double {
-    switch (key) {
-      case SortKey::Memory:
-        return process.mem_mb;
-      case SortKey::Gpu:
-        return process.gpu_pct;
-      case SortKey::Cpu:
-      default:
-        return process.cpu_pct;
-    }
-  };
-  const auto better = [&value_of](const ProcessUsage& a, const ProcessUsage& b) {
-    const double av = value_of(a);
-    const double bv = value_of(b);
-    if (av != bv) return av > bv;
-    return a.pid < b.pid;
-  };
-
-  if (n >= candidates.size()) {
-    std::sort(candidates.begin(), candidates.end(), better);
-    return candidates;
-  }
-  // O(n log k)：进程数上千时比整体排序省，且 Top3 是每秒都要跑的。
+  n = (std::min)(n, candidates.size());
   std::partial_sort(candidates.begin(), candidates.begin() + static_cast<std::ptrdiff_t>(n),
-                    candidates.end(), better);
-  candidates.resize(n);
-  return candidates;
+                    candidates.end(), [key](const auto* a, const auto* b) {
+                      return ranks_before(*a, *b, key);
+                    });
+  std::vector<ProcessUsage> result;
+  result.reserve(n);
+  for (size_t i = 0; i < n; ++i) result.push_back(*candidates[i]);
+  return result;
+}
+
+// 分钟榜按单拍峰值取前三，同一 PID 可多次入榜。已被挤出前三的记录不可能再回榜。
+inline void merge_cpu_peaks(std::vector<ProcessUsage>& peaks, const std::vector<ProcessUsage>& rows) {
+  for (const auto& row : rows) {
+    if (row.pid == 0) continue;
+    const auto pos = std::upper_bound(peaks.begin(), peaks.end(), row, [](const auto& a, const auto& b) {
+      return ranks_before(a, b, SortKey::Cpu);
+    });
+    if (pos == peaks.end() && peaks.size() == kTopCount) continue;
+    peaks.insert(pos, row);
+    if (peaks.size() > kTopCount) peaks.pop_back();
+  }
 }
 
 // ───────────────────────── 阈值与越线判定 ─────────────────────────

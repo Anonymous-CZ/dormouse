@@ -10,6 +10,7 @@
 //   · 去抖：越线即发会让 GPU 温度在阈值附近跳一次就发一封邮件；冷却缺失会打满邮件额度。
 //   · ACPI 可信度：恒定占位值若被当成真温度，高温守卫会用它去驱动「强制休眠」。
 //   · 强杀黑名单：判错一次就是「误杀系统进程」的不可逆事故。
+//   · 采样按需：避免离线空闲仍枚举进程、仅守卫时扫描进程，或隐藏主窗后丢失提示和远控历史。
 //
 // 覆盖点：核心数归一、整机/进程 CPU 口径、Top-N（含空输入与 0/4 号进程）、阈值位掩码、
 //        去抖四边沿与时钟回拨、冷却、ACPI 可信度、云端聚合、格式化、后端名映射、强杀规则。
@@ -164,6 +165,26 @@ void test_top_n_gpu_key() {
       proc(100, "a.exe", 10.0, 100.0, 0.0, false),
   };
   CHECK(top_n(none_valid, 3, SortKey::Gpu).empty(), "全部 gpu_valid=false 时 GPU Top-N 为空");
+}
+
+void test_top_n_overlay_and_cloud() {
+  std::vector<ProcessUsage> all;
+  for (uint32_t pid = 512; pid > 0; --pid) {
+    all.push_back(proc(pid, "long-process-name.exe", pid % 10, 100.0, 10.0, true));
+  }
+  const auto overlay = top_n(all, kOverlayRowCount, SortKey::Cpu);
+  CHECK(overlay.size() == 6 && overlay.front().pid == 9 && overlay.back().pid == 59,
+        "悬浮条保留 CPU 前六，跨截断点同值仍按 PID 排序");
+  CHECK(!overlay.empty() && overlay.front().name == "long-process-name.exe" &&
+            overlay.front().gpu_valid && all.front().pid == 512,
+        "只复制入榜记录时保留完整字段，不移动原进程表");
+  std::vector<ProcessUsage> peaks;
+  merge_cpu_peaks(peaks, overlay);
+  merge_cpu_peaks(peaks, {proc(88, "spike.exe", 90, 100, 0, false),
+                          proc(0, "Idle", 99, 100, 0, false)});
+  merge_cpu_peaks(peaks, {proc(88, "spike.exe", 80, 200, 0, false)});
+  CHECK(peaks.size() == 3 && peaks[0].cpu_pct == 90 && peaks[1].cpu_pct == 80 && peaks[2].pid == 9,
+        "分钟榜保留跨拍峰值和同一 PID 的多次入榜，排除 Idle");
 }
 
 // ───────────────────────── 阈值与守卫判据 ─────────────────────────
@@ -499,11 +520,30 @@ void test_action_and_notify_sec() {
 // 「采集系统性能数据」总开关：关掉后即使页面可见 / 守卫要读数也不能再采样 ——
 // 否则页面读数照样每拍刷新（用户报的「关了还显示各种数据」）。
 void test_sampling_wanted() {
-  CHECK(!sampling_wanted(false, true, true), "总开关关掉 → 页面可见也不采");
-  CHECK(!sampling_wanted(false, false, false), "总开关关掉 → 什么都不采");
-  CHECK(sampling_wanted(true, true, false), "总开关开着 + 页面可见 → 采");
-  CHECK(sampling_wanted(true, false, true), "总开关开着 + 守卫要读数 → 采");
-  CHECK(!sampling_wanted(true, false, false), "总开关开着 + 没人看 → 不采");
+  const auto off = sampling_plan(false, {.page = true, .guard = true, .overlay = true,
+                                         .taskbar_tip = true, .cloud = true});
+  CHECK(!off.active() && !off.processes() && !off.cloud && off.cpu_count() == 0,
+        "总开关关闭时所有消费者都不能拉起采样");
+  CHECK(!sampling_plan(false, {}).active(), "总开关关掉 → 什么都不采");
+  CHECK(!sampling_plan(true, {}).active(), "离线空闲且总开关打开 → 不启动采样");
+  const auto guard = sampling_plan(true, {.guard = true});
+  CHECK(guard.active() && !guard.processes() && guard.cpu_count() == 0 && !guard.cloud,
+        "仅高温守卫时采传感器，跳过进程和云聚合");
+  const auto page = sampling_plan(true, {.page = true});
+  CHECK(page.active() && page.processes() && page.cpu_count() == kTopCount && !page.cloud,
+        "离线页面可见时采进程前三，不开云聚合");
+  const auto overlay = sampling_plan(true, {.overlay = true});
+  CHECK(overlay.active() && overlay.processes() && overlay.cpu_count() == 6 && !overlay.cloud,
+        "主窗口隐藏时悬浮条仍有六行数据");
+  const auto tip = sampling_plan(true, {.taskbar_tip = true});
+  CHECK(tip.active() && tip.processes() && tip.cpu_count() == 0 && !tip.cloud,
+        "任务栏提示单独使用时保留全表，无需计算榜单");
+  const auto cloud = sampling_plan(true, {.cloud = true});
+  CHECK(cloud.active() && cloud.processes() && cloud.cpu_count() == kTopCount && cloud.cloud,
+        "远控单独活跃时仍采 CPU 前三供历史使用");
+  const auto shared = sampling_plan(true, {.page = true, .overlay = true, .cloud = true});
+  CHECK(shared.cpu_count() == 6 && shared.page && shared.cloud,
+        "页面、悬浮条和远控共用一次 CPU 排名");
 }
 
 }  // namespace
@@ -515,6 +555,7 @@ int main() {
   test_top_n_basic();
   test_top_n_tie_break_and_pid_zero();
   test_top_n_gpu_key();
+  test_top_n_overlay_and_cloud();
   test_exceeded_metrics();
   test_describe_guard_metrics();
   test_update_alert_raise_and_clear();

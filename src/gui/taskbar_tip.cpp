@@ -624,9 +624,10 @@ uint32_t match_pid(const std::string& tip_name_utf8) {
   }
   // ② 进程名主干
   const metrics_host::Snapshot snap = metrics_host::snapshot();
+  if (!snap.all_processes) return 0;
   uint32_t best_pid = 0;
   double best_cpu = -1.0;
-  for (const auto& process : snap.all_processes) {
+  for (const auto& process : *snap.all_processes) {
     std::string base = lower_ascii(process.name);
     const std::string suffix = ".exe";
     if (base.size() > suffix.size() &&

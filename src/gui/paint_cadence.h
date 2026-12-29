@@ -20,9 +20,33 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace gui {
 namespace paint_cadence {
+
+// 只复用结构完全相同的主页。计时数字可以原地刷新，撤销按钮、侧栏角标、
+// 警告条和命中区域有任何改变都必须回到整帧路径。
+struct HomeFrame {
+  int width = 0, height = 0;
+  unsigned dpi = 0;
+  uint64_t revision = 0;
+  int program_count = 0;
+  bool warning = false;
+  bool hibernate_allowed = false;
+  bool keeping = false;
+  int keep_minutes = 0;
+  std::string remote_status;
+  bool operator==(const HomeFrame&) const = default;
+};
+
+constexpr bool can_refresh_home(const HomeFrame& previous, const HomeFrame& next, bool overlay) {
+  return !overlay && previous == next;
+}
+
+constexpr bool show_main_meter(bool volume_page, bool enabled) {
+  return volume_page && enabled;
+}
 
 // 逻辑心跳的两档周期（与表头重绘无关）。
 // 活跃档 200ms：前台窗口的常驻节拍（悬浮提示 450ms 延时手感依赖这个节拍），
@@ -53,7 +77,7 @@ struct Inputs {
   bool second_ticker;          // 秒级动态页：主页 / 计划 / 唤醒设置（无亚秒动画）
   bool second_bucket_elapsed;  // 距上次秒级重绘已跨过 1s 秒桶（now_ms/1000 变化）
   // 声音锁表头（分频段实时幅度条）画在哪儿：
-  bool meter_in_main;   // 主窗口正在画（当前页是「显示与音量」且声音锁开着）
+  bool meter_in_main;   // 主窗口正在画（当前页是「音量」且声音锁开着）
   bool meter_in_panel;  // 托盘快捷面板正在画（面板可见且声音锁开着）
 };
 

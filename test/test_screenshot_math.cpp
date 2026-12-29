@@ -6,15 +6,19 @@
 // 工具栏锚定（上/下/内侧回退）、放大镜取样矩形、文案格式化、虚屏联合矩形与脏矩形合并、
 // 候选链悬停跟随（3.35.6 的「指向即选」与滚轮守卫语义）、长截图缩略图滚动条的行↔像素
 // 映射与跳转状态机（3.35.8：stall 复位、lost 不误判停手、每拍刻度数）。
+// DXGI 设备只在连续截图间复用，防止探测一次就常驻，或心跳误回收正在使用的设备。
 //
 // 写法约定与 test_hotkey_math.cpp 一致：带聚合初始化的断言要再加一层括号
 // （预处理器不把花括号当分组符，逗号会被当成宏参数分隔符）。
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "gui/screenshot_math.h"
+#include "screenshot/device_cache_lifetime.h"
 
 namespace {
 
@@ -47,6 +51,45 @@ namespace sm = gui::screenshot_math;
 using sm::Handle;
 using sm::PointI;
 using sm::RectI;
+
+void test_device_cache_lifetime() {
+  screenshot::dxgi::DeviceCacheLifetime cache;
+  auto heartbeat_can_release = [&](std::uint64_t now) {
+    bool expired = true;
+    std::jthread heartbeat([&] { expired = cache.try_expire(now).owns_lock(); });
+    heartbeat.join();
+    return expired;
+  };
+  CHECK(!cache.try_expire(99999), "未使用 DXGI 时心跳不触发清理");
+  {
+    auto use = cache.acquire();
+    cache.mark_idle(0);
+  }
+  CHECK(!cache.try_expire(29999), "探测后不足 30 秒仍复用设备");
+  {
+    auto use = cache.acquire();
+    CHECK(!heartbeat_can_release(60000), "跨过原期限的抓屏不会被另一个线程回收");
+    cache.mark_idle(61000);
+    CHECK(!heartbeat_can_release(91000), "期限已到但设备锁仍被占用时跳过本拍");
+  }
+  CHECK(!cache.try_expire(30000), "迟到的旧心跳不会误回收新缓存");
+  CHECK(!cache.try_expire(90999), "连续抓屏从最后一次完成重新计时");
+  CHECK(cache.try_expire(91000).owns_lock(), "空闲满 30 秒可独占回收设备");
+  CHECK(!cache.try_expire(92000), "重复心跳不重复释放");
+  {
+    auto use = cache.acquire();
+    cache.mark_idle(93000);
+  }
+  {
+    auto shutdown = cache.acquire();
+  }
+  CHECK(!cache.try_expire(123000), "退出清理后没有挂起的回收");
+  {
+    auto use = cache.acquire();
+    cache.mark_idle(124000);
+  }
+  CHECK(cache.try_expire(160000).owns_lock(), "重新创建后可在晚到的心跳上释放");
+}
 
 // ───────────────────────── 选区规范化 / 夹紧 ─────────────────────────
 
@@ -322,6 +365,7 @@ void test_jump_state() {
 }  // namespace
 
 int main() {
+  test_device_cache_lifetime();
   test_normalize();
   test_clamp();
   test_contains();

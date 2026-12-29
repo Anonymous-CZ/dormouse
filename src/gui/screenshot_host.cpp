@@ -406,6 +406,8 @@ void probe_dxgi(UiState& st) {
   runtime::invalidate();
 }
 
+void release_idle_resources() { screenshot::dxgi::release_if_idle(); }
+
 void shutdown() {
   g_start = ScrollStart{};  // 已投递但还没处理的长截图请求一并作废
   // 长截图会话窗口也在用 GDI+（画边框 / 提示条），必须赶在 GdiplusShutdown 之前关掉。

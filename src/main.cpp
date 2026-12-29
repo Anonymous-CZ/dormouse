@@ -9,7 +9,6 @@
 // 双击启动不再弹出控制台黑框。代价是进程默认没有 stdout/stderr，所以凡是需要
 // 文本输出的路径（--help / --version / 参数错误）先调 ensure_console()
 // 追加一个控制台，再把 CRT 的 stdout/stderr 重新指向 CONOUT$。
-#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -448,17 +447,12 @@ int run_cli(int argc, char** argv) {
 
   scheduler::SchedulerApp app("", "");
 
-  // 调度线程（唯一常驻工作线程，500ms 一拍）。
-  //
-  // 改为可停止 + 退出前 join：原先 detach() 之后再用 std::exit() 收尾，本线程会在 CRT
-  // 静态析构期间继续 tick() / sleep_for()，属未定义行为（退出码同样可能变成 0xC0000005）。
-  // sleep 切成 5×100ms 分段，保证停止信号 100ms 内被响应。
+  // 即使没有计划也先 tick 一次，清理残留 RTC 任务。退出时先停止并 join，
+  // 避免后台线程在 app 或 CRT 静态对象析构后继续运行。
   std::jthread scheduler_thread([&app](std::stop_token stop_token) {
     while (!stop_token.stop_requested()) {
       app.tick();
-      for (int i = 0; i < 5 && !stop_token.stop_requested(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      }
+      if (!app.wait_for_next_tick(stop_token)) break;
     }
   });
   const auto stop_scheduler = [&]() {
@@ -532,4 +526,3 @@ int main(int argc, char** argv) {
   return run_cli(argc, argv);
 }
 #endif
-

@@ -43,6 +43,9 @@ void toggle_pins();
 // **只允许在页面进场 / 用户点「重新探测」时调用**，不要在绘制帧里调。
 void probe_dxgi(UiState& st);
 
+// 复用主窗口每秒心跳，托盘隐藏时也能回收空闲设备。不会关闭贴图或改动剪贴板。
+void release_idle_resources();
+
 // 退出清理：关闭覆盖层与全部贴图窗口。必须在 GdiplusShutdown 之前调用。
 void shutdown();
 

@@ -13,6 +13,7 @@
 #include "scheduler.h"
 
 #include <algorithm>
+#include <chrono>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -291,6 +292,7 @@ Schedule SchedulerApp::create_schedule(Action action, int64_t due_at_ms, std::st
   }
   schedules_.push_back(schedule);
   ++revision_;
+  notify_new_schedule_locked(now);
   return schedule;
 }
 
@@ -649,6 +651,7 @@ SchedulerApp::RestoreResult SchedulerApp::restore_plans(std::vector<Schedule> pl
     schedules_.push_back(p);
     if (handle != 0) wakes_.push_back(WakeTimer{handle, p.due_at_ms, p.id});
     ++revision_;
+    if (p.status == Status::Scheduled || p.status == Status::Armed) notify_new_schedule_locked(now);
   }
   return res;
 }
@@ -701,8 +704,9 @@ bool SchedulerApp::keep_awake_active() {
 }
 
 void SchedulerApp::request_end_keep_awake() {
-  // 只置标志：落地在 tick 里、由调度线程完成（理由见头文件）。
-  end_keep_awake_requested_.store(true, std::memory_order_relaxed);
+  std::lock_guard lock(mutex_);
+  end_keep_awake_requested_ = true;
+  tick_cv_.notify_one();
 }
 
 bool SchedulerApp::end_keep_awake_and_wait(int64_t timeout_ms) {
@@ -728,14 +732,45 @@ std::vector<Notice> SchedulerApp::take_notices() {
   return out;
 }
 
+void SchedulerApp::notify_new_schedule_locked(int64_t now) {
+  // 从第一条新工作开始计时，既排除主动空闲，也能识别布防后抢在下一拍之前发生的休眠。
+  if (last_tick_ms_ == 0) last_tick_ms_ = now;
+  tick_cv_.notify_one();
+}
+
+bool SchedulerApp::wait_for_next_tick(std::stop_token stop) {
+  std::unique_lock lock(mutex_);
+  // 到期、撤销之后还可能要回收句柄、注销 RTC 任务或撤下保持清醒请求。
+  // 只要还有工作，就保留原来的 500ms 上限，及时观察系统校时、睡眠恢复和设置变化。
+  const auto has_work = [this] {
+    return end_keep_awake_requested_ || keep_awake_.active || !wakes_.empty() ||
+           !rtc_armed_.empty() ||
+           std::any_of(schedules_.rbegin(), schedules_.rend(), [](const Schedule& s) {
+             return s.status == Status::Scheduled || s.status == Status::Armed;
+           });
+  };
+  if (has_work()) {
+    tick_cv_.wait_for(lock, stop, std::chrono::milliseconds(500),
+                      [this] { return end_keep_awake_requested_; });
+  } else {
+    // 主动空闲的时间不属于机器被冻结的空档。
+    last_tick_ms_ = 0;
+    tick_cv_.wait(lock, stop, has_work);
+  }
+  return !stop.stop_requested();
+}
+
 void SchedulerApp::tick() {
   const int64_t now = power::now_epoch_ms();
 
   // 上一拍到这一拍之间的空档：远大于拍间隔就说明进程被冻结过（机器睡着 / 休眠）。
   // 「到点那一刻是否落在空档里」= 到点时机器在不在睡 —— 这是判定「闹钟响过」到底
   // 算不算「真的醒过来了」的唯一依据（见 wake_outcome.h）。
-  const int64_t prev_tick = last_tick_ms_;
-  last_tick_ms_ = now;
+  int64_t prev_tick;
+  {
+    std::lock_guard lock(mutex_);
+    prev_tick = std::exchange(last_tick_ms_, now);
+  }
 
   // 0) 冻结判定：两拍之间进程被冻结过 = 机器睡着 / 休眠过。到期那一刻落在空档里的
   //    唤醒计划，在这一拍（≈ 机器真正醒来的时刻）判定这一次到底算不算成功：
@@ -823,14 +858,13 @@ void SchedulerApp::tick() {
   //
   //   撤请求必须由本线程做：SetThreadExecutionState 是按线程生效的，
   //   ES_SYSTEM_REQUIRED 挂在调度线程上，别的线程清不掉它（见 request_end_keep_awake）。
-  if (end_keep_awake_requested_.exchange(false, std::memory_order_relaxed)) {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      keep_awake_ = wake_keepawake::Window{};
-    }
-    // set_keep_awake 自身幂等（已是 off 时不动内核），因此这里不必先判断窗口是否活跃。
-    power::set_keep_awake(false);
+  bool end_requested = false;
+  {
+    std::lock_guard lock(mutex_);
+    end_requested = std::exchange(end_keep_awake_requested_, false);
+    if (end_requested) keep_awake_ = wake_keepawake::Window{};
   }
+  if (end_requested) power::set_keep_awake(false);
 
   // 0.5) 唤醒定时器的补位与重复日程续排。三类条目会走到这里：
   //      · 没有定时器、到期时刻还在未来 → 补位重试（进程重启恢复 / 上一次布防失败）；

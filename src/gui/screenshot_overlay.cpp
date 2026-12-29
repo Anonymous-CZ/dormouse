@@ -122,6 +122,7 @@ struct State {
   // 后备缓冲
   HDC mem_dc = nullptr;
   HBITMAP mem_bmp = nullptr;
+  HGDIOBJ mem_old = nullptr;
   int mem_w = 0;
   int mem_h = 0;
 
@@ -943,25 +944,32 @@ void render(Gdiplus::Graphics& gfx) {
   draw_toast(gfx);
 }
 
-void ensure_backbuffer(HDC hdc, int w, int h) {
-  if (g.mem_dc != nullptr && w <= g.mem_w && h <= g.mem_h) return;
+void release_backbuffer() {
+  // 换回 DC 最初的位图。重新选入 mem_bmp 再 DeleteObject 仍然会删到选中对象。
   if (g.mem_dc != nullptr) {
-    if (g.mem_bmp != nullptr) ::DeleteObject(::SelectObject(g.mem_dc, g.mem_bmp));
+    if (g.mem_old != nullptr) ::SelectObject(g.mem_dc, g.mem_old);
     ::DeleteDC(g.mem_dc);
     g.mem_dc = nullptr;
-    g.mem_bmp = nullptr;
   }
+  if (g.mem_bmp != nullptr) ::DeleteObject(g.mem_bmp);
+  g.mem_bmp = nullptr;
+  g.mem_old = nullptr;
+  g.mem_w = 0;
+  g.mem_h = 0;
+}
+
+void ensure_backbuffer(HDC hdc, int w, int h) {
+  if (g.mem_dc != nullptr && w <= g.mem_w && h <= g.mem_h) return;
+  release_backbuffer();
   g.mem_dc = ::CreateCompatibleDC(hdc);
-  if (g.mem_dc != nullptr) g.mem_bmp = ::CreateCompatibleBitmap(hdc, w, h);
-  if (g.mem_dc == nullptr || g.mem_bmp == nullptr) {
-    if (g.mem_dc != nullptr) {
-      ::DeleteDC(g.mem_dc);
-      g.mem_dc = nullptr;
-    }
-    g.mem_bmp = nullptr;
+  if (g.mem_dc == nullptr) return;
+  g.mem_bmp = ::CreateCompatibleBitmap(hdc, w, h);
+  const auto old = g.mem_bmp != nullptr ? ::SelectObject(g.mem_dc, g.mem_bmp) : nullptr;
+  if (old == nullptr || old == HGDI_ERROR) {
+    release_backbuffer();
     return;
   }
-  ::SelectObject(g.mem_dc, g.mem_bmp);
+  g.mem_old = old;
   g.mem_w = w;
   g.mem_h = h;
 }
@@ -2270,19 +2278,15 @@ void release_resources() {
     g.edit = nullptr;
     ::DestroyWindow(edit);
   }
-  if (g.mem_dc != nullptr) {
-    if (g.mem_bmp != nullptr) ::DeleteObject(::SelectObject(g.mem_dc, g.mem_bmp));
-    ::DeleteDC(g.mem_dc);
-    g.mem_dc = nullptr;
-  }
-  g.mem_bmp = nullptr;
-  g.mem_w = 0;
-  g.mem_h = 0;
+  release_backbuffer();
   g.daemon.stop();
   screenshot::free_snapshot(g.snap);
   g.active = false;
   g.editing = false;
   g.drawing = false;
+  g.draft = am::Shape{};
+  g.shape_base = am::Shape{};
+  g.moving_sel = false;
   g.dragging_sel = false;
   g.drag_handle = sm::Handle::None;
   g.dragging_shape = -1;

@@ -52,7 +52,77 @@ void draw_preset_button(FrameContext& fc, const RectF& rect, const char* text, C
   draw_command_button(fc, b, cmd);
 }
 
+constexpr float kWarningStep = 56;
+constexpr float kPresetStep = 140;
+constexpr float kKeepStep = 152;
+
+void draw_wake_status(FrameContext& fc, float y, int64_t now) {
+  const auto& l = fc.layout();
+  const auto wake = fc.wake();
+  const int armed = fc.armed_wake_count();
+  std::string status = "未布防";
+  if (armed > 0 && wake) {
+    const int64_t remain = wake->first > now ? wake->first - now : 0;
+    status = "已布防 " + std::to_string(armed) + " 条 · 剩余 " + fmt_countdown(remain / 1000);
+  }
+  draw_text(fc.gfx(), status, l.x + l.w - 20 - measure_text(status, 5), y + 18, 5,
+            armed > 0 && wake ? fc.palette().accent : fc.palette().text_tertiary);
+}
+
+void draw_hibernate_status(FrameContext& fc, float y, const home_status::Pending& pending) {
+  const auto& l = fc.layout();
+  const std::string status = home_status::hibernate_status_text(pending);
+  draw_text(fc.gfx(), status, l.x + l.w - 20 - measure_text(status, 5), y + 18, 5,
+            pending.count > 0 ? fc.palette().accent : fc.palette().text_tertiary);
+}
+
+void draw_keep_status(FrameContext& fc, float y, int remain) {
+  draw_text(fc.gfx(), "保持中 · 剩余 " + fmt_countdown(remain), fc.layout().x + 20, y + 100,
+            5, fc.palette().accent, true, 30);
+}
+
+void draw_clock(FrameContext& fc, float y, int64_t now) {
+  draw_text(fc.gfx(), "本机时间  " + timeutil::fmt_local(now, power::local_offset_ms()),
+            fc.layout().x + 20, y + 44, 0, fc.palette().text_secondary);
+}
+
 }  // namespace
+
+RectF refresh_home_times(FrameContext& fc) {
+  const auto& l = fc.layout();
+  const auto now = now_ms();
+  const bool warning = !fc.hibernate_allowed() && !fc.state().dismiss_hibernate_warn;
+  const float wake_y = l.y + (warning ? kWarningStep : 0);
+  const float hib_y = wake_y + kPresetStep;
+  const float keep_y = hib_y + kPresetStep;
+  const float info_y = keep_y + kKeepStep;
+  // 两套主题的卡片内部都是实色。仅擦除数字所在行，避开圆角、描边和下一行按钮。
+  const auto clear = [&](const RectF& r) { fill_rect(fc.gfx(), r, fc.palette().surface_card); };
+  float top = info_y + 42;
+  float right = l.x + l.w / 2;
+  clear(RectF(l.x + 16, top, l.w / 2 - 16, 23));
+  draw_clock(fc, info_y, now);
+  if (const int remain = fc.keep_awake_remaining_sec(); remain > 0) {
+    top = keep_y + 99;
+    clear(RectF(l.x + 16, top, l.w / 2 - 16, 32));
+    draw_keep_status(fc, keep_y, remain);
+  }
+  const auto clear_header = [&](float y) {
+    top = y + 14;
+    right = l.x + l.w - 12;
+    clear(RectF(l.x + 140, top, l.w - 152, 26));
+  };
+  const auto pending = home_status::pending_hibernate(fc.schedules(), now);
+  if (pending.count > 0) {
+    clear_header(hib_y);
+    draw_hibernate_status(fc, hib_y, pending);
+  }
+  if (fc.wake()) {
+    clear_header(wake_y);
+    draw_wake_status(fc, wake_y, now);
+  }
+  return RectF(l.x + 12, top - 2, right - l.x - 10, info_y + 69 - top);
+}
 
 void draw_page_home(FrameContext& fc) {
   const Palette& p = fc.palette();
@@ -76,7 +146,7 @@ void draw_page_home(FrameContext& fc) {
     bar.close_hover = (fc.hover_id() == CMD_DISMISS_HIB_WARN);
     fc.register_hit(bar.close_rect, CMD_DISMISS_HIB_WARN);
     draw_info_bar(gfx, bar);
-    y += 56;
+    y += kWarningStep;
   }
 
   // ── 快捷唤醒 ──
@@ -88,17 +158,7 @@ void draw_page_home(FrameContext& fc) {
 
     const auto wake = fc.wake();
     const int armed = fc.armed_wake_count();
-    std::string status;
-    Color status_color = p.text_tertiary;
-    if (armed > 0 && wake) {
-      int64_t remain = wake->first - now;
-      if (remain < 0) remain = 0;
-      status = "已布防 " + std::to_string(armed) + " 条 · 剩余 " + fmt_countdown(remain / 1000);
-      status_color = p.accent;
-    } else {
-      status = "未布防";
-    }
-    draw_text(gfx, status, l.x + w - 20 - measure_text(status, 5), y + 18, 5, status_color);
+    draw_wake_status(fc, y, now);
 
     for (int i = 0; i < home_presets::kPresetCount; ++i) {
       const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 44, preset_w,
@@ -122,7 +182,7 @@ void draw_page_home(FrameContext& fc) {
       draw_command_button(fc, disarm, CMD_HOME_WAKE_DISARM);
     }
   }
-  y += 140;
+  y += kPresetStep;
 
   // ── 快捷休眠 ──
   // 六个分钟档位并排；「立即休眠」在左下（旧的「立即睡眠」按钮与倒计时提示已移除）。
@@ -131,9 +191,7 @@ void draw_page_home(FrameContext& fc) {
     draw_card(gfx, RectF(l.x, y, w, 132));
     draw_text(gfx, "快捷休眠", l.x + 20, y + 14, 2, p.text_primary);
     const auto pending = home_status::pending_hibernate(fc.schedules(), now);
-    const std::string status = home_status::hibernate_status_text(pending);
-    draw_text(gfx, status, l.x + w - 20 - measure_text(status, 5), y + 18, 5,
-              pending.count > 0 ? p.accent : p.text_tertiary);
+    draw_hibernate_status(fc, y, pending);
     for (int i = 0; i < home_presets::kPresetCount; ++i) {
       const RectF r(l.x + 20 + static_cast<float>(i) * (preset_w + kPresetGap), y + 44, preset_w,
                     32);
@@ -156,7 +214,7 @@ void draw_page_home(FrameContext& fc) {
       draw_command_button(fc, disarm, CMD_HOME_HIB_DISARM);
     }
   }
-  y += 140;
+  y += kPresetStep;
 
   // ── 唤醒后保持电脑不休眠（快捷配置） ──
   // 与「唤醒页 → 唤醒后保持清醒」是同一条生效值（wake_keepawake::default_minutes）：
@@ -184,8 +242,7 @@ void draw_page_home(FrameContext& fc) {
     }
 
     if (keep_remain > 0) {
-      const std::string status = "保持中 · 剩余 " + fmt_countdown(keep_remain);
-      draw_text(gfx, status, l.x + 20, y + 100, 5, p.accent, true, 30);
+      draw_keep_status(fc, y, keep_remain);
       Button disarm;
       disarm.text = "撤销保持";
       disarm.style = BtnStyle::Standard;
@@ -196,13 +253,12 @@ void draw_page_home(FrameContext& fc) {
       draw_text(gfx, "未保持", l.x + 20, y + 100, 5, p.text_tertiary, true, 30);
     }
   }
-  y += 152;
+  y += kKeepStep;
 
   // ── 系统信息 ──
   draw_card(gfx, RectF(l.x, y, w, 110));
   draw_text(gfx, "系统信息", l.x + 20, y + 14, 2, p.text_primary);
-  draw_text(gfx, "本机时间  " + timeutil::fmt_local(now, power::local_offset_ms()),
-            l.x + 20, y + 44, 0, p.text_secondary);
+  draw_clock(fc, y, now);
   draw_text(gfx, "休眠功能  " + std::string(fc.hibernate_allowed() ? "已启用"
                                                                   : "未启用（退化为睡眠）"),
             l.x + 20, y + 66, 0, p.text_secondary);

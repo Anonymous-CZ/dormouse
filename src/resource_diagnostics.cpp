@@ -8,9 +8,11 @@
 #include <tlhelp32.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <mutex>
+#include <stop_token>
 #include <string>
 #include <thread>
 
@@ -101,23 +103,19 @@ struct Sampler::Impl {
   explicit Impl(int interval_sec) : interval_sec(std::max(1, interval_sec)) {
     path = config_store::data_file_path(L"resource_diagnostics.csv");
     if (!path.empty()) append_header_if_needed(path);
-    worker = std::thread([this] { run(); });
+    worker = std::jthread([this](std::stop_token stop) { run(stop); });
   }
 
-  ~Impl() {
-    stopping.store(true, std::memory_order_release);
-    if (worker.joinable()) worker.join();
-  }
-
-  void run() {
+  void run(std::stop_token stop) {
     FILETIME previous_kernel{}, previous_user{};
     if (!process_times(previous_kernel, previous_user)) return;
     const auto started = std::chrono::steady_clock::now();
-    while (!stopping.load(std::memory_order_acquire)) {
-      for (int i = 0; i < interval_sec * 10 && !stopping.load(std::memory_order_acquire); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      }
-      if (stopping.load(std::memory_order_acquire)) break;
+    std::condition_variable_any cv;
+    std::mutex mutex;
+    std::unique_lock lock(mutex);
+    while (!stop.stop_requested()) {
+      cv.wait_for(lock, stop, std::chrono::seconds(interval_sec), [] { return false; });
+      if (stop.stop_requested()) break;
       const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                                std::chrono::steady_clock::now() - started)
                                .count();
@@ -128,8 +126,8 @@ struct Sampler::Impl {
 
   int interval_sec = 5;
   std::wstring path;
-  std::atomic<bool> stopping{false};
-  std::thread worker;
+  // 最后声明，析构时先请求停止并 join，再释放采样路径。
+  std::jthread worker;
 };
 
 Sampler::Sampler(int interval_sec) : impl_(std::make_unique<Impl>(interval_sec)) {}

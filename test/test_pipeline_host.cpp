@@ -1,5 +1,7 @@
 // 防止后台执行器吞掉完成消息、同一流水线重复入队、长延迟阻挡其它流水线或退出。
+// 流水线可反复关闭声音锁。关闭后不应定时发布空快照，退出也不能卡在等待开关的线程上。
 #include "gui/pipeline_host.h"
+#include "sound_lock.h"
 
 #include <chrono>
 #include <cstdio>
@@ -7,7 +9,9 @@
 
 using namespace automation_pipeline;
 using namespace gui::pipeline_host;
-using namespace std::chrono;
+using std::chrono::milliseconds;
+using std::chrono::seconds;
+using std::chrono::steady_clock;
 
 namespace {
 int g_fail = 0;
@@ -37,9 +41,30 @@ bool wait_result(HWND hwnd, UINT msg, const std::string& id, Result& out) {
   }
   return false;
 }
+
+void check_disabled_sound_lock() {
+  // 全程关闭，不打开音频设备、不改会话音量。
+  sound_lock::set_enabled(false);
+  sound_lock::start();
+  sound_lock::Levels first, last;
+  const auto deadline = steady_clock::now() + seconds(3);
+  while (steady_clock::now() < deadline && !sound_lock::take_levels(first)) {
+    std::this_thread::sleep_for(milliseconds(10));
+  }
+  CHECK(first.seq != 0 && first.silent && sound_lock::running(), "disabled sound lock ready");
+  sound_lock::set_enabled(false);
+  std::this_thread::sleep_for(milliseconds(450));
+  CHECK(sound_lock::take_levels(last) && last.seq == first.seq, "disabled sound lock stays idle");
+  sound_lock::stop();
+  CHECK(!sound_lock::running(), "stop wakes disabled sound lock");
+  sound_lock::start();
+  sound_lock::stop();
+  CHECK(!sound_lock::running(), "stop during sound lock startup");
+}
 }
 
 int main() {
+  check_disabled_sound_lock();
   const UINT msg = WM_APP + 123;
   HWND hwnd = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
                              nullptr, GetModuleHandleW(nullptr), nullptr);

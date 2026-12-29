@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <stop_token>
 #include <string>
@@ -183,7 +184,8 @@ std::atomic<uint32_t> g_level_over_mask{0};
 std::atomic<float> g_level_atten_db{0.0f};
 
 std::atomic<bool> g_running{false};
-std::atomic<HANDLE> g_wake_event{nullptr};
+// set_enabled 在 SetEvent 返回前保留句柄所有权，避免工作线程同时退出、关闭并复用句柄。
+std::atomic<std::shared_ptr<void>> g_wake_event;
 std::mutex g_thread_mutex;
 std::jthread g_thread;
 
@@ -1181,29 +1183,35 @@ void Engine::publish_zero() {
 void Engine::run(std::stop_token stop_token) {
   stop_token_ = std::move(stop_token);
   ScopedCom com;
-  wake_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-  g_wake_event.store(wake_event_);
-
-  if (!com.usable() || wake_event_ == nullptr) {
+  if (!com.usable()) {
     set_reason("音频子系统不可用（COM 初始化失败）");
     publish_zero();
-    if (wake_event_ != nullptr) {
-      CloseHandle(wake_event_);
-      wake_event_ = nullptr;
-      g_wake_event.store(nullptr);
-    }
     g_running.store(false);
     return;
   }
+  wake_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (!wake_event_) {
+    const DWORD error = GetLastError();
+    set_reason("无法创建音频唤醒事件，请重启程序重试（错误码 " + std::to_string(error) + "）");
+    publish_zero();
+    g_running.store(false);
+    return;
+  }
+  const std::shared_ptr<void> wake(wake_event_, CloseHandle);
+  g_wake_event.store(wake);
+  // 包括 jthread 析构和注册前已请求停止的情形。回调先于 wake 析构，不取线程管理锁。
+  std::stop_callback on_stop(stop_token_, [this] { SetEvent(wake_event_); });
 
   while (!stop_token_.stop_requested()) {
     if (!g_enabled.load()) {
       // 关闭态：不采集、不压制。之前压过的一律写回基准值后再释放采集，
       // 免得「关掉声音锁」之后系统里还留着一堆半音量的会话。
-      if (capture_open_) restore_and_close();
-      else clear_reason();
-      publish_zero();
-      wait_event(kEventWaitMs);  // 开关变化会由 set_enabled 的 SetEvent 立刻唤醒
+      if (!restore_and_close()) {
+        clear_reason();
+        publish_zero();
+      }
+      // 只等开关或停止。自动复位事件保留检查开关至进入等待之间到达的信号，不能 ResetEvent。
+      WaitForSingleObject(wake_event_, INFINITE);
       continue;
     }
 
@@ -1249,10 +1257,6 @@ void Engine::run(std::stop_token stop_token) {
   }
 
   restore_and_close();
-  if (wake_event_ != nullptr) {
-    CloseHandle(wake_event_);
-    wake_event_ = nullptr;
-  }
   g_wake_event.store(nullptr);
   g_running.store(false);
 }
@@ -1281,7 +1285,6 @@ void stop() {
   std::lock_guard<std::mutex> lock(g_thread_mutex);
   if (!g_running.load() && !g_thread.joinable()) return;
   if (g_thread.joinable()) g_thread.request_stop();
-  if (const HANDLE event = g_wake_event.load()) SetEvent(event);
   if (g_thread.joinable()) g_thread.join();
   g_running.store(false);
 }
@@ -1321,9 +1324,9 @@ bool take_levels(Levels& out) {
 }
 
 void set_enabled(bool on) {
-  g_enabled.store(on);
-  // 立刻唤醒音频线程：开关要在下一次等待的超时（最多 200ms）之前生效。
-  if (const HANDLE event = g_wake_event.load()) SetEvent(event);
+  if (g_enabled.exchange(on) == on) return;
+  // 事件发布在工作线程首次读开关之前。尚未发布时，首次读取就会看到新状态。
+  if (const auto event = g_wake_event.load()) SetEvent(event.get());
 }
 
 bool enabled() { return g_enabled.load(); }

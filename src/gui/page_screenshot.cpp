@@ -317,14 +317,11 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
     row.slots = {kShotSlotBackendDxgi, kShotSlotBackendGdi, kShotSlotBackendAuto};
     row.selected = sc.backend == "gdi" ? 1 : (sc.backend == "dxgi" ? 0 : 2);
     row.items = {"极速（DXGI）", "省内存（GDI）", "自动"};
-    draw_option_row(fc, row, l_x + 16, y, l_w - 32,
-                    "极速：直接读显卡画面，常驻约 50MB 显存；省内存：不占额外显存，"
-                    "多屏高分辨率时会慢几倍");
+    constexpr auto kBackendHint = "极速模式空闲 30 秒后释放显卡设备缓存。省内存模式在多屏高分辨率下较慢。";
+    draw_option_row(fc, row, l_x + 16, y, l_w - 32, kBackendHint);
     y += 48;
     // 代价说明（照 sniplite 的原文口径）：两档的取舍必须写在用户**点之前**能看到的位置。
-    draw_text(gfx, "极速：直接读取显卡画面，常驻约 50MB 驱动内存；省内存：不占额外内存，"
-                   "多屏高分辨率时会慢几倍",
-              l_x + 16, y, 5, p.text_tertiary);
+    draw_text(gfx, kBackendHint, l_x + 16, y, 5, p.text_tertiary);
     y += 20;
 
     // 诊断两行：实际后端与耗时、回退真因。**真因必须原文展示** —— 这正是

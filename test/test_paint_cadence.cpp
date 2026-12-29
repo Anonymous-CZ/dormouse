@@ -2,7 +2,7 @@
 // 覆盖点：隐藏/最小化不重绘、亚秒内容优先级最高（含后台/隐藏时心跳仍回活跃档）、
 //         后台可见降空闲档且秒级页跨秒才重绘、前台秒级页跨秒重绘但周期保持活跃档、
 //         静态页不重绘、声音锁表头**独立定时器**的档位与开关条件（含「表头不得把逻辑
-//         心跳一起提上来」这条省电契约）、各档周期常量。
+//         心跳一起提上来」这条省电契约）、各档周期常量。缓存复用不能留下过期按钮和提示。
 #include <cstdio>
 
 #include "gui/paint_cadence.h"
@@ -149,6 +149,31 @@ void test_sound_lock_meter_cadence() {
   CHECK(!off.repaint, "没有表头时前台静态页不重绘");
 }
 
+void test_home_refresh() {
+  using namespace gui::paint_cadence;
+  HomeFrame frame{};
+  CHECK(can_refresh_home(frame, frame, false), "主页结构稳定时只更新时钟");
+  CHECK(!can_refresh_home(frame, frame, true), "对话框和提示必须整帧绘制");
+  auto next = frame;
+  ++next.revision;
+  CHECK(!can_refresh_home(frame, next, false), "计划改变后刷新侧栏与按钮");
+  next = frame;
+  next.keeping = true;
+  CHECK(!can_refresh_home(frame, next, false), "保持清醒开始或结束时重建命中表");
+  next = frame;
+  next.warning = true;
+  CHECK(!can_refresh_home(frame, next, false), "休眠警告改变卡片坐标");
+  next = frame;
+  ++next.program_count;
+  CHECK(!can_refresh_home(frame, next, false), "软件计划角标不能滞后");
+  next = frame;
+  ++next.width;
+  CHECK(!can_refresh_home(frame, next, false), "缩放后旧缓存不可复用");
+  CHECK(!show_main_meter(false, true), "单独显示页不再刷新音量表头");
+  CHECK(show_main_meter(true, true), "音量页继续刷新声音锁");
+  CHECK(!show_main_meter(true, false), "声音锁关闭时不刷新");
+}
+
 // 周期常量是契约的一部分：改了任何一档都会直接改变省电效果与交互精度。
 void test_interval_constants() {
   CHECK(kActiveIntervalMs == 200, "活跃档为 200ms");
@@ -168,6 +193,7 @@ int main() {
   test_foreground_second_ticker_repaints_on_bucket_only();
   test_foreground_static_page();
   test_sound_lock_meter_cadence();
+  test_home_refresh();
   test_interval_constants();
   if (g_fail == 0) {
     std::printf("\n全部重绘节拍测试通过\n");

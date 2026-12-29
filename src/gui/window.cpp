@@ -106,6 +106,8 @@ HBITMAP g_mem_bmp = nullptr;
 // 此前每次窗口缩放都会因此泄漏一个 GDI 位图对象。
 HBITMAP g_mem_bmp_old = nullptr;
 SIZE g_mem_size{0, 0};
+std::optional<paint_cadence::HomeFrame> g_home_frame;
+RECT g_ready_region{};  // 时间文字已更新到后备位图，只待 WM_PAINT 搬运
 
 // 自绘顶栏图标的像素缓存。
 //
@@ -131,6 +133,8 @@ int g_titlebar_hover = HTNOWHERE;
 bool g_titlebar_tracking = false;
 
 void release_backbuffer() {
+  g_home_frame.reset();
+  g_ready_region = {};
   if (g_mem_dc && g_mem_bmp_old) SelectObject(g_mem_dc, g_mem_bmp_old);
   if (g_mem_bmp) {
     DeleteObject(g_mem_bmp);
@@ -336,6 +340,7 @@ void draw_titlebar(Gdiplus::Graphics& g, float client_w_logical) {
 
 UiState g_ui;
 scheduler::SchedulerApp* g_app = nullptr;
+bool g_debug_tip_forced = false;
 
 // 命中表：on_paint 每帧清空重建，鼠标事件在两帧之间查询（与绘制顺序互为契约，
 // 见 frame_context.h 的 HitRegistry 注释）。
@@ -438,35 +443,38 @@ bool drag_row_value(Cmd id, float logical_x, int& row_out, int& value_out) {
   return false;
 }
 
-// 按当前鼠标位置更新拖拽中的滑块数值（含越界钳制）。
-void update_slider_from_cursor(float logical_x) {
-  if (!g_drag.active) return;
+// 返回是否需要重画。高分屏上多个相邻像素对应同一档，跳过重复写入和整窗刷新。
+bool update_slider_from_cursor(float logical_x) {
+  if (!g_drag.active) return false;
   // 拖拽过程中弹出对话框：立刻放弃拖拽，不要绕过模态屏蔽。
   if (g_ui.dialog.is_open()) {
     if (g_drag.hwnd && GetCapture() == g_drag.hwnd) ReleaseCapture();
     g_drag = SliderDrag{};
     clear_slider_drag_state(g_ui.display);
-    return;
+    return true;
   }
   auto& dp = g_ui.display;
   if (g_drag.id == CMD_DISPLAY_VOL_SLIDER) {
-    dp.volume = static_cast<int>(
+    const int volume = static_cast<int>(
         slider_math::value_from_x(logical_x, dp.volume_track.x, dp.volume_track.w, 0.0f,
-                                  100.0f) + 0.5f);
+                                   100.0f) + 0.5f);
+    if (dp.volume_dragging && dp.volume == volume) return false;
+    dp.volume = volume;
     dp.volume_dragging = true;
-    return;
+    return true;
   }
   if (g_drag.id == CMD_DISPLAY_SOUND_LOCK_LIMIT) {
     // 三条频段行的条 x/w 完全相同，因此一份轨迹就够：在任意一行上拖，三条红线一起走。
     // 条还没画过时轨迹为零宽，换算只会得到下限值 —— 直接放弃这一拍。
     const RectF& bar = dp.sound_lock_bar;
-    if (!(bar.w > 0.0f)) return;
+    if (!(bar.w > 0.0f)) return false;
     const int limit = sound_lock_math::limit_percent_from_x(logical_x, bar.x, bar.w);
+    if (dp.sound_lock_dragging && dp.sound_lock_limit == limit) return false;
     dp.sound_lock_limit = limit;
     dp.sound_lock_dragging = true;
     // 拖动即时生效：门限是本地设置，音频线程读的就是这个原子量，没理由等松手。
     sound_lock::set_limit_percent(limit);
-    return;
+    return true;
   }
   if (g_drag.id == CMD_DISPLAY_SOUND_LOCK_ATTACK ||
       g_drag.id == CMD_DISPLAY_SOUND_LOCK_RECOVERY) {
@@ -474,7 +482,7 @@ void update_slider_from_cursor(float logical_x) {
     // 同样「拖动即时生效」——它改的是本地设置，音频线程每拍读的就是那两个原子量。
     const bool attack = g_drag.id == CMD_DISPLAY_SOUND_LOCK_ATTACK;
     const RectF& track = attack ? dp.sound_lock_attack_track : dp.sound_lock_recovery_track;
-    if (!(track.w > 0.0f)) return;  // 还没画过（轨迹为零宽）：换算只会得到最小值，放弃这一拍
+    if (!(track.w > 0.0f)) return false;  // 轨迹尚未绘制
     const float lo = static_cast<float>(attack ? sound_lock_math::kMinAttackMs
                                               : sound_lock_math::kMinRecoveryMs);
     const float hi = static_cast<float>(attack ? sound_lock_math::kMaxAttackMs
@@ -482,20 +490,22 @@ void update_slider_from_cursor(float logical_x) {
     const int value =
         static_cast<int>(slider_math::value_from_x(logical_x, track.x, track.w, lo, hi) + 0.5f);
     if (attack) {
+      if (dp.sound_lock_attack_dragging && dp.sound_lock_attack_ms == value) return false;
       dp.sound_lock_attack_ms = value;
       dp.sound_lock_attack_dragging = true;
     } else {
+      if (dp.sound_lock_recovery_dragging && dp.sound_lock_recovery_ms == value) return false;
       dp.sound_lock_recovery_ms = value;
       dp.sound_lock_recovery_dragging = true;
     }
     sound_lock::set_response_params(dp.sound_lock_preset, dp.sound_lock_attack_ms,
                                     dp.sound_lock_recovery_ms);
-    return;
+    return true;
   }
 
   int row = -1;
   int value = 0;
-  if (!drag_row_value(g_drag.id, logical_x, row, value)) return;
+  if (!drag_row_value(g_drag.id, logical_x, row, value)) return false;
   if (is_display_bright_row_cmd(static_cast<int>(g_drag.id))) {
     display_page_math::BrightnessRow& state = dp.bright_rows[static_cast<size_t>(row)];
     const bool changed = !state.drag_active || state.drag_value != value;
@@ -505,10 +515,13 @@ void update_slider_from_cursor(float logical_x) {
     // 覆盖式合并的（新请求顶掉还没执行的旧请求），所以不是「每像素写一次 DDC」，而是
     // 工作线程空下来时取最新值 —— 用户能看到亮度跟着滑块走，松手也不会白等。
     if (changed) preview_display_brightness_row(g_ui, row, value);
+    return changed;
   } else {
     display_page_math::SessionRow& line = dp.sessions[static_cast<size_t>(row)];
+    if (line.drag_active && line.drag_value == value) return false;
     line.drag_active = true;
     line.drag_value = value;
+    return true;
   }
 }
 
@@ -643,8 +656,7 @@ bool page_has_second_ticker() {
 // 主窗口隐藏这件事由 decide() 用 visibility 自己判断（隐藏则不重画主窗口）。
 // 音频采集与压制根本不依赖 UI 可见性（音频线程独立跑，关掉窗口也照常限幅）。
 bool sound_lock_meter_in_main() {
-  return sound_lock::enabled() &&
-         (g_ui.page == Page::Display || g_ui.page == Page::Volume);
+  return paint_cadence::show_main_meter(g_ui.page == Page::Volume, sound_lock::enabled());
 }
 
 bool sound_lock_meter_in_panel() {
@@ -776,21 +788,17 @@ void tick_meter() {
 //   3) 取走「结束进程」的结果并播报 —— 成功与失败都要有话说，不允许静默。
 void tick_metrics(HWND hwnd) {
   const bool visible = current_visibility(hwnd) != paint_cadence::Visibility::Hidden;
-  // 「采集系统性能数据」是总开关：关掉后本地页面与高温守卫都不该再采样。
-  // 3.40.x 之前它只卡住云端那一路（set_cloud_wanted），`watching` 不复用它 ——
-  // 页面开着时 set_wanted 照样拉起采样线程，关掉开关页面读数还是每拍在跳。
-  const bool sampling_enabled = g_ui.metrics.metrics_enabled;
-  const bool page_visible = g_ui.page == Page::Metrics && visible;
-  const bool watching = sampling_enabled && page_visible;
-  // 「需要采样」= 有人在看页面 或 高温守卫正处在保持清醒窗口内（它的唯一判据来源就是采样）。
-  // 漏掉后半句的后果是静默失效：用户开着守卫但从不打开性能页 → 守卫永远拿不到读数 →
-  // 该睡的时候不睡，而界面上一切正常 —— 这类「什么都没发生」的缺陷最难被发现。
-  const bool guard_needs = g_app != nullptr && thermal_guard::needs_metrics(g_ui, *g_app);
-  metrics_host::set_wanted(
-      metrics_math::sampling_wanted(sampling_enabled, page_visible, guard_needs));
-  // 云端这一路独立：开着采样开关时，即使本地页面没打开也要持续采 ——
-  // 否则网页端的历史曲线在用户不看本地页面时就是空的。
-  metrics_host::set_cloud_wanted(sampling_enabled);
+  const auto& m = g_ui.metrics;
+  // 隐藏主窗口仅撤销页面需求。悬浮条与任务栏提示的调试模式也要遵守采集总开关。
+  // 远控活跃时持续积累历史，离线桩、未配对和能力全关时均不因云端拉起采集。
+  const auto plan = metrics_math::sampling_plan(m.metrics_enabled, {
+      .page = g_ui.page == Page::Metrics && visible,
+      .guard = m.metrics_enabled && g_app && thermal_guard::needs_metrics(g_ui, *g_app),
+      .overlay = m.overlay_enabled || overlay_taskbar::enabled(),
+      .taskbar_tip = m.taskbar_tip_enabled || taskbar_tip::enabled() || g_debug_tip_forced,
+      .cloud = m.metrics_enabled && cloud_link::remote_active(),
+  });
+  metrics_host::set_wanted(plan);
 
   metrics_host::KillResult kill_result;
   if (metrics_host::take_kill_result(kill_result)) {
@@ -798,7 +806,7 @@ void tick_metrics(HWND hwnd) {
     runtime::invalidate();
   }
 
-  if (!watching) return;
+  if (!plan.page) return;
   const uint64_t revision = metrics_host::revision();
   if (revision != g_metrics_revision) {
     g_metrics_revision = revision;
@@ -937,6 +945,59 @@ void tick_power_alert() {
 // 世界变换，全程以 96-DPI 逻辑单位描述布局。定义在 render_frame 一节（本文件后半）。
 void render_frame(Gdiplus::Graphics& g, int W, int H);
 
+void prepare_graphics(Gdiplus::Graphics& g, float scale) {
+  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  g.SetTextRenderingHint(scale >= 1.5f ? Gdiplus::TextRenderingHintAntiAlias
+                                      : Gdiplus::TextRenderingHintClearTypeGridFit);
+}
+
+bool home_obscured() {
+  return g_ui.dialog.is_open() || g_ui.hover_tooltip_shown || !toast_queue().empty();
+}
+
+paint_cadence::HomeFrame home_frame(FrameContext& fc, int w, int h) {
+  paint_cadence::HomeFrame frame;
+  frame.width = w;
+  frame.height = h;
+  frame.dpi = dpi::current();
+  frame.revision = fc.power_revision();
+  frame.program_count = g_ui.programs.active_schedule_count.load(std::memory_order_relaxed);
+  frame.hibernate_allowed = fc.hibernate_allowed();
+  frame.warning = !frame.hibernate_allowed && !g_ui.dismiss_hibernate_warn;
+  frame.keeping = fc.keep_awake_remaining_sec() > 0;
+  frame.keep_minutes = wake_keepawake::default_minutes();
+  if (DORMOUSE_SUPABASE_URL[0] && DORMOUSE_SUPABASE_KEY[0]) {
+    frame.remote_status = cloud_link::status_text();
+  }
+  return frame;
+}
+
+// 同一 UI 线程先更新已有的双缓冲，再请求系统呈现脏区。若有别的整窗请求
+// 合并进来，WM_PAINT 会发现区域不符，照常重建整帧和命中表。
+bool refresh_home(HWND hwnd) {
+  if (g_ui.page != Page::Home || !g_home_frame || !g_mem_dc ||
+      GetUpdateRect(hwnd, nullptr, FALSE)) return false;
+  RECT rc{};
+  if (!GetClientRect(hwnd, &rc)) return false;
+  const float s = dpi::scale();
+  const float lw = rc.right / s, lh = rc.bottom / s;
+  if (lw < kMinW) return false;
+  RectF dirty;
+  {
+    Gdiplus::Graphics g(g_mem_dc);
+    FrameContext fc(&g, g_app, g_ui, g_hits, current_layout(lw, lh), lw, lh);
+    if (!paint_cadence::can_refresh_home(*g_home_frame, home_frame(fc, rc.right, rc.bottom),
+                                         home_obscured())) return false;
+    prepare_graphics(g, s);
+    g.ScaleTransform(s, s);
+    dirty = refresh_home_times(fc);
+  }
+  RECT r{dpi::to_physical(dirty.x), dpi::to_physical(dirty.y),
+         dpi::to_physical(dirty.x + dirty.w), dpi::to_physical(dirty.y + dirty.h)};
+  if (!IntersectRect(&g_ready_region, &rc, &r)) return true;
+  return InvalidateRect(hwnd, &g_ready_region, FALSE) != FALSE;
+}
+
 void on_paint() {
   const HWND hwnd = runtime::main_hwnd.load(std::memory_order_relaxed);
   if (!hwnd) return;
@@ -946,7 +1007,7 @@ void on_paint() {
   GetClientRect(hwnd, &rc);
   const int W = rc.right - rc.left;
   const int H = rc.bottom - rc.top;
-  if (W <= 0 || H <= 0) {
+  if (W <= 0 || H <= 0 || IsIconic(hwnd) || !IsWindowVisible(hwnd)) {
     EndPaint(hwnd, &ps);
     return;
   }
@@ -965,18 +1026,32 @@ void on_paint() {
     release_backbuffer();
     g_mem_dc = CreateCompatibleDC(hdc);
     g_mem_bmp = CreateCompatibleBitmap(hdc, W, H);
-    g_mem_bmp_old = static_cast<HBITMAP>(SelectObject(g_mem_dc, g_mem_bmp));
+    if (g_mem_dc && g_mem_bmp) {
+      g_mem_bmp_old = static_cast<HBITMAP>(SelectObject(g_mem_dc, g_mem_bmp));
+    }
+    if (!g_mem_bmp_old) {
+      release_backbuffer();
+      {
+        Gdiplus::Graphics direct(hdc);
+        render_frame(direct, W, H);
+      }
+      EndPaint(hwnd, &ps);
+      return;
+    }
     g_mem_size.cx = W;
     g_mem_size.cy = H;
   }
   HDC mem = g_mem_dc;
 
-  {
+  const bool ready = !IsRectEmpty(&g_ready_region) && EqualRect(&ps.rcPaint, &g_ready_region);
+  g_ready_region = {};
+  if (!ready) {
     Gdiplus::Graphics g(mem);
     render_frame(g, W, H);  // 绘制逻辑抽到 render_frame，供 --screenshot 离屏复用
   }
 
-  BitBlt(hdc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
+  const RECT& r = ps.rcPaint;
+  BitBlt(hdc, r.left, r.top, r.right - r.left, r.bottom - r.top, mem, r.left, r.top, SRCCOPY);
   EndPaint(hwnd, &ps);
 }
 
@@ -984,14 +1059,9 @@ void on_paint() {
 // 世界变换，全程以 96-DPI 逻辑单位描述布局。
 void render_frame(Gdiplus::Graphics& g, int W, int H) {
   const float s = dpi::scale();
-  g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
   // 高 DPI（≥150%）下 ClearType 亚像素渲染收益为负（还易产生色边），
   // 统一降为灰度抗锯齿；低于 150% 保留 ClearType（与旧版观感一致）。
-  if (s >= 1.5f) {
-    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
-  } else {
-    g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
-  }
+  prepare_graphics(g, s);
 
   // 背景：清除整张物理位图（Clear 无视裁剪与世界变换，铺满全窗）
   const Palette& p = current_palette();
@@ -1044,6 +1114,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
   g_hits.clear();
   g_hits.reserve(96);  // 本帧目标数（导航 8 + 页面几十个），避免每帧都重新分配
   FrameContext fc(&g, g_app, g_ui, g_hits, base, lw, lh);
+  g_home_frame.reset();
+  if (g_ui.page == Page::Home && !home_obscured()) g_home_frame = home_frame(fc, W, H);
 
   // 原生输入框避让（3.14.2）：气泡矩形必须在页面绘制**之前**交给 edit_fields —— place() 每帧
   // 都会把控件重新摆出来，若等到最后一步的 draw_tooltip 才知道气泡在哪，这一帧的输入框仍然
@@ -1151,6 +1223,7 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
   }
   draw_dialog(fc);
   draw_toasts(fc);
+  if (g_home_frame && home_obscured()) g_home_frame.reset();
   // 悬浮提示画在最后：内容区的 SetClip/Restore 已经配对结束，气泡不会被内容区裁掉，
   // 也不会被 Toast 盖住。
   draw_tooltip(fc);
@@ -2084,9 +2157,9 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 滑块拖拽优先：带捕获期间不更新 hover（否则光标滑出滑块就会丢高亮），
       // 只把鼠标 x 换算成数值并重绘；真正下发延迟到 WM_LBUTTONUP。
       if (g_drag.active) {
-        update_slider_from_cursor(
-            dpi::to_logical(static_cast<int>(GET_X_LPARAM(lParam))));
-        runtime::invalidate();
+        if (update_slider_from_cursor(dpi::to_logical(static_cast<int>(GET_X_LPARAM(lParam))))) {
+          runtime::invalidate();
+        }
         return 0;
       }
       // 首次进入或 MOUSELEAVE 之后重新注册 hover 追踪
@@ -2188,6 +2261,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
       }
       if (wParam != kTimerUI) break;
+      // 不另起清理定时器。WM_SHOWWINDOW 到达时可见性尚未更新，在下次心跳确认。
+      if (g_mem_dc && current_visibility(hwnd) == paint_cadence::Visibility::Hidden) {
+        release_backbuffer();
+      }
+      screenshot_host::release_idle_resources();
       // 调度线程投递的事件（计划进入提前量窗口 / 即将执行）：本拍转成 Toast / 系统通知 / 浮层。
       // 放在本拍靠前位置，早于下面的 Grace 到期处理，避免同拍内事件顺序反直觉。
       drain_scheduler_notices();
@@ -2286,7 +2364,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 重绘门控 + 动态调档（原 needs_live_repaint 的唯一调用点，契约见 gui/paint_cadence.h）：
       // 前台仅亚秒内容每拍重绘、纯秒级页跨秒才重绘；后台/隐藏降空闲档。倒计时到期、
       // 对话框、Toast、远程指令等仍会经 runtime::invalidate() 即时重绘，不受门控影响。
-      if (tick_paint_cadence(hwnd)) runtime::invalidate();
+      if (tick_paint_cadence(hwnd) && !refresh_home(hwnd)) runtime::invalidate();
       return 0;
     }
     case WM_SYSKEYDOWN:
@@ -2801,6 +2879,7 @@ int run(GuiContext ctx) {
   }
   // --debug-tip=NAME：强制显示悬停占用提示（「悬停任务栏按钮」这个手势截图路径做不到）
   if (!ctx.debug_tip_name.empty()) {
+    g_debug_tip_forced = true;
     taskbar_tip::set_debug_forced(ctx.debug_tip_name);
   }
   // --debug-uia-trace：把悬停检测看到的 UIA 原始数据写进 <app_data>\uia_trace.log。

@@ -40,6 +40,11 @@ class ToastQueue {
   // 3.12.3 之前这里用的是「有可见 Toast 就返回 true」，于是一条常驻错误提示（例如注册失败）
   // 会把 UI 永久钉在 5Hz 整窗重绘上 —— 实测约 20% 单核，且与声音锁是否开启无关。
   bool needs_repaint(int64_t now) const;
+  // 已静止的 Toast 也能盖住时钟，不能直接向它下面的缓存写字。
+  bool empty() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return items_.empty();
+  }
 
  private:
   mutable std::mutex mutex_;  // has_visible() 为 const，需 mutable 以在常量方法内加锁

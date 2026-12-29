@@ -11,7 +11,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <mutex>  // 设备缓存（3.23.3）
+
+#include "screenshot/device_cache_lifetime.h"
 
 namespace screenshot::dxgi {
 namespace {
@@ -54,36 +55,22 @@ std::string hr_text(HRESULT hr) {
 
 // ── 设备缓存（3.23.3 提速）──
 //
-// `D3D11CreateDevice` 本身要 50~150ms（枚举适配器、创建驱动上下文）。每次截图都重建一遍，
-// 用户感知就是「按了热键要等一下才出画面」—— sniplite 的「极速」正是因为它把 GPU 状态
-// 常驻在守护线程里。这里做最小化的等价处理：进程内缓存一个设备 + 上下文，失败才重建。
-// 缓存由 screenshot_host::shutdown() 显式释放（不再留给进程退出时由系统回收），代价是
-// 十来毫秒的显存上下文 —— 与 sniplite 提示的「常驻约 50MB 驱动内存」同一量级，截图页的
-// 「极速（DXGI）」档也照实写明了这一点。
+// `D3D11CreateDevice` 本身要 50~150ms。连续截图复用设备与上下文，探测或最后一次
+// 抓屏后空闲 30 秒再归还。帧已拷到 Snapshot 自己的 DIB，后续编辑不借用设备。
 struct DeviceCache {
+  DeviceCacheLifetime lifetime;
   ID3D11Device* dev = nullptr;
   ID3D11DeviceContext* ctx = nullptr;
+
+  void reset() {
+    release(ctx);
+    release(dev);
+  }
 };
 
 DeviceCache& device_cache() {
   static DeviceCache cache;
   return cache;
-}
-
-std::mutex& device_mutex() {
-  static std::mutex mu;
-  return mu;
-}
-
-void drop_device_cache() {
-  if (device_cache().ctx != nullptr) {
-    device_cache().ctx->Release();
-    device_cache().ctx = nullptr;
-  }
-  if (device_cache().dev != nullptr) {
-    device_cache().dev->Release();
-    device_cache().dev = nullptr;
-  }
 }
 
 bool create_device(ID3D11Device** dev, ID3D11DeviceContext** ctx, std::string& reason) {
@@ -107,14 +94,16 @@ bool create_device(ID3D11Device** dev, ID3D11DeviceContext** ctx, std::string& r
   return true;
 }
 
-// 取（必要时创建）缓存里的设备。调用方必须持有 device_mutex()。
+// 取（必要时创建）缓存里的设备。调用方必须持有 cache.lifetime 的锁。
 bool device_of(DeviceCache& cache, std::string& reason) {
   if (cache.dev != nullptr) {
     // 设备被移除 / 重置（驱动升级、TDR、切换显卡）时必须重建，否则后续调用全失败。
     if (cache.dev->GetDeviceRemovedReason() == S_OK) return true;
-    drop_device_cache();
+    cache.reset();
   }
-  return create_device(&cache.dev, &cache.ctx, reason);
+  if (create_device(&cache.dev, &cache.ctx, reason)) return true;
+  cache.reset();
+  return false;
 }
 
 // ── poke 窗口：逼 DWM 呈现一帧 ──
@@ -357,8 +346,11 @@ bool available(std::string& reason) {
   factory->Release();
 
   // 复用缓存设备：探测与真正的抓屏用同一台设备，避免「探测通过、抓屏却要再等一次创建」。
-  std::lock_guard<std::mutex> lock(device_mutex());
-  return device_of(device_cache(), reason);
+  auto& cache = device_cache();
+  auto lock = cache.lifetime.acquire();
+  if (!device_of(cache, reason)) return false;
+  cache.lifetime.mark_idle(::GetTickCount64());
+  return true;
 }
 
 bool capture(const RECT& virt, uint8_t* dst, int dst_pitch, const std::vector<RECT>& monitors,
@@ -378,13 +370,14 @@ bool capture(const RECT& virt, uint8_t* dst, int dst_pitch, const std::vector<RE
   }
 
   // 用缓存设备（见 DeviceCache 的说明）：省掉每次截图 50~150ms 的创建开销。
-  std::lock_guard<std::mutex> lock(device_mutex());
-  if (!device_of(device_cache(), error)) {
+  auto& cache = device_cache();
+  auto lock = cache.lifetime.acquire();
+  if (!device_of(cache, error)) {
     factory->Release();
     return false;
   }
-  ID3D11Device* device = device_cache().dev;
-  ID3D11DeviceContext* context = device_cache().ctx;
+  ID3D11Device* device = cache.dev;
+  ID3D11DeviceContext* context = cache.ctx;
 
   int captured = 0;
   std::string last_error;
@@ -408,8 +401,9 @@ bool capture(const RECT& virt, uint8_t* dst, int dst_pitch, const std::vector<RE
     adapter->Release();
   }
 
-  // 设备**不释放**（缓存复用）；只在设备真的坏了时由 device_of 下次重建。
   factory->Release();
+  // 无可用输出、部分回退 GDI 时也要安排释放，不能把设备留在十分钟冷却期里。
+  cache.lifetime.mark_idle(::GetTickCount64());
 
   if (captured == 0) {
     error = last_error.empty() ? "没有可复制的桌面输出" : last_error;
@@ -422,9 +416,15 @@ bool capture(const RECT& virt, uint8_t* dst, int dst_pitch, const std::vector<RE
   return true;
 }
 
+void release_if_idle() {
+  auto& cache = device_cache();
+  if (auto lock = cache.lifetime.try_expire(::GetTickCount64())) cache.reset();
+}
+
 void shutdown() {
-  std::lock_guard<std::mutex> lock(device_mutex());
-  drop_device_cache();
+  auto& cache = device_cache();
+  auto lock = cache.lifetime.acquire();
+  cache.reset();
 }
 
 }  // namespace screenshot::dxgi

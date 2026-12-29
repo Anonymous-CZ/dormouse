@@ -5,12 +5,12 @@
 // 放在 UI 线程等于把 200ms 的逻辑心跳拖成不可控 —— 本项目已经为此吃过一次亏
 // （见 docs/display-control-feasibility.md 的「优化记录 3.12.3」：抬主心跳导致 CPU 20%+）。
 //
-// 为什么**按需**起停而不是常驻：没人看这项数据时（性能页没打开、高温守卫没在保持清醒窗口内）
-// 采样纯属白花 CPU。UI 线程每拍调一次 set_wanted()，状态变化才真正起停线程 ——
-// 与「开启声音锁才开始采集」是同一条取舍。
+// 首次有需求才启动 worker。最后一路需求撤销时清快照、取消延迟任务，在原线程释放采集器。
+// 此后 worker 无定时唤醒，退出时才 join，避免 UI 在切页时等待一次慢 WMI 查询。
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "metrics.h"
@@ -23,7 +23,7 @@ namespace metrics_host {
 struct Snapshot {
   // 榜单行。进程占用 + 「能不能结束」的判定结果 —— 判定在**采样线程**做：
   // 绘制帧里一次系统调用都不做（这是本项目对绘制路径的硬要求），
-  // 而判定只涉及最多 9 个 PID，采样线程完全负担得起。
+  // 悬浮条和页面同开时复用一次 CPU 榜判定，最多查询 6 + 3 + 3 行。
   struct Row {
     uint32_t pid = 0;
     std::string name;
@@ -41,11 +41,9 @@ struct Snapshot {
   // 全部进程的原始占用（**不含**「能不能结束」的判定）。
   // 给悬停任务栏提示按 PID 查单个应用用：提示要覆盖**任何**被悬停的程序，
   // 而榜单只有前几个。判定不做是因为每行要一次 query_process，只对榜单行值得做。
-  std::vector<metrics_math::ProcessUsage> all_processes;
+  // 只有提示启用时才保留，关闭时为空指针。快照持有只读表，后台换拍不会使遍历失效。
+  std::shared_ptr<const std::vector<metrics_math::ProcessUsage>> all_processes;
 
-  // 贴底悬浮条展示的应用数。比页面上的前三多几个：悬浮条是竖向列表，一行放得下，
-  // 而「占用最高的前 6 个」比前 3 个更接近用户想看的「谁在吃资源」。
-  static constexpr size_t kOverlayRowCount = 6;
   // 悬浮条用的榜单（按 CPU 取前 kOverlayRowCount，含结束判定）。
   // **单独一份而不是复用 top_cpu**：页面与悬浮条是两个独立消费者，
   // 共用一份会让「页面想改成 Top5」直接改到悬浮条的布局与高度上。
@@ -61,23 +59,16 @@ struct Snapshot {
   unsigned logical_cores = 1;
 };
 
-// UI 线程每拍调用。wanted 由「（性能页可见 || 高温守卫正在保持清醒窗口内）
-// 且「性能监控页」开关（config.toml metricsEnabled）开着」决定。
-void set_wanted(bool wanted);
+// UI 线程每拍一次性提交各路需求，全部受 metricsEnabled 约束。云端独立于本地页面可见性。
+void set_wanted(metrics_math::SamplingPlan wanted);
 bool running();
-
-// 云端上报这一路。与 set_wanted **独立**：网页端的历史曲线要求数据持续流，
-// 若只有本地页面被看着才采样，用户平时不开本地页面时云端就一条数据都没有 ——
-// 「网页端能看历史」这条需求直接落空。由 config.toml 的 metricsEnabled 决定 ——
-// 同一个开关也是本地采集的总开关（见 window.cpp tick_metrics）。
-void set_cloud_wanted(bool wanted);
 bool cloud_wanted();
 
 // 采样计数：每成功采到一拍自增。UI 侧拿它和上一帧的值比较，
 // 相同就跳过重绘（与 kTimerMeter 的「内容没变不重绘」同一范式）。
 uint64_t revision();
 
-// 加锁拷贝当前快照。UI 线程调用，不要在工作线程调。
+// 加锁拷贝当前快照。UI 和任务栏提示的检测线程可并发读取。
 Snapshot snapshot();
 
 // 按 PID 查该进程当前占用（悬停任务栏提示用；命中返回 true）。
@@ -114,13 +105,13 @@ void stop();
 
 // ── 云端上报（1 秒一拍 → 一分钟一条，批量取走）──
 
-// 被丢掉的桶数量。只在队列溢出（> 5 分钟没发出去）时增长。
+// 被丢掉的桶数量。只在队列溢出时增长。
 // 必须暴露出来：丢桶是**静默**的，不暴露的话「云端曲线缺了一段」永远查不出原因
 //（是设备离线？还是客户端队列溢出？）。网页端可据此提示。
 uint64_t cloud_dropped_count();
 
 // 取走就绪的聚合样本（云端工作线程调用）。最多 max_count 条 ——
-// 与服务端单次接受的上限（300 条 = 5 分钟）对齐，避免一次请求过大。
+// 与服务端单次接受的上限（300 条）对齐，避免一次请求过大。
 size_t take_cloud_samples(std::vector<metrics_math::CloudSampleFields>& out, size_t max_count);
 
 // 当前瞬时值，供心跳快照的 metrics 字段使用。与历史样本分开：

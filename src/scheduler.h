@@ -29,11 +29,13 @@
 // 对应 Rust 版 scheduler.rs 的 App。
 #pragma once
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
+#include <stop_token>
 #include <string>
 #include <utility>
 #include <vector>
@@ -295,9 +297,12 @@ class SchedulerApp {
   // 排空「计划提醒 / 即将执行」事件队列（线程安全）。UI 线程调用；空队列返回空 vector。
   std::vector<Notice> take_notices();
 
-  // 500ms 一拍：到点标记 Fired 并执行休眠/睡眠；补位丢失的唤醒定时器 / 续排重复日程；
+  // 有工作时 500ms 一拍：到点标记 Fired 并执行休眠/睡眠；补位丢失的唤醒定时器 / 续排重复日程；
   // 回收到期 RTC 句柄。
   void tick();
+
+  // 与 tick() 在同一个调度线程上交替调用。空闲时等新工作，停止时返回 false。
+  bool wait_for_next_tick(std::stop_token stop);
 
   // 配置字段（只读由 API 层使用）。
   const std::string& token() const { return token_; }
@@ -341,10 +346,14 @@ class SchedulerApp {
   // 每拍调用一次（锁内算差异、锁外执行 schtasks）。见 scheduler.cpp 的说明。
   void sync_rtc_tasks(int64_t now);
 
+  // 外部新建 / 恢复活动计划时，在提交计划的同一把锁内调用。
+  void notify_new_schedule_locked(int64_t now);
+
   std::string listen_;
   std::string token_;
   int64_t start_epoch_ms_;
   std::mutex mutex_;
+  std::condition_variable_any tick_cv_;
   std::vector<Schedule> schedules_;
   // 已布防的 RTC 定时器。不变式：与 status == Armed 的唤醒条目一一对应。
   // 它是句柄的唯一持有者，power::release_wake_timer 是唯一释放路径（且每条只释放一次）。
@@ -366,16 +375,14 @@ class SchedulerApp {
   bool rtc_cleaned_ = false;
   // RTC 唤醒任务注册失败**是否已经通知过用户**（只提醒一次，否则每 30 秒的重试会刷屏）。
   bool rtc_arm_failure_notified_ = false;
-  // 上一拍 tick 的时刻（epoch 毫秒）。两次 tick 之间若出现远大于拍间隔的空档，说明
-  // 进程被冻结过（机器睡着 / 休眠）；到点那一刻是否落在空档里，就是「到点时机器在不在睡」
-  // 的判据（见 wake_outcome.h）。
+  // 上一拍 tick 的时刻（epoch 毫秒，受 mutex_ 保护，空闲时为 0）。
+  // 活动期间远大于拍间隔的空档说明进程被冻结过（机器睡着 / 休眠）。
+  // 到期时刻是否落在空档里是判断当时机器是否在睡的依据（见 wake_outcome.h）。
   int64_t last_tick_ms_ = 0;
   // 「唤醒后保持清醒」窗口（受 mutex_ 保护：tick 写、UI 线程经 keep_awake_until_ms() 读）。
   wake_keepawake::Window keep_awake_;
-  // 高温守卫的「强制结束保持清醒」请求（UI 线程置、调度线程 tick 消费并落地）。
-  // 放原子量而不是塞进 keep_awake_：后者受 mutex_ 保护且语义是「窗口状态」，
-  // 而这是个跨线程的一次性请求，混进去会让「窗口状态」多出一个与它无关的来源。
-  std::atomic<bool> end_keep_awake_requested_{false};
+  // 强制结束保持清醒的一次性请求。与 tick_cv_ 的等待判据共用 mutex_，避免丢唤醒。
+  bool end_keep_awake_requested_ = false;
   // 投递给 UI 的事件队列（受 mutex_ 保护：tick 写、UI 线程 take_notices() 排空）。
   // 有上限：UI 线程若长时间没排空（极端情况），也只丢新事件，不让队列无限增长。
   std::vector<Notice> notices_;

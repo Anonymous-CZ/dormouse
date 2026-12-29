@@ -107,6 +107,8 @@ inline void draw_command_button(FrameContext& fc, const Button& btn, Cmd id) {
 void draw_page_nav(FrameContext& fc, const UiState& st);
 
 void draw_page_home(FrameContext& fc);
+// 只更新卡片内部的时钟与倒计时，返回覆盖所有改动的逻辑矩形，不写命中表。
+RectF refresh_home_times(FrameContext& fc);
 void draw_remote_controls(FrameContext& fc, float x, float y);
 
 // 计划中心页（3.14.0 取代原计划页）。收 UiState& 是为了回写「行下标 → (来源, 计划 id)」
