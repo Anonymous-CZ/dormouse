@@ -37,10 +37,11 @@ void test_defaults() {
   CHECK(c.items.front().id == ItemId::Pointer, "最左是意图为指针/移动");
   CHECK(tc::index_of(c, ItemId::Colors) > tc::index_of(c, ItemId::Lens),
         "色板排在工具之后");
-  // 默认工具裸字母、动作 Ctrl+字母，复刻 3.41.x 手感。
+  // 默认前 9 个工具 Ctrl+1..9（按可见顺序）、动作 Ctrl+字母。
   const int rect = tc::index_of(c, ItemId::Rect);
-  CHECK((rect >= 0 && c.items[rect].shortcut.vk == 'R' && c.items[rect].shortcut.mods == 0),
-        "矩形默认裸键 R");
+  CHECK((rect >= 0 && c.items[rect].shortcut.vk == '2' &&
+         c.items[rect].shortcut.mods == hotkey_math::kModCtrl),
+        "矩形默认 Ctrl+2（可见顺序第 2 个）");
   const int copy = tc::index_of(c, ItemId::Copy);
   CHECK((copy >= 0 && c.items[copy].shortcut.vk == 'C' &&
          c.items[copy].shortcut.mods == hotkey_math::kModCtrl),

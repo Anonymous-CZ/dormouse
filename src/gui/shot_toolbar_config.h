@@ -359,7 +359,7 @@ inline Chord key_chord(int vk, uint8_t mods = 0) {
   return c;
 }
 
-// 出厂配置：次序与快捷键复刻 3.41.x 的行为（工具裸字母、动作 Ctrl+字母）。
+// 出厂配置：前 9 个工具默认 Ctrl+1..9（按可见顺序选工具），其余工具用字母助记，动作 Ctrl+字母。
 inline Config defaults() {
   Config cfg;
   const auto add = [&cfg](ItemId id, bool vis, Chord sc) {
@@ -367,15 +367,15 @@ inline Config defaults() {
   };
   using hotkey_math::kModCtrl;
   // 指针 + 11 工具（次序逐字对齐 shot_toolbar_order.h 的默认次序）。
-  add(ItemId::Pointer, true, key_chord('V'));
-  add(ItemId::Rect, true, key_chord('R'));
-  add(ItemId::Arrow, true, key_chord('A'));
-  add(ItemId::Ellipse, true, key_chord('E'));
-  add(ItemId::Line, true, key_chord('L'));
-  add(ItemId::Pen, true, key_chord('P'));
-  add(ItemId::Marker, true, key_chord('H'));
-  add(ItemId::Mosaic, true, key_chord('M'));
-  add(ItemId::Text, true, key_chord('T'));
+  add(ItemId::Pointer, true, key_chord('1', kModCtrl));
+  add(ItemId::Rect, true, key_chord('2', kModCtrl));
+  add(ItemId::Arrow, true, key_chord('3', kModCtrl));
+  add(ItemId::Ellipse, true, key_chord('4', kModCtrl));
+  add(ItemId::Line, true, key_chord('5', kModCtrl));
+  add(ItemId::Pen, true, key_chord('6', kModCtrl));
+  add(ItemId::Marker, true, key_chord('7', kModCtrl));
+  add(ItemId::Mosaic, true, key_chord('8', kModCtrl));
+  add(ItemId::Text, true, key_chord('9', kModCtrl));
   add(ItemId::Number, true, key_chord('N'));
   add(ItemId::Spot, true, key_chord('S'));
   add(ItemId::Lens, true, key_chord('D'));

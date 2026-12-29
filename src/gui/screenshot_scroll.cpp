@@ -89,11 +89,14 @@ constexpr UINT_PTR kHotThickPlus = 0x5031;   // Ctrl+]
 // 缩略图滚动条跳转（3.35.6）：驱动页面滚动到目标画布行的状态机节拍。
 constexpr UINT_PTR kJumpTimer = 0x5009;
 
+// 可配置 chord 热键 id 基址（3.42.0）：id = kHotItemBase + ItemId。
+constexpr UINT_PTR kHotItemBase = 0x5100;
 
 // 下方映射区定义的辅助函数（热键注册 / 注销先用，故先声明）。
 int item_tool_index(tcfg::ItemId id);
 int item_slot(tcfg::ItemId id);
 int barcmd_of_item(tcfg::ItemId id);
+tcfg::ItemId item_of_barcmd(int cmd);
 bool bar_item_shown(const tcfg::Item& it);
 
 // 操作条：按钮做成**两行**（名称 + 快捷键），否则用户看不到「按哪个键能干这件事」——
@@ -1086,47 +1089,43 @@ void unregister_hotkeys() {
   if (g.frame == nullptr || !::IsWindow(g.frame)) return;
   ::UnregisterHotKey(g.frame, kHotCopy);
   ::UnregisterHotKey(g.frame, kHotCancel);
-  ::UnregisterHotKey(g.frame, kHotSaveAs);
-  ::UnregisterHotKey(g.frame, kHotPin);
-  ::UnregisterHotKey(g.frame, kHotCopyCtrl);
-  ::UnregisterHotKey(g.frame, kHotPinP);
   ::UnregisterHotKey(g.frame, kHotPause);
-  ::UnregisterHotKey(g.frame, kHotUndo);
-  ::UnregisterHotKey(g.frame, kHotRedo);
-  for (int i = 0; i < 9; ++i) {
+  for (int i = 0; i < tcfg::kItemCount; ++i) {
+    ::UnregisterHotKey(g.frame, static_cast<int>(kHotItemBase) + i);
     ::UnregisterHotKey(g.frame, static_cast<int>(kHotToolFirst) + i);
-    ::UnregisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i);
+    if (i < 9) ::UnregisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i);
   }
   ::UnregisterHotKey(g.frame, static_cast<int>(kHotThickMinus));
   ::UnregisterHotKey(g.frame, static_cast<int>(kHotThickPlus));
 }
 
+UINT win_mods(uint8_t m) {
+  UINT r = 0;
+  if (m & hotkey_math::kModCtrl) r |= MOD_CONTROL;
+  if (m & hotkey_math::kModAlt) r |= MOD_ALT;
+  if (m & hotkey_math::kModShift) r |= MOD_SHIFT;
+  if (m & hotkey_math::kModWin) r |= MOD_WIN;
+  return r;
+}
+
 // 恢复失败无所谓：按钮仍然可用，且会话很快就结束。
-// 固定键位：Enter 复制 / Esc 取消 / Ctrl+S 另存为 / Ctrl+T·Ctrl+P 贴图 / Ctrl+C 复制 /
-// P 暂停 / Ctrl+Z·Ctrl+Y 撤销重做；工具按**可见顺序** Ctrl+1..9、Shift+1..9 选色、
-// Ctrl+[ ] 调线宽（与覆盖层同一张表）。不再有用户自定义 chord。
+// 3.42.0：工具 / 动作的键位来自可配置 chord（仅注册含修饰键的 —— 裸键会抢占页面打字）；
+// 工具另保留 Ctrl+1..9 的位置快捷（按可见顺序），与覆盖层共用同一份配置次序。
 void register_hotkeys_soft() {
   if (g.frame == nullptr || !::IsWindow(g.frame)) return;
   ::RegisterHotKey(g.frame, kHotCopy, 0, VK_RETURN);
   ::RegisterHotKey(g.frame, kHotCancel, 0, VK_ESCAPE);
-  ::RegisterHotKey(g.frame, kHotSaveAs, MOD_CONTROL, 'S');
-  ::RegisterHotKey(g.frame, kHotPin, MOD_CONTROL, 'T');
-  ::RegisterHotKey(g.frame, kHotCopyCtrl, MOD_CONTROL, 'C');
-  ::RegisterHotKey(g.frame, kHotPinP, MOD_CONTROL, 'P');
   ::RegisterHotKey(g.frame, kHotPause, MOD_NOREPEAT, 'P');
-  ::RegisterHotKey(g.frame, kHotUndo, MOD_CONTROL, 'Z');
-  ::RegisterHotKey(g.frame, kHotRedo, MOD_CONTROL, 'Y');
-  // 工具的位置快捷键 Ctrl+1..9（前 9 个可见工具项，按视觉次序）。
-  int ti = 0;
-  for (const tcfg::Item& it : g.opt.toolbar.items) {
-    if (!bar_item_shown(it)) continue;
-    if (it.id == tcfg::ItemId::Pointer || item_tool_index(it.id) >= 0) {
-      if (ti < 9) {
-        ::RegisterHotKey(g.frame, static_cast<int>(kHotToolFirst) + ti, MOD_CONTROL,
-                         static_cast<UINT>('1' + ti));
-      }
-      ++ti;
-    }
+  // 配置项的可配 chord（工具 + 动作），仅含修饰键者。
+  for (int i = 0; i < tcfg::kItemCount; ++i) {
+    const tcfg::ItemId id = static_cast<tcfg::ItemId>(i);
+    if (!tcfg::is_applicable(id, tcfg::BarScope::Scroll)) continue;
+    const int idx = tcfg::index_of(g.opt.toolbar, id);
+    if (idx < 0) continue;
+    const tcfg::Item& it = g.opt.toolbar.items[static_cast<std::size_t>(idx)];
+    if (!it.visible || !it.shortcut.set() || it.shortcut.mods == 0) continue;
+    ::RegisterHotKey(g.frame, static_cast<int>(kHotItemBase) + i,
+                     win_mods(it.shortcut.mods), static_cast<UINT>(it.shortcut.vk));
   }
   for (int i = 0; i < 9; ++i) {
     ::RegisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i, MOD_SHIFT,
@@ -1302,22 +1301,12 @@ const char* bar_cmd_name(int cmd) {
 // 笔刷项（工具 / 颜色 / 线宽）没有全局键位 —— 会话里的键位全留给页面滚动与输出。
 // 动作项的键位（3.42.0）：来自可配置 chord；关闭仍是固定 Esc。
 std::string bar_cmd_key(int cmd) {
-  switch (cmd) {
-    case kCmdCopy:
-      return "Ctrl+C";
-    case kCmdSaveAs:
-      return "Ctrl+S";
-    case kCmdPin:
-      return "Ctrl+T";
-    case kCmdUndo:
-      return "Ctrl+Z";
-    case kCmdRedo:
-      return "Ctrl+Y";
-    case kCmdClose:
-      return "Esc";
-    default:
-      return "";
-  }
+  const tcfg::ItemId id = item_of_barcmd(cmd);
+  if (id == tcfg::ItemId::Count) return std::string();
+  if (id == tcfg::ItemId::Close) return "Esc";
+  const int idx = tcfg::index_of(g.opt.toolbar, id);
+  if (idx < 0) return std::string();
+  return tcfg::chord_label(g.opt.toolbar.items[static_cast<std::size_t>(idx)].shortcut);
 }
 
 // 一个工具条项的名称（hover 时显示在左侧状态文字处，替代「已拼接 N 行」）。
@@ -1410,6 +1399,26 @@ int barcmd_of_item(tcfg::ItemId id) {
       return kCmdClose;
     default:
       return kCmdNone;
+  }
+}
+tcfg::ItemId item_of_barcmd(int cmd) {
+  switch (cmd) {
+    case kCmdCopy:
+      return tcfg::ItemId::Copy;
+    case kCmdSaveAs:
+      return tcfg::ItemId::Save;
+    case kCmdPin:
+      return tcfg::ItemId::Pin;
+    case kCmdUndo:
+      return tcfg::ItemId::Undo;
+    case kCmdRedo:
+      return tcfg::ItemId::Redo;
+    case kCmdClear:
+      return tcfg::ItemId::Clear;
+    case kCmdClose:
+      return tcfg::ItemId::Close;
+    default:
+      return tcfg::ItemId::Count;
   }
 }
 
@@ -2127,21 +2136,34 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
       case WM_HOTKEY:
         if (g.busy) return 0;  // 输出 / 模态对话框期间忽略队列里迟到的热键
-        // Enter / Ctrl+C = 复制，Ctrl+S = 另存为，Ctrl+T / Ctrl+P = 贴图，Esc = 取消；
-        // Ctrl+Z / Ctrl+Y = 撤销 / 重做；P = 暂停 / 继续（见文件头 kHot* 注释）。
-        if (wp == kHotCopy || wp == kHotCopyCtrl) do_copy();
-        if (wp == kHotSaveAs) do_save_as();
-        if (wp == kHotPin || wp == kHotPinP) do_pin();
-        if (wp == kHotPause) toggle_pause();
-        if (wp == kHotUndo) {
-          g.doc.undo();
-          redraw_annot();
-          invalidate_bar();
+        // Enter = 复制、Esc = 取消、P = 暂停/继续 是固定硬键；其余动作 / 工具来自可配置
+        // chord（3.42.0，id = kHotItemBase + ItemId）。
+        if (wp == kHotCopy) {
+          do_copy();
+          return 0;
         }
-        if (wp == kHotRedo) {
-          g.doc.redo();
-          redraw_annot();
-          invalidate_bar();
+        if (wp == kHotCancel) {
+          do_cancel();
+          return 0;
+        }
+        if (wp == kHotPause) {
+          toggle_pause();
+          return 0;
+        }
+        // 可配置 chord：动作或工具。
+        if (wp >= kHotItemBase && wp < kHotItemBase + static_cast<UINT_PTR>(tcfg::kItemCount)) {
+          const tcfg::ItemId id = static_cast<tcfg::ItemId>(wp - kHotItemBase);
+          const int cmd = barcmd_of_item(id);
+          if (cmd != kCmdNone) {
+            do_bar_cmd(cmd);
+          } else if (id == tcfg::ItemId::Pointer) {
+            set_annot_tool(-1);
+            invalidate_bar();
+          } else if (item_tool_index(id) >= 0) {
+            set_annot_tool(item_tool_index(id));
+            invalidate_bar();
+          }
+          return 0;
         }
         // 工具位置快捷键 Ctrl+1..9（前 9 个可见工具项）/ Shift+1..9 选色 / Ctrl+[ ] 线宽。
         if (wp >= kHotToolFirst && wp < kHotToolFirst + 9) {
@@ -2182,7 +2204,6 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
           invalidate_bar();
           return 0;
         }
-        if (wp == kHotCancel) do_cancel();
         return 0;
       case WM_TIMER:
         if (wp == kTimerTick) tick();

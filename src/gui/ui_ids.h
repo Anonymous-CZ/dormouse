@@ -1089,6 +1089,7 @@ constexpr int kPinSlotCloseAll = 5;  // 关闭全部
 constexpr int kPinSlotAlphaDown = 6; // 更透明
 constexpr int kPinSlotAlphaUp = 7;   // 更不透明
 constexpr int kPinSlotEdit = 8;      // 编辑（标注 + 裁切，3.42.0）
+constexpr int kPinSlotBorder = 9;    // 显示 / 隐藏悬停高亮边框（3.42.x）
 
 inline Cmd pin_cmd(int index, int slot) {
   return static_cast<Cmd>(kPinCmdBase + index * kPinCmdStride + slot);

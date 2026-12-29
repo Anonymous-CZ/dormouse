@@ -430,8 +430,8 @@ struct ToolbarDrag {
 ToolbarDrag g_toolbar_drag;
 
 // 由光标纵向位置算出**插入槽位**（0..n）：落在第 i 行中点之上即插到 i 之前。
-// 用插入槽位而不是「落到哪一行」可以避免向下拖动时差一位（旧实现 src<target 时
-// 先删后插会让插入点前移，导致「往下拖一格纹丝不动」）。
+// 用插入槽位而不是「落到哪一行」可以避免向下拖动时差一位（先删后插会让插入点前移，
+// 表现为「往下拖一格纹丝不动」，这正是拖拽排序失效的根因之一）。
 int toolbar_drop_target(int /*src*/, float logical_y) {
   const auto& rows = g_ui.screenshot.toolbar_rows;
   if (rows.empty()) return 0;
@@ -444,16 +444,16 @@ int toolbar_drop_target(int /*src*/, float logical_y) {
   return static_cast<int>(rows.size());
 }
 
-// 把 src 项移动到「插入槽位」slot（0..n，n 表示末尾）。src==slot 或 src+1==slot 视为不动。
+// 把 src 项移动到插入槽位 slot（0..n，n=末尾）。slot==src 或 src+1 视为不动。
 void toolbar_move_item(int src, int slot) {
   auto& items = g_ui.screenshot.toolbar.items;
   const int n = static_cast<int>(items.size());
   if (src < 0 || src >= n || slot < 0 || slot > n) return;
-  if (slot == src || slot == src + 1) return;  // 落在自己身上：不移动
+  if (slot == src || slot == src + 1) return;
   auto item = items[static_cast<std::size_t>(src)];
   items.erase(items.begin() + src);
   int dst = slot;
-  if (src < slot) --dst;  // 删掉源项后，目标点前的元素整体前移一位
+  if (src < slot) --dst;
   if (dst < 0) dst = 0;
   if (dst > static_cast<int>(items.size())) dst = static_cast<int>(items.size());
   items.insert(items.begin() + dst, item);
@@ -2284,7 +2284,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_toolbar_drag.target =
             toolbar_drop_target(g_toolbar_drag.index,
                                 dpi::to_logical(static_cast<int>(GET_Y_LPARAM(lParam))));
-        g_ui.screenshot.toolbar_drag_target = g_toolbar_drag.target;  // 供页面画落点线
+        g_ui.screenshot.toolbar_drag_target = g_toolbar_drag.target;
         runtime::invalidate();
         return 0;
       }
@@ -2403,12 +2403,14 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       }
       // 拖拽结束：以松手位置为准，释放捕获后再下发（不入队普通命令）
       if (g_toolbar_drag.active) {
-        if (GetCapture() == hwnd) ReleaseCapture();
+        // 先取出 src/tgt，再 ReleaseCapture —— 释放捕获会同步派发 WM_CAPTURECHANGED，
+        // 那里的清理会把 g_toolbar_drag 清空，若先释放再读就是 -1（拖拽「无效」的根因）。
         const int src = g_toolbar_drag.index;
         const int tgt = g_toolbar_drag.target;
         g_toolbar_drag = ToolbarDrag{};
         g_ui.screenshot.toolbar_drag_index = -1;
         g_ui.screenshot.toolbar_drag_target = -1;
+        if (GetCapture() == hwnd) ReleaseCapture();
         toolbar_move_item(src, tgt);
         runtime::invalidate();
         return 0;
@@ -2548,6 +2550,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 全局热键录制超时兜底（3.16.0）：复用这拍 200ms 心跳，不新开定时器 ——
       // 没有它，用户点完「录制」去干别的，录制态会一直挂着并吞掉所有按键。
       expire_hotkey_recording(g_ui, now_ms());
+      expire_toolbar_recording(g_ui, now_ms());
       // 置顶倒计时提醒浮层：每拍重算视图（显示条件包含「主窗口是否被看着」，用户中途点回
       // 主窗口就该自动收起）。刻意不放进下面的重绘门控里 —— 那是主窗口的重绘节拍开关，
       // 与浮层（独立窗口、重绘自管）无关。空闲档下浮层收起最坏晚 1s，可接受。
@@ -2580,6 +2583,15 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           return 0;
         }
       }
+      // 工具栏设置页的快捷键录制（3.42.0）：优先于内置快捷键（Esc 取消 / 组合键提交）。
+      if (g_ui.screenshot.toolbar_record_index >= 0) {
+        const bool key_down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+        if (capture_toolbar_shortcut_key(g_ui, static_cast<int>(wParam), key_down)) {
+          edit_fields::update_visibility(g_ui);
+          runtime::invalidate();
+          return 0;
+        }
+      }
       // 非录制态：抬起事件没有我们的处理逻辑，交回 DefWindowProc。
       if (msg == WM_KEYUP || msg == WM_SYSKEYUP) break;
       // Esc 关对话框；升级下载中除外（关掉就看不到进度，也无法取消已入队的安装）
@@ -2596,7 +2608,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         cancel_power_countdown(g_ui);
         return 0;
       }
-      // Ctrl+1..4 切页、Ctrl+N 新建
+      // Ctrl+N 新建计划（Ctrl+1..9 切页已移除，见 dispatch_shortcut）
       const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
       if (ctrl && dispatch_shortcut(static_cast<int>(wParam), ctrl, g_ui)) {
         // 切页后立即刷新输入控件可见性（原先要等下一次鼠标点击才出现）

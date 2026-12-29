@@ -704,31 +704,21 @@ void draw_toolbar(Gdiplus::Graphics& gfx) {
   }
 }
 
-// 工具（含指针）在**可见工具条**里的位置序号（0-based，按显示顺序）。不在其中返回 -1。
-int tool_position_of_slot(int slot) {
-  int pos = 0;
-  for (const tcfg::Item& it : g.opt.toolbar.items) {
-    if (!item_shown(it)) continue;
-    const int s = slot_of_item(it.id);
-    const bool is_tool =
-        (s == kOverlaySlotPointer) ||
-        (s >= kOverlaySlotToolFirst && s < kOverlaySlotToolFirst + am::kToolCount);
-    if (!is_tool) continue;
-    if (s == slot) return pos;
-    ++pos;
+// slot → 配置项（用于从配置反查快捷键文案）。
+bool item_of_slot(int slot, tcfg::ItemId& out) {
+  for (int i = 0; i < tcfg::kItemCount; ++i) {
+    const tcfg::ItemId id = static_cast<tcfg::ItemId>(i);
+    if (slot_of_item(id) == slot) {
+      out = id;
+      return true;
+    }
   }
-  return -1;
+  return false;
 }
 
-// 工具栏项的快捷键文案：工具按**可见顺序**映射 Ctrl+1..9（第 1 个 = Ctrl+1）；
-// 色板 Shift+1..9、线宽 [ ]、动作键与关闭 Esc 都是固定表，不再支持自定义。
+// 工具栏项的快捷键文案：色板 / 线宽是位置语义、关闭是固定 Esc；其余工具与动作来自
+// 可配置 chord（3.42.x 恢复到可录制，默认前 9 个工具 Ctrl+1..9、动作 Ctrl+字母）。
 std::string shortcut_of_slot(int slot) {
-  if (slot == kOverlaySlotPointer ||
-      (slot >= kOverlaySlotToolFirst && slot < kOverlaySlotToolFirst + am::kToolCount)) {
-    const int pos = tool_position_of_slot(slot);
-    if (pos >= 0 && pos < 9) return "Ctrl+" + std::to_string(pos + 1);
-    return std::string();
-  }
   if (slot >= kOverlaySlotColorFirst && slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
     return "Shift+" + std::to_string(slot - kOverlaySlotColorFirst + 1);
   }
@@ -736,22 +726,17 @@ std::string shortcut_of_slot(int slot) {
       slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
     return "[ ]";
   }
-  switch (slot) {
-    case kOverlaySlotUndo:
-      return "Ctrl+Z";
-    case kOverlaySlotRedo:
-      return "Ctrl+Y";
-    case kOverlaySlotCopy:
-      return "Ctrl+C";
-    case kOverlaySlotSave:
-      return "Ctrl+S";
-    case kOverlaySlotPin:
-      return "Ctrl+T";
-    case kOverlaySlotClose:
-      return "Esc";
-    default:
-      return std::string();
+  if (slot == kOverlaySlotClose) return "Esc";
+  tcfg::ItemId id;
+  if (item_of_slot(slot, id)) {
+    const int idx = tcfg::index_of(g.opt.toolbar, id);
+    if (idx >= 0) {
+      const std::string label =
+          tcfg::chord_label(g.opt.toolbar.items[static_cast<std::size_t>(idx)].shortcut);
+      if (!label.empty()) return label;
+    }
   }
+  return std::string();
 }
 
 std::string name_of_slot(int slot) {
@@ -2243,6 +2228,18 @@ void on_mousewheel(int delta, POINT screen_pt) {
   select_candidate(g.chain_index + (delta > 0 ? 1 : -1));
 }
 
+// 配置里「修饰键 + 主键」→ 工具条命令。查不到返回 CMD_NONE。
+Cmd cmd_for_chord(uint8_t mods, int vk) {
+  for (const tcfg::Item& it : g.opt.toolbar.items) {
+    if (!it.visible || !tcfg::is_applicable(it.id, current_scope())) continue;
+    if (it.shortcut.set() && it.shortcut.mods == mods && it.shortcut.vk == vk) {
+      const int slot = slot_of_item(it.id);
+      if (slot >= 0) return overlay_cmd(slot);
+    }
+  }
+  return CMD_NONE;
+}
+
 void on_key_down(int vk, uint8_t mods) {
   if (g.edit != nullptr) return;  // 文字输入期间所有键交给 EDIT
   const bool shift = (mods & hotkey_math::kModShift) != 0;
@@ -2322,57 +2319,7 @@ void on_key_down(int vk, uint8_t mods) {
       break;
   }
 
-  const bool ctrl = (mods & hotkey_math::kModCtrl) != 0;
-
-  // Ctrl+1..9：按**可见工具顺序**选第 N 个工具（第 1 个 = 指针），与工具栏提示逐字对应。
-  if (ctrl && vk >= '1' && vk <= '9') {
-    const int want = vk - '1';
-    int pos = 0;
-    for (const tcfg::Item& it : g.opt.toolbar.items) {
-      if (!item_shown(it)) continue;
-      const int s = slot_of_item(it.id);
-      const bool is_tool =
-          (s == kOverlaySlotPointer) ||
-          (s >= kOverlaySlotToolFirst && s < kOverlaySlotToolFirst + am::kToolCount);
-      if (!is_tool) continue;
-      if (pos == want) {
-        apply_toolbar_command(overlay_cmd(s));
-        return;
-      }
-      ++pos;
-    }
-    return;
-  }
-  // Ctrl+动作键（固定表，与工具栏提示一致）。
-  if (ctrl && g.pin_edit_mode) {
-    // 贴图编辑只保留撤销/重做（复制/保存/贴图在贴图编辑里不适用，误触会直接关掉编辑器）。
-    if (vk == 'Z') apply_toolbar_command(overlay_cmd(kOverlaySlotUndo));
-    else if (vk == 'Y') apply_toolbar_command(overlay_cmd(kOverlaySlotRedo));
-    return;
-  }
-  if (ctrl) {
-    switch (vk) {
-      case 'Z':
-        apply_toolbar_command(overlay_cmd(kOverlaySlotUndo));
-        return;
-      case 'Y':
-        apply_toolbar_command(overlay_cmd(kOverlaySlotRedo));
-        return;
-      case 'C':
-        apply_toolbar_command(overlay_cmd(kOverlaySlotCopy));
-        return;
-      case 'S':
-        apply_toolbar_command(overlay_cmd(kOverlaySlotSave));
-        return;
-      case 'T':
-      case 'P':
-        apply_toolbar_command(overlay_cmd(kOverlaySlotPin));
-        return;
-      default:
-        return;
-    }
-  }
-  // 线宽 [ ]：位置语义，仅裸键。
+  // 线宽 [ ]：位置语义，仅裸键（带修饰键的组合留给可配置 chord）。
   if (mods == 0 && (vk == VK_OEM_4 || vk == VK_OEM_6)) {
     int index = 0;
     for (int i = 0; i < kOverlaySlotThicknessCount; ++i) {
@@ -2387,7 +2334,7 @@ void on_key_down(int vk, uint8_t mods) {
     }
     return;
   }
-  // Shift+1~9：选第 N 个预设颜色。
+  // Shift+1~9：选第 N 个预设颜色（位置语义）。
   if (shift && vk >= '1' && vk <= '9') {
     const int index = vk - '1';
     if (index < kOverlaySlotColorCount) {
@@ -2395,47 +2342,10 @@ void on_key_down(int vk, uint8_t mods) {
     }
     return;
   }
-  // 工具字母助记（与工具栏提示里的快捷键一致）。
-  switch (vk) {
-    case 'V':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotPointer));
-      return;
-    case 'R':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Rect)));
-      return;
-    case 'E':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Ellipse)));
-      return;
-    case 'L':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Line)));
-      return;
-    case 'A':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Arrow)));
-      return;
-    case 'P':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Pen)));
-      return;
-    case 'H':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Marker)));
-      return;
-    case 'M':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Mosaic)));
-      return;
-    case 'T':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Text)));
-      return;
-    case 'N':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Number)));
-      return;
-    case 'S':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Spot)));
-      return;
-    case 'D':
-      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Lens)));
-      return;
-    default:
-      break;
-  }
+  // 其余按键统一按可配置 chord 查表（工具 + 动作；默认前 9 个工具 Ctrl+1..9、动作 Ctrl+字母）。
+  // 全部转投 apply_toolbar_command：命令的副作用只写一份，键盘与鼠标不会两种行为。
+  const Cmd cmd = cmd_for_chord(mods, vk);
+  if (cmd != CMD_NONE) apply_toolbar_command(cmd);
 }
 
 void update_cursor_shape() {

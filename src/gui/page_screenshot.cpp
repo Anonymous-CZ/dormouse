@@ -229,7 +229,7 @@ float draw_toolbar_config_section(FrameContext& fc, UiState& st, float x, float 
 
   draw_text(gfx, "工具栏", x, y, 2, p.text_primary);
   y += 28;
-  draw_text(gfx, "勾选显示、拖左侧手柄调整顺序；普通截图与长截图共用这一套，工具快捷键固定为 Ctrl+1..9",
+  draw_text(gfx, "勾选显示、拖左侧手柄排序、点快捷键按钮录制组合键；普通截图与长截图共用这一套",
             x, y, 5, p.text_tertiary);
   y += 24;
 
@@ -286,9 +286,35 @@ float draw_toolbar_config_section(FrameContext& fc, UiState& st, float x, float 
     const bool is_section =
         (it.id == shot_toolbar_config::ItemId::Colors ||
          it.id == shot_toolbar_config::ItemId::Thickness);
-    if (is_section) {
-      draw_text(gfx, "整块", right - 40.0f, y, 5, p.text_disabled, true, 48.0f);
-      right -= 44.0f;
+    const bool recording = (sc.toolbar_record_index == i);
+    if (!is_section) {
+      const float recW = 118.0f;
+      std::string rec_text;
+      if (recording) {
+        rec_text = sc.toolbar_record_mods != 0
+                       ? ("已按住：" + hotkey_math::mods_label(sc.toolbar_record_mods))
+                       : std::string("请按组合键…");
+      } else {
+        const std::string label = shot_toolbar_config::chord_label(it.shortcut);
+        rec_text = label.empty() ? "设快捷键" : label;
+      }
+      Button rec;
+      rec.text = rec_text;
+      rec.style = recording ? BtnStyle::Accent : BtnStyle::Standard;
+      rec.rect = RectF(right - recW, y + 10.0f, recW, 28.0f);
+      draw_command_button(fc, rec, toolbar_item_cmd(i, kToolbarSlotRecord));
+      right -= recW + 6.0f;
+      if (it.shortcut.set()) {
+        Button clr;
+        clr.text = "×";
+        clr.style = BtnStyle::Subtle;
+        clr.rect = RectF(right - 22.0f, y + 12.0f, 22.0f, 24.0f);
+        draw_command_button(fc, clr, toolbar_item_cmd(i, kToolbarSlotClearKey));
+        right -= 26.0f;
+      }
+    } else {
+      draw_text(gfx, "整块 · 位置键", right - 96.0f, y, 5, p.text_disabled, true, 48.0f);
+      right -= 100.0f;
     }
 
     const float labelX = iconX + 32.0f;
@@ -299,9 +325,10 @@ float draw_toolbar_config_section(FrameContext& fc, UiState& st, float x, float 
     y += 52.0f;
   }
 
-  // 拖拽落点指示线：松手前给出「将插入到这里」的反馈（否则完全看不出会插到哪）。
+  // 拖拽落点指示线：松手前给出「将插入到这里」的反馈。
   if (sc.toolbar_drag_index >= 0 && sc.toolbar_drag_target >= 0 &&
-      sc.toolbar_drag_target <= static_cast<int>(sc.toolbar_rows.size())) {
+      sc.toolbar_drag_target <= static_cast<int>(sc.toolbar_rows.size()) &&
+      !sc.toolbar_rows.empty()) {
     const float line_y =
         (sc.toolbar_drag_target >= static_cast<int>(sc.toolbar_rows.size()))
             ? (sc.toolbar_rows.back().y + sc.toolbar_rows.back().h)

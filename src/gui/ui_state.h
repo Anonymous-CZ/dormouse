@@ -458,12 +458,17 @@ struct ScreenshotPageState {
   // 工具栏可配置项（3.42.0）：普通截图 / 长截图 / 贴图编辑共用同一份配置。
   shot_toolbar_config::Config toolbar = shot_toolbar_config::defaults();
   // 以下为「工具栏设置」分组的纯 UI 瞬态，不落盘：
-  //   toolbar_rows        —— 本帧各行矩形（逻辑坐标），拖拽重排据此判落点
-  //   toolbar_drag_index  —— 正在拖拽的源行下标（-1 = 未拖）
-  //   toolbar_drag_target —— 拖拽落点插入槽位（0..n；与源行同值表示不移动）
+  //   toolbar_record_index —— 正在录制快捷键的项下标（-1 = 未录）
+  //   toolbar_record_mods  —— 录制时按住的修饰键快照（实时提示用）
+  //   toolbar_rows         —— 本帧各行矩形（逻辑坐标），拖拽重排据此判落点
+  //   toolbar_drag_index   —— 正在拖拽的源行下标（-1 = 未拖）
+  //   toolbar_drag_target  —— 拖拽落点插入槽位（0..n）
+  int toolbar_record_index = -1;
+  uint8_t toolbar_record_mods = 0;
+  int64_t toolbar_record_deadline_ms = 0;
   std::vector<RectF> toolbar_rows;
   int toolbar_drag_index = -1;
-  int toolbar_drag_target = -1;
+  int toolbar_drag_target = -1;  // 拖拽落点插入槽位（0..n；与源行同值表示不移动）
 
   // 抓屏诊断（最近一次截图的结果；由 screenshot_host 回填，截图页原样展示）。
   // 刻意**不在绘制帧里做探测** —— dxgi_available() 要建 D3D11 设备（几十毫秒），

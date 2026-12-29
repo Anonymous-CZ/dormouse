@@ -127,7 +127,8 @@ void paint(Pin* pin) {
     if (pin->bitmap) {
       gfx.DrawImage(pin->bitmap.get(), Gdiplus::Rect(0, 0, w, h));
     }
-    if (pin->show_border && pin->hover) {
+    // 3.42.x：边框改为「启用即常显」，不再只随鼠标悬停出现（用户反馈悬停才出现像缺陷）。
+    if (pin->show_border) {
       Gdiplus::Pen pen(Gdiplus::Color(255, 0x00, 0x93, 0xF9), 2.0f);
       gfx.DrawRectangle(&pen, 1, 1, w - 3, h - 3);
     }
@@ -521,6 +522,11 @@ void show_menu(Pin* pin) {
   top.label = L"恒置顶";
   top.checked = pin->topmost;
   items.push_back(top);
+  MenuItem border;
+  border.id = pin_cmd(pin->index, kPinSlotBorder);
+  border.label = L"高亮边框";
+  border.checked = pin->show_border;
+  items.push_back(border);
   MenuItem reset;
   reset.id = pin_cmd(pin->index, kPinSlotReset);
   reset.label = L"恢复 100%";
@@ -580,6 +586,10 @@ void show_menu(Pin* pin) {
       target->topmost = !target->topmost;
       ::SetWindowPos(target->hwnd, target->topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      break;
+    case kPinSlotBorder:
+      target->show_border = !target->show_border;
+      ::InvalidateRect(target->hwnd, nullptr, FALSE);
       break;
     case kPinSlotReset:
       target->zoom_percent = 100;
