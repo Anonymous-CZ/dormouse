@@ -416,6 +416,49 @@ struct SliderDrag {
 
 SliderDrag g_drag;
 
+// 工具栏设置页的「拖动排序」状态（3.42.0）。与滑块同一套捕获模式：
+//   WM_LBUTTONDOWN：命中某行的拖拽手柄 → 记录源下标 + SetCapture
+//   WM_MOUSEMOVE（已捕获）：用 st.screenshot.toolbar_rows 的纵向中点算落点下标
+//   WM_LBUTTONUP：把源项移动到落点（顺序即截图 / 长截图工具条的显示顺序）
+// 行矩形由页面每帧回填（toolbar_rows），因此这里不重复推导布局，避免两处漂移。
+struct ToolbarDrag {
+  bool active = false;
+  HWND hwnd = nullptr;
+  int index = -1;   // 源行
+  int target = -1;  // 落点行
+};
+ToolbarDrag g_toolbar_drag;
+
+// 由光标纵向位置算出落点行（0..n-1）。用每行纵向中点作为分界。
+int toolbar_drop_target(int src, float logical_y) {
+  const auto& rows = g_ui.screenshot.toolbar_rows;
+  if (rows.empty()) return src;
+  int target = static_cast<int>(rows.size()) - 1;
+  for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+    if (logical_y < rows[static_cast<std::size_t>(i)].y + rows[static_cast<std::size_t>(i)].h * 0.5f) {
+      target = i;
+      break;
+    }
+  }
+  return target;
+}
+
+// 把 src 项移动到 target 位置（先删后插，src<target 时插点前移一位）。
+void toolbar_move_item(int src, int target) {
+  auto& items = g_ui.screenshot.toolbar.items;
+  const int n = static_cast<int>(items.size());
+  if (src < 0 || src >= n || target < 0 || target >= n || src == target) return;
+  auto item = items[static_cast<std::size_t>(src)];
+  items.erase(items.begin() + src);
+  int dst = target;
+  if (src < target) --dst;
+  if (dst < 0) dst = 0;
+  if (dst > static_cast<int>(items.size())) dst = static_cast<int>(items.size());
+  items.insert(items.begin() + dst, item);
+  settings_host::schedule_persist(g_ui);
+  runtime::invalidate();
+}
+
 // 放弃拖拽（捕获被抢 / 拖拽中途弹出对话框）：把「按住」视觉与逐行拖动标记一起复位。
 // 拖到一半的值刻意不保留 —— 中断的拖动本来就不该生效，下一帧回落到在途意图或设备真值。
 void clear_slider_drag_state(DisplayPageState& dp) {
@@ -2235,6 +2278,13 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       }
       // 滑块拖拽优先：带捕获期间不更新 hover（否则光标滑出滑块就会丢高亮），
       // 只把鼠标 x 换算成数值并重绘；真正下发延迟到 WM_LBUTTONUP。
+      if (g_toolbar_drag.active) {
+        g_toolbar_drag.target =
+            toolbar_drop_target(g_toolbar_drag.index,
+                                dpi::to_logical(static_cast<int>(GET_Y_LPARAM(lParam))));
+        runtime::invalidate();
+        return 0;
+      }
       if (g_drag.active) {
         if (update_slider_from_cursor(dpi::to_logical(static_cast<int>(GET_X_LPARAM(lParam))))) {
           runtime::invalidate();
@@ -2311,6 +2361,18 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       const float py = dpi::to_logical(static_cast<int>(GET_Y_LPARAM(lParam)));
       Cmd id = g_hits.hit_test(px, py);
       if (g_ui.dialog.is_open() && !passes_dialog_modal(id)) id = CMD_NONE;
+      // 工具栏设置：按在拖拽手柄上 → 开始拖动排序。
+      if (is_toolbar_command(static_cast<int>(id)) &&
+          toolbar_slot_of(static_cast<int>(id)) == kToolbarSlotDrag) {
+        g_toolbar_drag.active = true;
+        g_toolbar_drag.hwnd = hwnd;
+        g_toolbar_drag.index = toolbar_index_of(static_cast<int>(id));
+        g_toolbar_drag.target = g_toolbar_drag.index;
+        SetCapture(hwnd);
+        g_ui.hover_id = id;
+        runtime::invalidate();
+        return 0;
+      }
       if (!is_slider_command(static_cast<int>(id))) return 0;
       g_drag.active = true;
       g_drag.id = id;
@@ -2335,6 +2397,14 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
       }
       // 拖拽结束：以松手位置为准，释放捕获后再下发（不入队普通命令）
+      if (g_toolbar_drag.active) {
+        if (GetCapture() == hwnd) ReleaseCapture();
+        const int src = g_toolbar_drag.index;
+        const int tgt = g_toolbar_drag.target;
+        g_toolbar_drag = ToolbarDrag{};
+        toolbar_move_item(src, tgt);
+        return 0;
+      }
       if (g_drag.active) {
         update_slider_from_cursor(
             dpi::to_logical(static_cast<int>(GET_X_LPARAM(lParam))));
@@ -2360,6 +2430,10 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (g_drag.active) {
         g_drag = SliderDrag{};
         clear_slider_drag_state(g_ui.display);
+        runtime::invalidate();
+      }
+      if (g_toolbar_drag.active) {
+        g_toolbar_drag = ToolbarDrag{};
         runtime::invalidate();
       }
       return 0;
@@ -2464,6 +2538,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       // 全局热键录制超时兜底（3.16.0）：复用这拍 200ms 心跳，不新开定时器 ——
       // 没有它，用户点完「录制」去干别的，录制态会一直挂着并吞掉所有按键。
       expire_hotkey_recording(g_ui, now_ms());
+      expire_toolbar_recording(g_ui, now_ms());
       // 置顶倒计时提醒浮层：每拍重算视图（显示条件包含「主窗口是否被看着」，用户中途点回
       // 主窗口就该自动收起）。刻意不放进下面的重绘门控里 —— 那是主窗口的重绘节拍开关，
       // 与浮层（独立窗口、重绘自管）无关。空闲档下浮层收起最坏晚 1s，可接受。
@@ -2491,6 +2566,15 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const bool key_down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
         const bool sys_key = (msg == WM_SYSKEYDOWN || msg == WM_SYSKEYUP);
         if (capture_hotkey_key(g_ui, static_cast<int>(wParam), sys_key, key_down)) {
+          edit_fields::update_visibility(g_ui);
+          runtime::invalidate();
+          return 0;
+        }
+      }
+      // 工具栏设置页的快捷键录制（3.42.0）：优先于内置快捷键（Esc 取消 / 组合键提交）。
+      if (g_ui.screenshot.toolbar_record_index >= 0) {
+        const bool key_down = (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN);
+        if (capture_toolbar_shortcut_key(g_ui, static_cast<int>(wParam), key_down)) {
           edit_fields::update_visibility(g_ui);
           runtime::invalidate();
           return 0;
@@ -2596,6 +2680,8 @@ int run(GuiContext ctx) {
   // 载入设置与设备身份
   const auto settings = config_store::load_settings();
   settings_host::load(g_ui);
+  // 截图装配（3.42.0）：注册贴图「编辑…」回调（贴图编辑入口）。
+  screenshot_host::init(g_ui);
   // 调试开关（见 GuiContext 的说明）：都是进程级一次性设置，不落盘、不影响配置文件。
   if (ctx.debug_no_lock) power::set_lock_dry_run(true);
   if (ctx.debug_idle_sec > 0) {

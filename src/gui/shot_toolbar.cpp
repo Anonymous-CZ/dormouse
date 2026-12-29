@@ -91,6 +91,10 @@ const char* path_for_slot(int slot) {
       return lucide_icons::X;
     case kOverlaySlotClear:
       return lucide_icons::TRASH_2;
+    case kOverlaySlotCrop:
+      return lucide_icons::CROP;
+    case kOverlaySlotDone:
+      return lucide_icons::CHECK;
     default:
       return nullptr;
   }
@@ -98,9 +102,9 @@ const char* path_for_slot(int slot) {
 
 // 每个槽位的折线只解析一次。Lucide 路径坐标是 viewBox 单位，GDI+ 绘制时再缩放。
 const svg_path::Polylines& cached_polys(int slot) {
-  static std::array<svg_path::Polylines, kOverlaySlotClear + 1> cache;
-  static std::array<bool, kOverlaySlotClear + 1> ready{};
-  if (slot < 0 || slot > kOverlaySlotClear) {
+  static std::array<svg_path::Polylines, kOverlaySlotDone + 1> cache;
+  static std::array<bool, kOverlaySlotDone + 1> ready{};
+  if (slot < 0 || slot > kOverlaySlotDone) {
     static const svg_path::Polylines kEmpty;
     return kEmpty;
   }
@@ -143,7 +147,7 @@ void draw_lucide_paths(Gdiplus::Graphics& gfx, int slot, const RectF& r, const C
 void draw_glyph(void* gfx_ptr, int slot, const RectF& r, const Color& color) {
   if (gfx_ptr == nullptr) return;
   Gdiplus::Graphics& gfx = *static_cast<Gdiplus::Graphics*>(gfx_ptr);
-  if (slot < 0 || slot > kOverlaySlotClear) return;
+  if (slot < 0 || slot > kOverlaySlotDone) return;
 
   // 颜色 / 线宽由覆盖层直接画色块与圆点，不走字形绘制。
   if (slot >= kOverlaySlotColorFirst && slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {

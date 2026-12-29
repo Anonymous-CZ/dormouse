@@ -57,6 +57,8 @@ struct Pin {
 
 std::vector<Pin*> g_pins;
 int g_next_index = 0;
+EditCallback g_edit_cb = nullptr;
+void* g_edit_ctx = nullptr;
 
 Pin* find_pin(HWND hwnd) {
   for (Pin* p : g_pins) {
@@ -174,6 +176,8 @@ void show_menu(Pin* pin) {
   HMENU menu = ::CreatePopupMenu();
   if (menu == nullptr) return;
   const std::wstring top = pin->topmost ? L"✓ 恒置顶" : L"恒置顶";
+  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotEdit), L"编辑…");
+  ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotCopy), L"复制");
   ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotSave), L"另存为…");
   ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -197,6 +201,9 @@ void show_menu(Pin* pin) {
     Pin* target = find_index(index);
     if (target == nullptr) return;
     switch (slot) {
+      case kPinSlotEdit:
+        if (g_edit_cb != nullptr) g_edit_cb(g_edit_ctx, target->index);
+        break;
       case kPinSlotCopy: {
         std::string error;
         screenshot::image_io::copy_bgra(target->hwnd, target->bytes(), target->w, target->h,
@@ -628,5 +635,64 @@ void close_all() {
 int count() { return static_cast<int>(g_pins.size()); }
 
 void teardown() { close_all(); }
+
+void set_edit_callback(EditCallback cb, void* ctx) {
+  g_edit_cb = cb;
+  g_edit_ctx = ctx;
+}
+
+bool take_for_edit(int index, Content& out, std::string& error) {
+  error.clear();
+  Pin* p = find_index(index);
+  if (p == nullptr) {
+    error = "贴图不存在";
+    return false;
+  }
+  out.w = p->w;
+  out.h = p->h;
+  out.pixels.resize(static_cast<std::size_t>(p->w) * static_cast<std::size_t>(p->h) * 4u);
+  std::memcpy(out.pixels.data(), p->bytes(), out.pixels.size());
+  RECT rc{};
+  ::GetWindowRect(p->hwnd, &rc);
+  out.pos = POINT{rc.left, rc.top};
+  out.zoom_percent = p->zoom_percent;
+  out.alpha = p->alpha;
+  out.topmost = p->topmost;
+  out.show_border = p->show_border;
+  ::ShowWindow(p->hwnd, SW_HIDE);  // 编辑期间先藏起来（覆盖层是全屏的，免得在半透明下面露馅）
+  return true;
+}
+
+bool apply_edit(int index, std::vector<uint8_t>&& pixels, int w, int h) {
+  Pin* p = find_index(index);
+  if (p == nullptr) return false;
+  if (w <= 0 || h <= 0 ||
+      pixels.size() != static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u) {
+    return false;
+  }
+  p->pixels8 = std::move(pixels);
+  std::vector<uint32_t>().swap(p->pixels32);
+  p->w = w;
+  p->h = h;
+  p->bitmap = std::make_unique<Gdiplus::Bitmap>(w, h, w * 4, PixelFormat32bppRGB, p->bytes());
+  if (p->bitmap->GetLastStatus() != Gdiplus::Ok) return false;
+
+  RECT rc{};
+  ::GetWindowRect(p->hwnd, &rc);
+  const int nw = std::max(8, p->w * p->zoom_percent / 100);
+  const int nh = std::max(8, p->h * p->zoom_percent / 100);
+  ::SetWindowPos(p->hwnd, p->topmost ? HWND_TOPMOST : HWND_TOP, rc.left, rc.top, nw, nh,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  apply_region(p, nw, nh);
+  ::InvalidateRect(p->hwnd, nullptr, FALSE);
+  return true;
+}
+
+void cancel_edit(int index) {
+  Pin* p = find_index(index);
+  if (p == nullptr) return;
+  ::SetWindowPos(p->hwnd, p->topmost ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
 
 }  // namespace gui::pin_window

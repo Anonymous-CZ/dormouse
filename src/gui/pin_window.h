@@ -51,6 +51,37 @@ struct Options {
   int alpha = 100;          // 10~100
 };
 
+// ── 贴图编辑（3.42.0）──
+//
+// 右键「编辑…」把这张贴图的像素交给标注编辑器（复用截图全部 11 种工具 + 裁切），
+// 完成后写回**当前**贴图。为避免与「新建贴图」混淆，编辑期间原窗口隐藏，完成后
+// 用新像素替换并恢复到原位置 / 缩放 / 透明度；取消则原样恢复。
+
+// 一张贴图的完整内容快照（take_for_edit 填，交给编辑器）。
+struct Content {
+  std::vector<uint8_t> pixels;  // BGRA，自顶向下，w*h*4
+  int w = 0;
+  int h = 0;
+  POINT pos{};
+  int zoom_percent = 100;
+  int alpha = 100;
+  bool topmost = true;
+  bool show_border = true;
+};
+
+// 编辑请求回调：用户在某张贴图上点了「编辑…」。由 screenshot_host 注册并驱动编辑器。
+using EditCallback = void (*)(void* ctx, int index);
+void set_edit_callback(EditCallback cb, void* ctx);
+
+// 取一张贴图的内容（复制像素）并隐藏它，准备进入编辑。失败返回 false。
+bool take_for_edit(int index, Content& out, std::string& error);
+
+// 编辑完成：用新像素替换指定贴图，恢复原位置 / 缩放 / 透明度并显示。
+bool apply_edit(int index, std::vector<uint8_t>&& pixels, int w, int h);
+
+// 取消编辑：原样重新显示（像素未动）。
+void cancel_edit(int index);
+
 // 用一张 BGRA 位图（自顶向下）创建贴图窗口，图片会被复制一份。
 // screen_pos 是新窗口左上角的屏幕坐标；坐标会夹进虚屏，保证不会开到屏幕外。
 bool show_pin(const void* bgra, int w, int h, int pitch, POINT screen_pos, const Options& opt,

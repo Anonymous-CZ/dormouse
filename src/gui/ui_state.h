@@ -19,6 +19,7 @@
 #include "gui/display_intent.h"
 #include "gui/display_page_math.h"  // 逐屏亮度行 / 软件音量行的状态与布局
 #include "gui/hotkey_math.h"// 全局热键绑定（纯逻辑，无windows 依赖）
+#include "gui/shot_toolbar_config.h"  // 截图工具栏的可配置次序 / 显隐 / 快捷键（3.42.0）
 #include "gui/thermal_guard_math.h"  // ThermalGuardUi 的状态机（纯逻辑，无 Win32 依赖）
 #include "gui/idle_watch_math.h"  // IdleWatchState 的动作/时长/目标归一
 #include "gui/input_lock_math.h"  // InputLockState 的时长默认值 / 反悔窗口 / 紧急组合文案
@@ -453,6 +454,19 @@ struct ScreenshotPageState {
   std::string block_apps;        // 输入框原文：`|` 分隔的程序名
   bool pin_top = true;           // 贴图恒置顶
   bool pin_border = true;        // 贴图悬停时画高亮边框（关掉后贴图完全干净）
+
+  // 工具栏可配置项（3.42.0）：普通截图 / 长截图 / 贴图编辑共用同一份配置。
+  shot_toolbar_config::Config toolbar = shot_toolbar_config::defaults();
+  // 以下为「工具栏设置」分组的纯 UI 瞬态，不落盘：
+  //   toolbar_record_index —— 正在录制快捷键的项下标（-1 = 未录）
+  //   toolbar_record_mods  —— 录制时按住的修饰键快照（实时提示用）
+  //   toolbar_rows         —— 本帧各行矩形（逻辑坐标），拖拽重排据此判落点
+  //   toolbar_drag_index   —— 正在拖拽的源行下标（-1 = 未拖）
+  int toolbar_record_index = -1;
+  uint8_t toolbar_record_mods = 0;
+  int64_t toolbar_record_deadline_ms = 0;
+  std::vector<RectF> toolbar_rows;
+  int toolbar_drag_index = -1;
 
   // 抓屏诊断（最近一次截图的结果；由 screenshot_host 回填，截图页原样展示）。
   // 刻意**不在绘制帧里做探测** —— dxgi_available() 要建 D3D11 设备（几十毫秒），

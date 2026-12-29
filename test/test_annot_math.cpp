@@ -224,6 +224,43 @@ void test_clamp_shape() {
         "越界标注被夹进选区");
 }
 
+void test_crop_shapes() {
+  // 防的症状：贴图裁切后标注停在旧位置（整体偏移了被裁掉的那一截），
+  // 或界外标注还留着、绘制时在缓冲边界外白白占内存。
+  std::vector<Shape> shapes;
+  Shape a;  // 完全在裁切框内，裁切后应整体左移/上移
+  a.tool = Tool::Rect;
+  a.rect = RectI{120, 130, 40, 30};
+  shapes.push_back(a);
+
+  Shape b;  // 部分相交（跨过裁切右边），应保留
+  b.tool = Tool::Ellipse;
+  b.rect = RectI{180, 120, 60, 40};
+  shapes.push_back(b);
+
+  Shape c;  // 完全在裁切框外，应丢弃
+  c.tool = Tool::Text;
+  c.rect = RectI{400, 400, 20, 20};
+  shapes.push_back(c);
+
+  const RectI crop{100, 100, 120, 100};  // 新画布 120x100，原点移到 (100,100)
+  am::crop_shapes(shapes, crop);
+
+  CHECK(shapes.size() == 2, "裁切丢弃完全界外的标注、保留相交的");
+  CHECK((shapes.size() >= 1 && shapes[0].rect.x == 20 && shapes[0].rect.y == 30),
+        "裁切后界内标注平移到新原点");
+
+  // 轨迹类工具（画笔）裁切后 pts 一起平移。
+  std::vector<Shape> track;
+  Shape pen;
+  pen.tool = Tool::Pen;
+  pen.pts = {PointI{110, 110}, PointI{150, 160}};
+  track.push_back(pen);
+  am::crop_shapes(track, RectI{100, 100, 200, 200});
+  CHECK((track.size() == 1 && track[0].pts[0].x == 10 && track[0].pts[1].y == 60),
+        "裁切后轨迹类工具的 pts 一起平移");
+}
+
 }  // namespace
 
 int main() {
@@ -239,6 +276,7 @@ int main() {
   test_mosaic_block();
   test_draft_outline();
   test_clamp_shape();
+  test_crop_shapes();
 
   if (g_fail != 0) {
     std::printf("\n%d check(s) FAILED\n", g_fail);

@@ -2255,6 +2255,11 @@ void on_screenshot_command(Cmd id, UiState& st) {
     case kShotSlotPinBorder:
       sc.pin_border = !sc.pin_border;
       break;
+    case kShotSlotToolbarReset:
+      sc.toolbar = shot_toolbar_config::defaults();
+      cancel_toolbar_recording(st);
+      toast_queue().push("工具栏已恢复默认", Tone::Success);
+      break;
     case kShotSlotTemplateDropdown:
       // 就地展开/收起（3.23.6）。不是落盘状态，只是 UI 瞬态。
       sc.template_dropdown_open = !sc.template_dropdown_open;
@@ -2308,6 +2313,115 @@ void on_screenshot_command(Cmd id, UiState& st) {
   runtime::invalidate();
 }
 
+// ── 工具栏设置页命令 + 快捷键录制（3.42.0）──
+void on_toolbar_command(Cmd id, UiState& st) {
+  ScreenshotPageState& sc = st.screenshot;
+  const int idx = toolbar_index_of(static_cast<int>(id));
+  const int slot = toolbar_slot_of(static_cast<int>(id));
+  if (idx < 0 || idx >= static_cast<int>(sc.toolbar.items.size())) return;
+  shot_toolbar_config::Item& item = sc.toolbar.items[static_cast<std::size_t>(idx)];
+  using shot_toolbar_config::ItemId;
+  switch (slot) {
+    case kToolbarSlotToggle:
+      // 指针 / 复制 / 关闭 是「不锁死」的兜底按钮，禁止隐藏（否则用户可能把工具栏做成没法用）。
+      if (item.visible && (item.id == ItemId::Pointer || item.id == ItemId::Copy ||
+                           item.id == ItemId::Close)) {
+        toast_queue().push("指针 / 复制 / 关闭 是必留按钮，不能隐藏", Tone::Caution);
+        runtime::invalidate();
+        return;
+      }
+      item.visible = !item.visible;
+      break;
+    case kToolbarSlotRecord:
+      cancel_toolbar_recording(st);
+      sc.toolbar_record_index = idx;
+      sc.toolbar_record_mods = 0;
+      sc.toolbar_record_deadline_ms = now_ms() + 5000;
+      break;
+    case kToolbarSlotClearKey:
+      item.shortcut = shot_toolbar_config::Chord{};
+      break;
+    case kToolbarSlotUp:
+      if (idx > 0) {
+        const shot_toolbar_config::Item tmp = sc.toolbar.items[static_cast<std::size_t>(idx - 1)];
+        sc.toolbar.items[static_cast<std::size_t>(idx - 1)] = item;
+        sc.toolbar.items[static_cast<std::size_t>(idx)] = tmp;
+      }
+      break;
+    case kToolbarSlotDown:
+      if (idx + 1 < static_cast<int>(sc.toolbar.items.size())) {
+        const shot_toolbar_config::Item tmp = sc.toolbar.items[static_cast<std::size_t>(idx + 1)];
+        sc.toolbar.items[static_cast<std::size_t>(idx + 1)] = item;
+        sc.toolbar.items[static_cast<std::size_t>(idx)] = tmp;
+      }
+      break;
+    default:
+      return;  // 拖拽手柄只用于命中/拖动定位，不派发命令
+  }
+  settings_host::schedule_persist(st);
+  runtime::invalidate();
+}
+
+void cancel_toolbar_recording(UiState& st) {
+  if (st.screenshot.toolbar_record_index < 0) return;
+  st.screenshot.toolbar_record_index = -1;
+  st.screenshot.toolbar_record_mods = 0;
+  st.screenshot.toolbar_record_deadline_ms = 0;
+  runtime::invalidate();
+}
+
+void expire_toolbar_recording(UiState& st, int64_t now) {
+  if (st.screenshot.toolbar_record_index < 0) return;
+  if (now < st.screenshot.toolbar_record_deadline_ms) return;
+  cancel_toolbar_recording(st);
+  toast_queue().push("已取消录制（5 秒未按键）", Tone::Neutral);
+}
+
+bool capture_toolbar_shortcut_key(UiState& st, int vk, bool key_down) {
+  ScreenshotPageState& sc = st.screenshot;
+  if (sc.toolbar_record_index < 0) return false;
+  if (key_down && vk == VK_ESCAPE) {
+    cancel_toolbar_recording(st);
+    return true;
+  }
+  if (!key_down) return true;  // 抬起事件消费掉，不落到内置快捷键
+  if (hotkey_math::is_modifier_vk(vk)) {
+    sc.toolbar_record_mods = hotkey_host::sample_mods();
+    runtime::invalidate();
+    return true;
+  }
+  const int idx = sc.toolbar_record_index;
+  if (idx < 0 || idx >= static_cast<int>(sc.toolbar.items.size())) {
+    cancel_toolbar_recording(st);
+    return true;
+  }
+  shot_toolbar_config::Item& item = sc.toolbar.items[static_cast<std::size_t>(idx)];
+  if (item.id == shot_toolbar_config::ItemId::Colors ||
+      item.id == shot_toolbar_config::ItemId::Thickness) {
+    toast_queue().push("颜色 / 线宽是整块，不支持单独快捷键", Tone::Caution);
+    return true;
+  }
+  if (shot_toolbar_config::is_reserved_vk(vk)) {
+    toast_queue().push("该键有固定用途（Esc / Enter / [ ] 等），请换一个", Tone::Caution);
+    return true;  // 保持录制态，允许用户重按
+  }
+  shot_toolbar_config::Chord chord;
+  chord.mods = hotkey_host::sample_mods();
+  chord.vk = vk;
+  if (shot_toolbar_config::has_conflict(sc.toolbar, item.id, chord)) {
+    toast_queue().push("该快捷键已被其它按钮占用，请换一个", Tone::Caution);
+    return true;
+  }
+  item.shortcut = chord;
+  toast_queue().push(std::string(shot_toolbar_config::item_label(item.id)) + " 已设为 " +
+                         shot_toolbar_config::chord_label(chord),
+                     Tone::Success);
+  cancel_toolbar_recording(st);
+  settings_host::schedule_persist(st);
+  runtime::invalidate();
+  return true;
+}
+
 void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hwnd) {
   if (id == CMD_NONE) return;
   // 「文件名模板」就地展开的下拉：点到任何其它地方都先收起（3.23.6）。
@@ -2353,6 +2467,9 @@ void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hw
     // 截图页（3.23.0）：必须排在兜底分支之前，否则会被 on_plan_center_command 接走
     // （与性能监控 / 全局热键同一条注意事项）。
     on_screenshot_command(id, st);
+  } else if (is_toolbar_command(static_cast<int>(id))) {
+    // 工具栏设置页（3.42.0）：同样必须排在兜底分支之前。
+    on_toolbar_command(id, st);
   } else if (is_display_command(static_cast<int>(id))) {
     on_display_command(id, st);
   } else if (is_metrics_command(static_cast<int>(id))) {

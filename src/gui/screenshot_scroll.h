@@ -46,6 +46,7 @@
 #include <string>
 
 #include "gui/screenshot_naming.h"
+#include "gui/shot_toolbar_config.h"
 
 namespace gui::screenshot_scroll {
 
@@ -65,6 +66,8 @@ struct Options {
   //     避免侧栏高亮/独立滚动污染长图（边距列本来就不参与哈希匹配，覆盖是安全的）。
   bool stitch_sticky_top = true;
   bool stitch_side_fixed = false;
+  // 工具栏可配置项（3.42.0）：与覆盖层共用同一份配置（显示 / 顺序 / 快捷键）。
+  shot_toolbar_config::Config toolbar;
 };
 
 // 开始长截图会话（sel = 选区，虚屏物理像素坐标）。失败返回 false 并填 error。

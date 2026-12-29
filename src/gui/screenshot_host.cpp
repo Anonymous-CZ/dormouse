@@ -162,6 +162,7 @@ screenshot_overlay::Options build_options(const UiState& st) {
   opt.color = 0xFFFF3B30;
   opt.thickness = 3;
   opt.long_on_scroll = st.screenshot.long_on_scroll;  // 选区内滚轮是否转长截图（3.33.2）
+  opt.toolbar = st.screenshot.toolbar;                // 工具栏可配置（3.42.0）
   return opt;
 }
 
@@ -171,6 +172,56 @@ void refresh_diagnostics(UiState& st) {
   st.screenshot.diag_note = diag.note;
   st.screenshot.diag_ms = diag.grab_ms;
   st.screenshot.diag_monitors = diag.monitor_count;
+}
+
+// ── 贴图编辑（3.42.0）──
+// 单张编辑是独占的：与截图覆盖层同一时刻只允许一个会话。编辑期间原贴图隐藏，
+// 结束后写回同一张（applied）或原样恢复（取消）。
+struct PinEditPending {
+  int index = -1;
+  UiState* state = nullptr;
+} g_pin_edit;
+
+void on_pin_edit_finished(void* /*ctx*/, bool applied, std::vector<uint8_t> pixels, int w, int h) {
+  const int index = g_pin_edit.index;
+  UiState* st = g_pin_edit.state;
+  g_pin_edit = PinEditPending{};
+  if (index < 0) return;
+  if (applied) {
+    if (pin_window::apply_edit(index, std::move(pixels), w, h)) {
+      push_toast("贴图已更新", Tone::Success);
+    } else {
+      pin_window::cancel_edit(index);
+      push_toast("贴图写回失败", Tone::Danger);
+    }
+  } else {
+    pin_window::cancel_edit(index);
+  }
+  if (st != nullptr) runtime::invalidate();
+}
+
+void on_pin_edit_requested(void* ctx, int index) {
+  auto* st = static_cast<UiState*>(ctx);
+  if (st == nullptr) return;
+  if (screenshot_overlay::active()) return;
+  pin_window::Content content;
+  std::string error;
+  if (!pin_window::take_for_edit(index, content, error)) {
+    push_toast(error.empty() ? "无法编辑这张贴图" : error, Tone::Caution);
+    return;
+  }
+  g_pin_edit.index = index;
+  g_pin_edit.state = st;
+  const screenshot_overlay::Options opt = build_options(*st);
+  if (!screenshot_overlay::begin_pin_edit(content.pixels.data(), content.w, content.h, content.pos,
+                                          opt, &on_pin_edit_finished, nullptr, error)) {
+    pin_window::cancel_edit(index);
+    g_pin_edit = PinEditPending{};
+    push_toast(error.empty() ? "打开贴图编辑失败" : error, Tone::Danger);
+    return;
+  }
+  log_line("pin edit: begin index=" + std::to_string(index) + " " + std::to_string(content.w) + "x" +
+           std::to_string(content.h));
 }
 
 // 待启动的长截图会话（3.33.2）。覆盖层在选区内收到滚轮时置 diag.long_request，
@@ -227,6 +278,11 @@ void on_overlay_finished(void* /*ctx*/, const std::string& message, bool error_l
 
 }  // namespace
 
+void init(UiState& st) {
+  // 贴图右键「编辑…」的回调：窗口生命周期内只注册一次（pin_window 全局单例）。
+  pin_window::set_edit_callback(&on_pin_edit_requested, &st);
+}
+
 void begin_scroll_session() {
   if (!g_start.pending) return;
   const RECT sel = g_start.sel;
@@ -246,6 +302,7 @@ void begin_scroll_session() {
   // 拼接策略（3.34.0）：顶部固定区检测 / 左右侧栏继承，由截图页「行为」分组控制。
   opt.stitch_sticky_top = st->screenshot.stitch_sticky_top;
   opt.stitch_side_fixed = st->screenshot.stitch_side_fixed;
+  opt.toolbar = st->screenshot.toolbar;  // 工具栏可配置（3.42.0）
   std::string error;
   if (!screenshot_scroll::begin(sel, opt, error)) {
     push_toast(error.empty() ? "长截图启动失败" : error, Tone::Danger);

@@ -16,6 +16,9 @@
 
 namespace gui::screenshot_host {
 
+// 装配一次性回调（贴图编辑入口）。主窗口启动、UiState 就绪后调用一次。
+void init(UiState& st);
+
 // 交互式截图（框选 + 标注）。失败时把真因写进 st.screenshot.last_error 并弹 Toast。
 bool start(UiState& st);
 

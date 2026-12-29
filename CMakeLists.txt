@@ -1348,6 +1348,19 @@ else()
   target_compile_options(test_shot_toolbar PRIVATE -O2 -Wall -static)
 endif()
 
+# 工具栏可配置模型单测（3.42.0）：gui/shot_toolbar_config.h 纯逻辑，仅依赖 nlohmann/json。
+add_executable(test_shot_toolbar_config
+  test/test_shot_toolbar_config.cpp
+)
+target_include_directories(test_shot_toolbar_config PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
+if(MSVC)
+  target_compile_options(test_shot_toolbar_config PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_shot_toolbar_config PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_shot_toolbar_config PRIVATE -O2 -Wall -static)
+endif()
+
 # 主页快捷预设单测（3.36.x）：gui/home_presets.h 纯常量，不依赖 windows.h。
 add_executable(test_home_presets
   test/test_home_presets.cpp
@@ -1466,6 +1479,7 @@ if(BUILD_TESTING)
   add_test(NAME test_dib_math COMMAND test_dib_math)
   add_test(NAME test_annot_math COMMAND test_annot_math)
   add_test(NAME test_shot_toolbar COMMAND test_shot_toolbar)
+  add_test(NAME test_shot_toolbar_config COMMAND test_shot_toolbar_config)
   add_test(NAME test_home_presets COMMAND test_home_presets)
   add_test(NAME test_home_actions COMMAND test_home_actions)
   add_test(NAME test_canvas_view COMMAND test_canvas_view)

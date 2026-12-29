@@ -138,6 +138,10 @@ inline constexpr const char* PLUS =
 inline constexpr const char* CHECK =
     "M20 6 9 17l-5-5";
 
+// 裁切（Lucide crop）：两个 L 形直角，交汇处截出矩形。
+inline constexpr const char* CROP =
+    "M6 2v14a2 2 0 0 0 2 2h14 M18 22V8a2 2 0 0 0-2-2H2";
+
 inline constexpr const char* INFO =
     "M2 12a10 10 0 1 0 20 0a10 10 0 1 0 -20 0z M12 16v-4 M12 8h.01";
 

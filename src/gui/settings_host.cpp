@@ -280,6 +280,8 @@ void load(UiState& st) {
     sc.block_apps = s.value("screenshotBlockApps", "");
     sc.pin_top = s.value("screenshotPinTop", true);
     sc.pin_border = s.value("screenshotPinBorder", true);
+    // 工具栏可配置（3.42.0）：缺键 = 出厂默认；坏值由 from_json 容忍并规范化。
+    sc.toolbar = shot_toolbar_config::from_json(s.value("screenshotToolbar", nlohmann::json::array()));
     // 保存目录不存在就清空（回退系统「图片」）：写错的路径会让每次保存都失败，
     // 而用户从界面上看不出「为什么保存不了」。
     if (!sc.save_dir.empty()) {
@@ -367,6 +369,7 @@ void persist(UiState& st) {
   s["screenshotBlockApps"] = st.screenshot.block_apps;
   s["screenshotPinTop"] = st.screenshot.pin_top;
   s["screenshotPinBorder"] = st.screenshot.pin_border;
+  s["screenshotToolbar"] = shot_toolbar_config::to_json(st.screenshot.toolbar);
   write_wake_repeat_keys(s, st);
   config_store::save_settings(s);
 }

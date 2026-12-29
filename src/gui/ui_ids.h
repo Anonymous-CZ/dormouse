@@ -1024,6 +1024,7 @@ constexpr int kShotSlotPinBorder = 34;  // 「贴图显示边框」开关（3.24
 // 长截图拼接策略（3.34.0）：顶部固定区检测 / 左右侧栏继承。
 constexpr int kShotSlotStitchSticky = 36;
 constexpr int kShotSlotStitchSide = 37;
+constexpr int kShotSlotToolbarReset = 38;  // 「恢复默认工具栏」按钮（3.42.0）
 // 文件名模板下拉：槽位 33 = 展开/收起按钮；16..22 原来的 7 个格子命令**保留为下拉项命令**
 // （号位复用，避免动 kScreenshotPageCmdMax 与谓词；绘制侧不再画那 7 个并排格子）。
 constexpr int kShotSlotTemplateDropdown = 33;
@@ -1059,6 +1060,11 @@ constexpr int kOverlaySlotColorCount = 9;
 constexpr int kOverlaySlotThicknessFirst = 30;  // 30..34：5 档线宽
 constexpr int kOverlaySlotThicknessCount = 5;
 constexpr int kOverlaySlotDelete = 35;
+// 贴图编辑模式专属（3.42.0）：裁切工具 + 「应用/取消裁切」+ 「完成（写回贴图）」。
+constexpr int kOverlaySlotCrop = 36;
+constexpr int kOverlaySlotCropApply = 37;
+constexpr int kOverlaySlotCropCancel = 38;
+constexpr int kOverlaySlotDone = 39;
 
 inline Cmd overlay_cmd(int slot) { return static_cast<Cmd>(kScreenshotOverlayCmdBase + slot); }
 inline bool is_overlay_command(int id) {
@@ -1071,7 +1077,7 @@ inline int overlay_slot_of(int id) { return id - kScreenshotOverlayCmdBase; }
 // 每张贴图都是独立的顶层窗口，右键菜单是原生 TrackPopupMenu，命令经 WM_COMMAND 回来。
 // 一张贴图占 kPinCmdStride 个槽位，菜单项按下标取回（与计划行 same 套路）。
 constexpr int kPinCmdBase = 27000;
-constexpr int kPinCmdStride = 8;
+constexpr int kPinCmdStride = 16;
 constexpr int kPinMaxWindows = 32;
 
 constexpr int kPinSlotCopy = 0;      // 复制到剪贴板
@@ -1082,6 +1088,7 @@ constexpr int kPinSlotClose = 4;     // 关闭这一张
 constexpr int kPinSlotCloseAll = 5;  // 关闭全部
 constexpr int kPinSlotAlphaDown = 6; // 更透明
 constexpr int kPinSlotAlphaUp = 7;   // 更不透明
+constexpr int kPinSlotEdit = 8;      // 编辑（标注 + 裁切，3.42.0）
 
 inline Cmd pin_cmd(int index, int slot) {
   return static_cast<Cmd>(kPinCmdBase + index * kPinCmdStride + slot);
@@ -1091,5 +1098,30 @@ inline bool is_pin_command(int id) {
 }
 inline int pin_index_of(int id) { return (id - kPinCmdBase) / kPinCmdStride; }
 inline int pin_slot_of(int id) { return (id - kPinCmdBase) % kPinCmdStride; }
+
+// ───────────────────────── 工具栏设置页命令段（3.42.0）─────────────────────────
+//
+// 截图页「工具栏」分组里每一行（一个可配项）占 kToolbarCmdStride 个槽位：
+//   toggle 显示开关 / record 录制快捷键 / clear-key 清除快捷键 / up 上移 / down 下移 /
+//   drag 拖拽手柄（只用于命中与拖拽定位，dispatch 不处理）。
+// 段基址取 35000（其余段最大到 33000 的流水线节点），与贴图 / 截图页 / 覆盖层段不重叠。
+constexpr int kToolbarCmdBase = 35000;
+constexpr int kToolbarCmdStride = 8;
+constexpr int kToolbarMaxItems = 32;  // 与 shot_toolbar_config::kItemCount（21）留余量
+constexpr int kToolbarSlotToggle = 0;
+constexpr int kToolbarSlotRecord = 1;
+constexpr int kToolbarSlotClearKey = 2;
+constexpr int kToolbarSlotUp = 3;
+constexpr int kToolbarSlotDown = 4;
+constexpr int kToolbarSlotDrag = 5;
+
+inline Cmd toolbar_item_cmd(int index, int slot) {
+  return static_cast<Cmd>(kToolbarCmdBase + index * kToolbarCmdStride + slot);
+}
+inline bool is_toolbar_command(int id) {
+  return id >= kToolbarCmdBase && id < kToolbarCmdBase + kToolbarMaxItems * kToolbarCmdStride;
+}
+inline int toolbar_index_of(int id) { return (id - kToolbarCmdBase) / kToolbarCmdStride; }
+inline int toolbar_slot_of(int id) { return (id - kToolbarCmdBase) % kToolbarCmdStride; }
 
 }  // namespace gui

@@ -231,6 +231,15 @@ void expire_hotkey_recording(UiState& st, int64_t now);
 // 收到 kMsgHotkeyStatus（钩子装 / 卸结果）：刷新界面镜像，失败时弹一次 Toast。
 void handle_hotkey_status(UiState& st);
 
+// ── 工具栏设置页命令（3.42.0）──
+// 每行命令编码见 ui_ids.h 的 kToolbarSlot*。toggle / record / clear-key / up / down。
+void on_toolbar_command(Cmd id, UiState& st);
+// 录制工具项快捷键（由窗口过程在 WM_KEYDOWN / SYSKEYDOWN 调用）。
+// 返回 true 表示该按键已被录制流程消费（调用方据此吞掉，别再走内置快捷键）。
+bool capture_toolbar_shortcut_key(UiState& st, int vk, bool key_down);
+void cancel_toolbar_recording(UiState& st);
+void expire_toolbar_recording(UiState& st, int64_t now);
+
 // ── 临时禁用鼠标 / 键盘（3.21.0）──
 //
 // 落地链路（与全局热键同构）：

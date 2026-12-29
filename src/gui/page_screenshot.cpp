@@ -20,6 +20,7 @@
 #include "gui/hotkey_host.h"
 #include "gui/icons.h"
 #include "gui/screenshot_naming.h"
+#include "gui/shot_toolbar.h"
 #include "version.h"
 
 namespace gui {
@@ -186,6 +187,151 @@ void draw_hotkey_row(FrameContext& fc, int row, float x, float y, float w) {
   clear_btn.style = BtnStyle::Subtle;
   clear_btn.rect = RectF(clear_x, btn_y, btn_w, 28.0f);
   draw_command_button(fc, clear_btn, hotkey_row_cmd(row, kHotkeySlotClear));
+}
+
+// 工具项 → 覆盖层图标 slot（与覆盖层 layout_toolbar 的映射一致）；Color/Thickness 返回 -1。
+int toolbar_item_glyph_slot(shot_toolbar_config::ItemId id) {
+  using shot_toolbar_config::ItemId;
+  switch (id) {
+    case ItemId::Pointer:
+      return kOverlaySlotPointer;
+    case ItemId::Undo:
+      return kOverlaySlotUndo;
+    case ItemId::Redo:
+      return kOverlaySlotRedo;
+    case ItemId::Clear:
+      return kOverlaySlotClear;
+    case ItemId::Close:
+      return kOverlaySlotClose;
+    case ItemId::Save:
+      return kOverlaySlotSave;
+    case ItemId::Pin:
+      return kOverlaySlotPin;
+    case ItemId::Copy:
+      return kOverlaySlotCopy;
+    default:
+      break;
+  }
+  const int v = static_cast<int>(id);
+  if (v >= static_cast<int>(ItemId::Rect) && v <= static_cast<int>(ItemId::Lens)) {
+    return kOverlaySlotToolFirst + (v - 1);
+  }
+  return -1;  // Colors / Thickness
+}
+
+// 「工具栏」分组（3.42.0）：每个可配项一行——拖拽手柄 + 图标 + 名称 + 快捷键录制 + 显隐开关
+// + 上移/下移。返回内容底部（同一滚动坐标系），并把每行矩形回填到 sc.toolbar_rows 供拖拽定位。
+float draw_toolbar_config_section(FrameContext& fc, UiState& st, float x, float y, float w) {
+  const Palette& p = fc.palette();
+  void* gfx = fc.gfx();
+  ScreenshotPageState& sc = st.screenshot;
+  sc.toolbar_rows.clear();
+
+  draw_text(gfx, "工具栏", x, y, 2, p.text_primary);
+  y += 28;
+  draw_text(gfx, "勾选显示、拖左侧手柄排序、点快捷键按钮录制组合键；普通截图与长截图共用这一套",
+            x, y, 5, p.text_tertiary);
+  y += 24;
+
+  const int n = static_cast<int>(sc.toolbar.items.size());
+  for (int i = 0; i < n; ++i) {
+    shot_toolbar_config::Item& it = sc.toolbar.items[static_cast<std::size_t>(i)];
+    const RectF row(x, y, w, 48.0f);
+    draw_card(gfx, row);
+    sc.toolbar_rows.push_back(row);
+
+    // 拖拽手柄
+    const RectF handle(x + 6.0f, y + 8.0f, 26.0f, 32.0f);
+    draw_text(gfx, "≡", handle.x + 4.0f, y, 7, p.text_tertiary, true, 48.0f);
+    fc.register_hit(handle, toolbar_item_cmd(i, kToolbarSlotDrag), "按住拖动调整顺序");
+
+    // 图标
+    const float iconX = x + 34.0f;
+    const int slot = toolbar_item_glyph_slot(it.id);
+    if (slot >= 0) {
+      shot_toolbar::draw_glyph(gfx, slot, RectF(iconX, y + 11.0f, 26.0f, 26.0f),
+                               it.visible ? p.text_primary : p.text_disabled);
+    } else {
+      // 色板 / 线宽整块：画一个示意小方块即可。
+      fill_rounded_safe(gfx, RectF(iconX, y + 16.0f, 20.0f, 16.0f),
+                        it.visible ? p.accent_subtle : p.control_hover, 3.0f);
+    }
+
+    // 右侧控件从右往左摆：显隐开关 / ↓ / ↑ / 快捷键 / 清除。
+    float right = x + w - 16.0f;
+    const Cmd toggle_cmd = toolbar_item_cmd(i, kToolbarSlotToggle);
+    Switch sw;
+    sw.on = it.visible;
+    sw.rect = RectF(right - kSwitchTrackW, y + (48.0f - kSwitchTrackH) * 0.5f, kSwitchTrackW,
+                    kSwitchTrackH);
+    fc.register_hit(RectF(right - kSwitchTrackW - 6.0f, y + 6.0f, kSwitchTrackW + 12.0f, 36.0f),
+                    toggle_cmd, "显示 / 隐藏该按钮");
+    draw_switch(gfx, sw, fc.hover_id() == toggle_cmd ? BtnState::Hover : BtnState::Normal);
+    right -= kSwitchTrackW + 10.0f;
+
+    Button dn;
+    dn.text = "↓";
+    dn.style = BtnStyle::Subtle;
+    dn.rect = RectF(right - 26.0f, y + 10.0f, 26.0f, 28.0f);
+    draw_command_button(fc, dn, toolbar_item_cmd(i, kToolbarSlotDown));
+    right -= 30.0f;
+
+    Button up;
+    up.text = "↑";
+    up.style = BtnStyle::Subtle;
+    up.rect = RectF(right - 26.0f, y + 10.0f, 26.0f, 28.0f);
+    draw_command_button(fc, up, toolbar_item_cmd(i, kToolbarSlotUp));
+    right -= 30.0f;
+
+    const bool is_section =
+        (it.id == shot_toolbar_config::ItemId::Colors ||
+         it.id == shot_toolbar_config::ItemId::Thickness);
+    const bool recording = (sc.toolbar_record_index == i);
+    if (!is_section) {
+      const float recW = 118.0f;
+      std::string rec_text;
+      if (recording) {
+        rec_text = sc.toolbar_record_mods != 0
+                       ? ("已按住：" + hotkey_math::mods_label(sc.toolbar_record_mods))
+                       : std::string("请按组合键…");
+      } else {
+        const std::string label = shot_toolbar_config::chord_label(it.shortcut);
+        rec_text = label.empty() ? "设快捷键" : label;
+      }
+      Button rec;
+      rec.text = rec_text;
+      rec.style = recording ? BtnStyle::Accent : BtnStyle::Standard;
+      rec.rect = RectF(right - recW, y + 10.0f, recW, 28.0f);
+      draw_command_button(fc, rec, toolbar_item_cmd(i, kToolbarSlotRecord));
+      right -= recW + 6.0f;
+      if (it.shortcut.set()) {
+        Button clr;
+        clr.text = "×";
+        clr.style = BtnStyle::Subtle;
+        clr.rect = RectF(right - 22.0f, y + 12.0f, 22.0f, 24.0f);
+        draw_command_button(fc, clr, toolbar_item_cmd(i, kToolbarSlotClearKey));
+        right -= 26.0f;
+      }
+    } else {
+      draw_text(gfx, "整块 · 位置键", right - 96.0f, y, 5, p.text_disabled, true, 48.0f);
+      right -= 100.0f;
+    }
+
+    const float labelX = iconX + 32.0f;
+    const float labelW = std::max(right - labelX - 8.0f, 40.0f);
+    draw_text(gfx, ellipsize(shot_toolbar_config::item_label(it.id), 0, labelW), labelX, y, 0,
+              it.visible ? p.text_primary : p.text_disabled, true, 48.0f);
+
+    y += 52.0f;
+  }
+
+  Button reset;
+  reset.text = "恢复默认工具栏";
+  reset.style = BtnStyle::Subtle;
+  reset.rect = RectF(x, y, 150.0f, 32.0f);
+  draw_command_button(fc, reset, screenshot_page_cmd(kShotSlotToolbarReset));
+  y += 40.0f;
+  return y;
 }
 
 }  // namespace
@@ -509,6 +655,12 @@ float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_lay
               l_x + 16, y, 5, p.text_tertiary);
     y += 26;
   }
+  y += 8;
+
+  y += 8;
+
+  // ── 工具栏（3.42.0）──
+  y = draw_toolbar_config_section(fc, st, l_x, y, l_w);
   y += 8;
 
   // ── 页脚 ──

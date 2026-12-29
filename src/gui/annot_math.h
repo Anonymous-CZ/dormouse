@@ -273,6 +273,30 @@ inline void translate_shape(Shape& s, int dx, int dy) {
   }
 }
 
+// 批量平移（裁切时把标注坐标系从「旧画布」搬到「新画布」）。
+inline void translate_shapes(std::vector<Shape>& shapes, int dx, int dy) {
+  if (dx == 0 && dy == 0) return;
+  for (Shape& s : shapes) translate_shape(s, dx, dy);
+}
+
+// 丢弃「完全落在 keep 之外」的标注（裁切后界外标注会直接消失，留着只会在绘制时被裁掉）。
+// 部分相交的保留 —— 它们会被缓冲边界自然裁掉，比按几何精确裁剪（椭圆/曲线交并）稳妥得多。
+inline void drop_shapes_outside(std::vector<Shape>& shapes, const RectI& keep) {
+  std::vector<Shape> kept;
+  kept.reserve(shapes.size());
+  for (Shape& s : shapes) {
+    if (screenshot_math::rect_overlaps(shape_bounds(s), keep)) kept.push_back(std::move(s));
+  }
+  shapes = std::move(kept);
+}
+
+// 裁切：crop 是相对当前画布的子矩形（须已夹进画布）。把标注平移到新原点并丢弃界外项。
+// 防的症状：裁切后「标注还停在旧位置」—— 用户看到标注整体偏移了裁掉的那一截。
+inline void crop_shapes(std::vector<Shape>& shapes, const RectI& crop) {
+  translate_shapes(shapes, -crop.x, -crop.y);
+  drop_shapes_outside(shapes, RectI{0, 0, crop.w, crop.h});
+}
+
 // ───────────────────────── 文档（撤销 / 重做） ─────────────────────────
 
 class Doc {

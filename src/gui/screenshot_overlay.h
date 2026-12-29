@@ -21,9 +21,11 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "gui/annot_math.h"
 #include "gui/screenshot_naming.h"
+#include "gui/shot_toolbar_config.h"
 
 namespace gui::screenshot_overlay {
 
@@ -45,6 +47,9 @@ struct Options {
   // 长截图开关（3.33.2）：开着时「光标落在选区内滚动滚轮」= 请求长截图会话。
   // 覆盖层自己不读 config.toml，所以由 screenshot_host::build_options 填进来。
   bool long_on_scroll = false;
+  // 工具栏可配置项（3.42.0）：显示哪些按钮 / 顺序 / 每个按钮的快捷键。
+  // 覆盖层自己不读 config.toml，同样由 screenshot_host 拍一份快照填进来。
+  shot_toolbar_config::Config toolbar;
 };
 
 // 发起一次截图。失败返回 false 并填真因（枚举不到显示器 / 建不出 DIB / 窗口创建失败）。
@@ -71,6 +76,17 @@ using CanvasFinish = void (*)(void* ctx, bool output_done, bool cancelled);
 bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, int focus_row,
                        annot_math::Doc* doc, const Options& opt, CanvasFinish cb, void* ctx,
                        std::string& error);
+
+// ── 贴图编辑（3.42.0）──
+//
+// 贴图右键「编辑…」进入：以贴图当前像素为底图打开标注编辑器（复用全部 11 种工具），
+// 并额外提供「裁切」工具。用户点「完成」时把标注合成进工作图、经回调交回调用方写回贴图。
+// 所有权：bgra 会在入口复制进一份**自有可变**缓冲（裁切要重分配），调用方之后无需保活。
+// 回调：applied=true 时 pixels/w/h 是合成后的成品（供写回）；applied=false 表示取消，
+// pixels 为空、调用方原样恢复贴图。回调**一定会被调用一次**。
+using PinEditFinish = void (*)(void* ctx, bool applied, std::vector<uint8_t> pixels, int w, int h);
+bool begin_pin_edit(const void* bgra, int w, int h, POINT screen_pos, const Options& opt,
+                    PinEditFinish cb, void* ctx, std::string& error);
 
 bool active();
 HWND hwnd();

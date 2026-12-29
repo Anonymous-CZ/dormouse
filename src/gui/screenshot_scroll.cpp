@@ -29,6 +29,7 @@
 #include "gui/screenshot_naming.h"
 #include "gui/screenshot_overlay.h"
 #include "gui/shot_toolbar.h"
+#include "gui/shot_toolbar_config.h"
 #include "gui/shot_toolbar_order.h"
 #include "gui/theme.h"
 #include "gui/ui_ids.h"
@@ -44,6 +45,7 @@ namespace {
 
 namespace sm = gui::screenshot_math;
 namespace am = gui::annot_math;
+namespace tcfg = gui::shot_toolbar_config;
 
 constexpr UINT kTimerTick = 1;
 constexpr int kTickMs = 30;
@@ -86,6 +88,16 @@ constexpr UINT_PTR kHotThickMinus = 0x5030;  // Ctrl+[
 constexpr UINT_PTR kHotThickPlus = 0x5031;   // Ctrl+]
 // 缩略图滚动条跳转（3.35.6）：驱动页面滚动到目标画布行的状态机节拍。
 constexpr UINT_PTR kJumpTimer = 0x5009;
+
+// 可配置 chord 热键 id 基址（3.42.0）：id = kHotItemBase + ItemId。
+constexpr UINT_PTR kHotItemBase = 0x5100;
+
+// 下方映射区定义的辅助函数（热键注册 / 注销先用，故先声明）。
+int item_tool_index(tcfg::ItemId id);
+int item_slot(tcfg::ItemId id);
+int barcmd_of_item(tcfg::ItemId id);
+tcfg::ItemId item_of_barcmd(int cmd);
+bool bar_item_shown(const tcfg::Item& it);
 
 // 操作条：按钮做成**两行**（名称 + 快捷键），否则用户看不到「按哪个键能干这件事」——
 // 覆盖层工具栏靠 hover 浮层提示键位，这里没有浮层空间，就把键位常驻印在按钮上。
@@ -1077,36 +1089,57 @@ void unregister_hotkeys() {
   if (g.frame == nullptr || !::IsWindow(g.frame)) return;
   ::UnregisterHotKey(g.frame, kHotCopy);
   ::UnregisterHotKey(g.frame, kHotCancel);
-  ::UnregisterHotKey(g.frame, kHotSaveAs);
-  ::UnregisterHotKey(g.frame, kHotPin);
-  ::UnregisterHotKey(g.frame, kHotCopyCtrl);
-  ::UnregisterHotKey(g.frame, kHotPinP);
   ::UnregisterHotKey(g.frame, kHotPause);
-  ::UnregisterHotKey(g.frame, kHotUndo);
-  ::UnregisterHotKey(g.frame, kHotRedo);
-  for (int i = 0; i < 9; ++i) {
+  for (int i = 0; i < tcfg::kItemCount; ++i) {
+    ::UnregisterHotKey(g.frame, static_cast<int>(kHotItemBase) + i);
     ::UnregisterHotKey(g.frame, static_cast<int>(kHotToolFirst) + i);
-    ::UnregisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i);
+    if (i < 9) ::UnregisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i);
   }
   ::UnregisterHotKey(g.frame, static_cast<int>(kHotThickMinus));
   ::UnregisterHotKey(g.frame, static_cast<int>(kHotThickPlus));
 }
 
+UINT win_mods(uint8_t m) {
+  UINT r = 0;
+  if (m & hotkey_math::kModCtrl) r |= MOD_CONTROL;
+  if (m & hotkey_math::kModAlt) r |= MOD_ALT;
+  if (m & hotkey_math::kModShift) r |= MOD_SHIFT;
+  if (m & hotkey_math::kModWin) r |= MOD_WIN;
+  return r;
+}
+
 // 恢复失败无所谓：按钮仍然可用，且会话很快就结束。
+// 3.42.0：工具 / 动作的键位来自可配置 chord（仅注册含修饰键的 —— 裸键会抢占页面打字）；
+// 工具另保留 Ctrl+1..9 的位置快捷（按可见顺序），与覆盖层共用同一份配置次序。
 void register_hotkeys_soft() {
   if (g.frame == nullptr || !::IsWindow(g.frame)) return;
   ::RegisterHotKey(g.frame, kHotCopy, 0, VK_RETURN);
   ::RegisterHotKey(g.frame, kHotCancel, 0, VK_ESCAPE);
-  ::RegisterHotKey(g.frame, kHotSaveAs, MOD_CONTROL, 'S');
-  ::RegisterHotKey(g.frame, kHotPin, MOD_CONTROL, 'T');
-  ::RegisterHotKey(g.frame, kHotCopyCtrl, MOD_CONTROL, 'C');
-  ::RegisterHotKey(g.frame, kHotPinP, MOD_CONTROL, 'P');
   ::RegisterHotKey(g.frame, kHotPause, MOD_NOREPEAT, 'P');
-  ::RegisterHotKey(g.frame, kHotUndo, MOD_CONTROL, 'Z');
-  ::RegisterHotKey(g.frame, kHotRedo, MOD_CONTROL, 'Y');
+  // 配置项的可配 chord（工具 + 动作），仅含修饰键者。
+  for (int i = 0; i < tcfg::kItemCount; ++i) {
+    const tcfg::ItemId id = static_cast<tcfg::ItemId>(i);
+    if (!tcfg::is_applicable(id, tcfg::BarScope::Scroll)) continue;
+    const int idx = tcfg::index_of(g.opt.toolbar, id);
+    if (idx < 0) continue;
+    const tcfg::Item& it = g.opt.toolbar.items[static_cast<std::size_t>(idx)];
+    if (!it.visible || !it.shortcut.set() || it.shortcut.mods == 0) continue;
+    ::RegisterHotKey(g.frame, static_cast<int>(kHotItemBase) + i,
+                     win_mods(it.shortcut.mods), static_cast<UINT>(it.shortcut.vk));
+  }
+  // 工具的位置快捷键 Ctrl+1..9（前 9 个可见工具项，按视觉次序）。
+  int ti = 0;
+  for (const tcfg::Item& it : g.opt.toolbar.items) {
+    if (!bar_item_shown(it)) continue;
+    if (it.id == tcfg::ItemId::Pointer || item_tool_index(it.id) >= 0) {
+      if (ti < 9) {
+        ::RegisterHotKey(g.frame, static_cast<int>(kHotToolFirst) + ti, MOD_CONTROL,
+                         static_cast<UINT>('1' + ti));
+      }
+      ++ti;
+    }
+  }
   for (int i = 0; i < 9; ++i) {
-    ::RegisterHotKey(g.frame, static_cast<int>(kHotToolFirst) + i, MOD_CONTROL,
-                     static_cast<UINT>('1' + i));
     ::RegisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i, MOD_SHIFT,
                      static_cast<UINT>('1' + i));
   }
@@ -1278,23 +1311,14 @@ const char* bar_cmd_name(int cmd) {
 
 // 动作项的键位。**必须与 WM_HOTKEY 那张表逐条一致**（改一处等于改两处）。
 // 笔刷项（工具 / 颜色 / 线宽）没有全局键位 —— 会话里的键位全留给页面滚动与输出。
-const char* bar_cmd_key(int cmd) {
-  switch (cmd) {
-    case kCmdCopy:
-      return "Ctrl+C";
-    case kCmdSaveAs:
-      return "Ctrl+S";
-    case kCmdPin:
-      return "Ctrl+T";
-    case kCmdUndo:
-      return "Ctrl+Z";
-    case kCmdRedo:
-      return "Ctrl+Y";
-    case kCmdClose:
-      return "Esc";
-    default:
-      return "";
-  }
+// 动作项的键位（3.42.0）：来自可配置 chord；关闭仍是固定 Esc。
+std::string bar_cmd_key(int cmd) {
+  const tcfg::ItemId id = item_of_barcmd(cmd);
+  if (id == tcfg::ItemId::Count) return std::string();
+  if (id == tcfg::ItemId::Close) return "Esc";
+  const int idx = tcfg::index_of(g.opt.toolbar, id);
+  if (idx < 0) return std::string();
+  return tcfg::chord_label(g.opt.toolbar.items[static_cast<std::size_t>(idx)].shortcut);
 }
 
 // 一个工具条项的名称（hover 时显示在左侧状态文字处，替代「已拼接 N 行」）。
@@ -1318,6 +1342,98 @@ std::string bar_item_name(const Session::BarItem& item) {
 // 工具条几何参数。与覆盖层 layout_toolbar 同一套数值（30 按钮 / 8 内边距 / 2 间距 /
 // 9 分隔 / 20 色块 / 24 线宽），窄屏整体缩到 24/6/1/7/16/20 一档 —— 两处视觉必须一致，
 // 否则「普通截图点得准、长截图点不准」这种差异用户只会归因于「长截图有毛病」。
+// ── 配置项 ↔ 工具条格子（3.42.0）──
+int item_tool_index(tcfg::ItemId id) {
+  const int v = static_cast<int>(id);
+  if (v >= static_cast<int>(tcfg::ItemId::Rect) && v <= static_cast<int>(tcfg::ItemId::Lens)) {
+    return v - 1;
+  }
+  return -1;
+}
+int item_slot(tcfg::ItemId id) {
+  switch (id) {
+    case tcfg::ItemId::Pointer:
+      return kOverlaySlotPointer;
+    case tcfg::ItemId::Undo:
+      return kOverlaySlotUndo;
+    case tcfg::ItemId::Redo:
+      return kOverlaySlotRedo;
+    case tcfg::ItemId::Clear:
+      return kOverlaySlotClear;
+    case tcfg::ItemId::Close:
+      return kOverlaySlotClose;
+    case tcfg::ItemId::Save:
+      return kOverlaySlotSave;
+    case tcfg::ItemId::Pin:
+      return kOverlaySlotPin;
+    case tcfg::ItemId::Copy:
+      return kOverlaySlotCopy;
+    default:
+      break;
+  }
+  const int t = item_tool_index(id);
+  return t >= 0 ? kOverlaySlotToolFirst + t : -1;
+}
+int item_category(tcfg::ItemId id) {
+  if (id == tcfg::ItemId::Colors) return 1;
+  if (id == tcfg::ItemId::Thickness) return 2;
+  switch (id) {
+    case tcfg::ItemId::Undo:
+    case tcfg::ItemId::Redo:
+    case tcfg::ItemId::Clear:
+    case tcfg::ItemId::Close:
+    case tcfg::ItemId::Save:
+    case tcfg::ItemId::Pin:
+    case tcfg::ItemId::Copy:
+      return 3;
+    default:
+      return 0;
+  }
+}
+bool bar_item_shown(const tcfg::Item& it) {
+  return it.visible && tcfg::is_applicable(it.id, tcfg::BarScope::Scroll);
+}
+int barcmd_of_item(tcfg::ItemId id) {
+  switch (id) {
+    case tcfg::ItemId::Copy:
+      return kCmdCopy;
+    case tcfg::ItemId::Save:
+      return kCmdSaveAs;
+    case tcfg::ItemId::Pin:
+      return kCmdPin;
+    case tcfg::ItemId::Undo:
+      return kCmdUndo;
+    case tcfg::ItemId::Redo:
+      return kCmdRedo;
+    case tcfg::ItemId::Clear:
+      return kCmdClear;
+    case tcfg::ItemId::Close:
+      return kCmdClose;
+    default:
+      return kCmdNone;
+  }
+}
+tcfg::ItemId item_of_barcmd(int cmd) {
+  switch (cmd) {
+    case kCmdCopy:
+      return tcfg::ItemId::Copy;
+    case kCmdSaveAs:
+      return tcfg::ItemId::Save;
+    case kCmdPin:
+      return tcfg::ItemId::Pin;
+    case kCmdUndo:
+      return tcfg::ItemId::Undo;
+    case kCmdRedo:
+      return tcfg::ItemId::Redo;
+    case kCmdClear:
+      return tcfg::ItemId::Clear;
+    case kCmdClose:
+      return tcfg::ItemId::Close;
+    default:
+      return tcfg::ItemId::Count;
+  }
+}
+
 struct BarMetrics {
   int btn = 0;
   int gap = 0;
@@ -1328,8 +1444,8 @@ struct BarMetrics {
   int content_w = 0;
 };
 
-// 内容宽 = 19 个方按钮（指针 + 11 工具 + 撤销/重做/清空 + 4 动作）+ 9 色块 + 5 线宽
-// + 28 个项间 gap（其中 4 处由段间 sep 替掉）。
+// 内容宽按**实际可见的配置项**累加（3.42.0），不再写死 19 个按钮。测量与 layout_bar 的
+// 填格子逐段同构 —— 两处一旦分叉，卡片宽度就会与内容对不上（最后一个按钮露到卡片外）。
 BarMetrics bar_metrics(int max_content_w) {
   BarMetrics m;
   auto calc = [&m](int btn, int gap, int pad, int sep, int color_w, int thick_w) {
@@ -1339,7 +1455,22 @@ BarMetrics bar_metrics(int max_content_w) {
     m.sep = sep;
     m.color_w = color_w;
     m.thick_w = thick_w;
-    m.content_w = pad * 2 + 19 * btn + 9 * color_w + 5 * thick_w + 24 * gap + 4 * (sep - gap);
+    int x = pad;
+    int prev = -1;
+    for (const tcfg::Item& it : g.opt.toolbar.items) {
+      if (!bar_item_shown(it)) continue;
+      const int cat = item_category(it.id);
+      if (prev != -1 && cat != prev) x += sep - gap;
+      prev = cat;
+      if (it.id == tcfg::ItemId::Colors) {
+        x += kOverlaySlotColorCount * (color_w + gap);
+      } else if (it.id == tcfg::ItemId::Thickness) {
+        x += kOverlaySlotThicknessCount * (thick_w + gap);
+      } else {
+        x += btn + gap;
+      }
+    }
+    m.content_w = x + pad - gap;
   };
   calc(scaled(30), scaled(2), scaled(8), scaled(9), scaled(20), scaled(24));
   if (m.content_w > max_content_w) {
@@ -1348,8 +1479,7 @@ BarMetrics bar_metrics(int max_content_w) {
   return m;
 }
 
-// 工具条布局：从右往左填，**视觉次序照抄覆盖层工具栏尾巴**
-// （关闭 → 另存为 → 贴图 → 复制，复制落在最右端），工具与色板在左半段。
+// 工具条布局：从右往左填，次序 / 显隐来自 g.opt.toolbar（3.42.0）。
 // 画与命中都只认这一份表 —— 「画在哪就能点哪」，别在两处各算一遍几何。
 void layout_bar() {
   g.bar_items.clear();
@@ -1366,30 +1496,27 @@ void layout_bar() {
     x -= g.bar_gap;
   };
 
-  add(kCmdCopy, kOverlaySlotCopy, g.bar_btn);
-  add(kCmdPin, kOverlaySlotPin, g.bar_btn);
-  add(kCmdSaveAs, kOverlaySlotSave, g.bar_btn);
-  add(kCmdClose, kOverlaySlotClose, g.bar_btn);
-  x -= g.bar_sep - g.bar_gap;
-  add(kCmdRedo, kOverlaySlotRedo, g.bar_btn);
-  add(kCmdUndo, kOverlaySlotUndo, g.bar_btn);
-  add(kCmdClear, kOverlaySlotClear, g.bar_btn);
-  x -= g.bar_sep - g.bar_gap;
-  for (int i = kOverlaySlotThicknessCount - 1; i >= 0; --i) {
-    add(kCmdNone, kOverlaySlotThicknessFirst + i, g.bar_thick_w);
-  }
-  x -= g.bar_sep - g.bar_gap;
-  for (int i = kOverlaySlotColorCount - 1; i >= 0; --i) {
-    add(kCmdNone, kOverlaySlotColorFirst + i, g.bar_color_w);
-  }
-  x -= g.bar_sep - g.bar_gap;
-  // 工具按钮次序与 Ctrl+1..9 共用 shot_toolbar_order.h；这里从右往左填，
-  // 所以按视觉次序倒着 add，最左侧才是指针（Ctrl+1）。
-  for (int i = shot_toolbar::kBarOrderCount - 1; i >= 0; --i) {
-    const int target = shot_toolbar::bar_order_at(i);
-    const int slot = target == shot_toolbar::kPointer ? kOverlaySlotPointer
-                                                      : kOverlaySlotToolFirst + target;
-    add(kCmdNone, slot, g.bar_btn);
+  int prev = -1;
+  const int n = static_cast<int>(g.opt.toolbar.items.size());
+  for (int idx = n - 1; idx >= 0; --idx) {
+    const tcfg::Item& it = g.opt.toolbar.items[static_cast<std::size_t>(idx)];
+    if (!bar_item_shown(it)) continue;
+    const int cat = item_category(it.id);
+    if (prev != -1 && cat != prev) x -= g.bar_sep - g.bar_gap;
+    prev = cat;
+    if (it.id == tcfg::ItemId::Colors) {
+      for (int i = kOverlaySlotColorCount - 1; i >= 0; --i) {
+        add(kCmdNone, kOverlaySlotColorFirst + i, g.bar_color_w);
+      }
+    } else if (it.id == tcfg::ItemId::Thickness) {
+      for (int i = kOverlaySlotThicknessCount - 1; i >= 0; --i) {
+        add(kCmdNone, kOverlaySlotThicknessFirst + i, g.bar_thick_w);
+      }
+    } else {
+      const int slot = item_slot(it.id);
+      const int cmd = barcmd_of_item(it.id);
+      if (slot >= 0) add(cmd, slot, g.bar_btn);
+    }
   }
   g.bar_text_right = x - scaled(6);  // 状态文字可用的右边界
 }
@@ -1450,8 +1577,8 @@ void draw_bar(HDC dc) {
   if (g.bar_hover >= 0 && g.bar_hover < static_cast<int>(g.bar_items.size())) {
     const Session::BarItem& it = g.bar_items[static_cast<std::size_t>(g.bar_hover)];
     text = bar_item_name(it);
-    const char* key = it.cmd != kCmdNone ? bar_cmd_key(it.cmd) : "";
-    if (key[0] != '\0') {
+    const std::string key = it.cmd != kCmdNone ? bar_cmd_key(it.cmd) : std::string();
+    if (!key.empty()) {
       text += " · ";
       text += key;
     }
@@ -1771,6 +1898,37 @@ void jump_tick() {
 // 工具条点击（3.35.1）：**按下就分发**。上一版只在 WM_LBUTTONUP 里命中，UP 的坐标
 // 稍有偏差、或按下与抬起之间鼠标动了一格，整次点击就被丢掉 —— 用户看到的是
 // 「点了没反应」。工具条没有「按住后拖出取消」的需求，按下即触发更稳。
+// 执行一个动作类命令（点击与热键共用一份，避免「按钮能点、热键行为不同」）。
+void do_bar_cmd(int cmd) {
+  switch (cmd) {
+    case kCmdCopy:
+      do_copy();
+      return;
+    case kCmdSaveAs:
+      do_save_as();
+      return;
+    case kCmdPin:
+      do_pin();
+      return;
+    case kCmdUndo:
+      if (!g.doc.undo()) gui::toast_queue().push("没有可撤销的操作", Tone::Neutral);
+      break;
+    case kCmdRedo:
+      if (!g.doc.redo()) gui::toast_queue().push("没有可重做的操作", Tone::Neutral);
+      break;
+    case kCmdClear:
+      g.doc.clear();
+      break;
+    case kCmdClose:
+      do_cancel();
+      return;
+    default:
+      return;
+  }
+  redraw_annot();
+  invalidate_bar();
+}
+
 void bar_click_at(float px, float py) {
   if (g.busy) return;
   for (const Session::BarItem& item : g.bar_items) {
@@ -1779,33 +1937,7 @@ void bar_click_at(float px, float py) {
                       "scroll bar click slot=" + std::to_string(item.slot) +
                           " cmd=" + std::to_string(item.cmd));
     if (item.cmd != kCmdNone) {
-      switch (item.cmd) {
-        case kCmdCopy:
-          do_copy();
-          return;
-        case kCmdSaveAs:
-          do_save_as();
-          return;
-        case kCmdPin:
-          do_pin();
-          return;
-        case kCmdUndo:
-          if (!g.doc.undo()) gui::toast_queue().push("没有可撤销的操作", Tone::Neutral);
-          break;
-        case kCmdRedo:
-          if (!g.doc.redo()) gui::toast_queue().push("没有可重做的操作", Tone::Neutral);
-          break;
-        case kCmdClear:
-          g.doc.clear();
-          break;
-        case kCmdClose:
-          do_cancel();
-          return;
-        default:
-          return;
-      }
-      redraw_annot();
-      invalidate_bar();
+      do_bar_cmd(item.cmd);
       return;
     }
     // 笔刷项：工具 / 颜色 / 线宽。只改当前笔刷，不碰画布。
@@ -2016,26 +2148,51 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
       case WM_HOTKEY:
         if (g.busy) return 0;  // 输出 / 模态对话框期间忽略队列里迟到的热键
-        // 与覆盖层同一张表：Enter / Ctrl+C = 复制，Ctrl+S = 另存为，Ctrl+T / Ctrl+P = 贴图，
-        // Esc = 取消（见文件头的 kHot* 注释）。
-        if (wp == kHotCopy || wp == kHotCopyCtrl) do_copy();
-        if (wp == kHotSaveAs) do_save_as();
-        if (wp == kHotPin || wp == kHotPinP) do_pin();
-        if (wp == kHotPause) toggle_pause();
-        if (wp == kHotUndo) {
-          g.doc.undo();
-          redraw_annot();
-          invalidate_bar();
+        // Enter = 复制、Esc = 取消、P = 暂停/继续 是固定硬键；其余动作 / 工具来自可配置
+        // chord（3.42.0，id = kHotItemBase + ItemId）。
+        if (wp == kHotCopy) {
+          do_copy();
+          return 0;
         }
-        if (wp == kHotRedo) {
-          g.doc.redo();
-          redraw_annot();
-          invalidate_bar();
+        if (wp == kHotCancel) {
+          do_cancel();
+          return 0;
         }
-        // Ctrl+1..9 按工具条视觉位置选前 9 格（Ctrl+1 = 指针）/ Shift+1..9 选颜色 /
-        // Ctrl+[ ] 调线宽（与覆盖层同一张表）。
+        if (wp == kHotPause) {
+          toggle_pause();
+          return 0;
+        }
+        // 可配置 chord：动作或工具。
+        if (wp >= kHotItemBase && wp < kHotItemBase + static_cast<UINT_PTR>(tcfg::kItemCount)) {
+          const tcfg::ItemId id = static_cast<tcfg::ItemId>(wp - kHotItemBase);
+          const int cmd = barcmd_of_item(id);
+          if (cmd != kCmdNone) {
+            do_bar_cmd(cmd);
+          } else if (id == tcfg::ItemId::Pointer) {
+            set_annot_tool(-1);
+            invalidate_bar();
+          } else if (item_tool_index(id) >= 0) {
+            set_annot_tool(item_tool_index(id));
+            invalidate_bar();
+          }
+          return 0;
+        }
+        // 工具位置快捷键 Ctrl+1..9（前 9 个可见工具项）/ Shift+1..9 选色 / Ctrl+[ ] 线宽。
         if (wp >= kHotToolFirst && wp < kHotToolFirst + 9) {
-          set_annot_tool(shot_toolbar::hotkey_target(static_cast<int>(wp - kHotToolFirst)));
+          const int want = static_cast<int>(wp - kHotToolFirst);
+          int ti = 0;
+          int target = -1;
+          for (const tcfg::Item& it : g.opt.toolbar.items) {
+            if (!bar_item_shown(it)) continue;
+            if (it.id == tcfg::ItemId::Pointer || item_tool_index(it.id) >= 0) {
+              if (ti == want) {
+                target = (it.id == tcfg::ItemId::Pointer) ? -1 : item_tool_index(it.id);
+                break;
+              }
+              ++ti;
+            }
+          }
+          set_annot_tool(target);
           invalidate_bar();
           return 0;
         }
@@ -2059,7 +2216,6 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
           invalidate_bar();
           return 0;
         }
-        if (wp == kHotCancel) do_cancel();
         return 0;
       case WM_TIMER:
         if (wp == kTimerTick) tick();
