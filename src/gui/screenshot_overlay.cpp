@@ -542,10 +542,17 @@ ToolbarLayout layout_toolbar() {
   return out;
 }
 
-Cmd hit_toolbar(const POINT& pt) {
+Cmd hit_toolbar(const POINT& client) {
   const ToolbarLayout layout = layout_toolbar();
+  // layout.items 用的是「工作坐标」（普通截图 = 虚屏坐标；画布模式 = canvas_screen 坐标），
+  // 而调用方传的是客户区坐标 —— 必须加上窗口工作原点再比较。单屏且原点为 0 时两者恰好
+  // 相等，曾经因此掩盖了多屏（原点非 0）与贴图就地编辑（窗口不在原点）下点按钮没反应。
+  const int ox = g.canvas_mode ? g.canvas_screen.left : g.snap.vx;
+  const int oy = g.canvas_mode ? g.canvas_screen.top : g.snap.vy;
+  const float wx = static_cast<float>(client.x + ox);
+  const float wy = static_cast<float>(client.y + oy);
   for (const ToolItem& item : layout.items) {
-    if (item.rect.contains(static_cast<float>(pt.x), static_cast<float>(pt.y))) return item.cmd;
+    if (item.rect.contains(wx, wy)) return item.cmd;
   }
   return CMD_NONE;
 }
@@ -697,21 +704,31 @@ void draw_toolbar(Gdiplus::Graphics& gfx) {
   }
 }
 
-// slot → 配置项（用于从配置反查快捷键文案 / 名称）。
-bool item_of_slot(int slot, tcfg::ItemId& out) {
-  for (int i = 0; i < tcfg::kItemCount; ++i) {
-    const tcfg::ItemId id = static_cast<tcfg::ItemId>(i);
-    if (slot_of_item(id) == slot) {
-      out = id;
-      return true;
-    }
+// 工具（含指针）在**可见工具条**里的位置序号（0-based，按显示顺序）。不在其中返回 -1。
+int tool_position_of_slot(int slot) {
+  int pos = 0;
+  for (const tcfg::Item& it : g.opt.toolbar.items) {
+    if (!item_shown(it)) continue;
+    const int s = slot_of_item(it.id);
+    const bool is_tool =
+        (s == kOverlaySlotPointer) ||
+        (s >= kOverlaySlotToolFirst && s < kOverlaySlotToolFirst + am::kToolCount);
+    if (!is_tool) continue;
+    if (s == slot) return pos;
+    ++pos;
   }
-  return false;
+  return -1;
 }
 
-// 工具栏项的快捷键文案。3.42.0 起工具/动作的键位来自可配置 chord；色板 / 线宽仍是
-// 位置语义（Shift+1..9 / [ ]），关闭的 Esc 是固定系统键（保留语义，不受配置影响）。
+// 工具栏项的快捷键文案：工具按**可见顺序**映射 Ctrl+1..9（第 1 个 = Ctrl+1）；
+// 色板 Shift+1..9、线宽 [ ]、动作键与关闭 Esc 都是固定表，不再支持自定义。
 std::string shortcut_of_slot(int slot) {
+  if (slot == kOverlaySlotPointer ||
+      (slot >= kOverlaySlotToolFirst && slot < kOverlaySlotToolFirst + am::kToolCount)) {
+    const int pos = tool_position_of_slot(slot);
+    if (pos >= 0 && pos < 9) return "Ctrl+" + std::to_string(pos + 1);
+    return std::string();
+  }
   if (slot >= kOverlaySlotColorFirst && slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
     return "Shift+" + std::to_string(slot - kOverlaySlotColorFirst + 1);
   }
@@ -719,16 +736,22 @@ std::string shortcut_of_slot(int slot) {
       slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
     return "[ ]";
   }
-  if (slot == kOverlaySlotClose) return "Esc";
-  tcfg::ItemId id;
-  if (item_of_slot(slot, id)) {
-    const int idx = tcfg::index_of(g.opt.toolbar, id);
-    if (idx >= 0) {
-      const std::string label = tcfg::chord_label(g.opt.toolbar.items[static_cast<std::size_t>(idx)].shortcut);
-      if (!label.empty()) return label;
-    }
+  switch (slot) {
+    case kOverlaySlotUndo:
+      return "Ctrl+Z";
+    case kOverlaySlotRedo:
+      return "Ctrl+Y";
+    case kOverlaySlotCopy:
+      return "Ctrl+C";
+    case kOverlaySlotSave:
+      return "Ctrl+S";
+    case kOverlaySlotPin:
+      return "Ctrl+T";
+    case kOverlaySlotClose:
+      return "Esc";
+    default:
+      return std::string();
   }
-  return std::string();
 }
 
 std::string name_of_slot(int slot) {
@@ -1003,12 +1026,14 @@ void render(Gdiplus::Graphics& gfx) {
     draw_crop_overlay(gfx);
     if (g.crop_mode) {
       const Palette& p = pal();
-      draw_text(&gfx, "拖动框选裁切范围 · Enter 应用 · Esc 取消", g.canvas_screen.left + scaled(16),
-                g.canvas_screen.bottom - scaled(40), 5, p.text_primary, true, scaled_f(22));
+      draw_text(&gfx, "拖动框选裁切范围 · Enter 应用 · Esc 取消",
+                static_cast<float>(g.canvas_screen.left + scaled(16)),
+                static_cast<float>(g.canvas_screen.bottom - scaled(40)), 5, p.text_primary, true,
+                scaled_f(22));
     }
     draw_toolbar(gfx);
     draw_toolbar_tip(gfx);
-    draw_hint(gfx);
+    if (!g.pin_edit_mode) draw_hint(gfx);
     draw_toast(gfx);
     return;
   }
@@ -1391,12 +1416,16 @@ void apply_crop() {
   for (const am::Shape& s : shapes) nd.add(s);
   g.doc = std::move(nd);
 
+  const double keep_zoom = g.view.zoom;
   g.view = cv::View{};
   g.view.cw = g.canvas_w;
   g.view.ch = g.canvas_h;
   g.view.vw = g.canvas_screen.right - g.canvas_screen.left;
   g.view.vh = g.canvas_screen.bottom - g.canvas_screen.top;
-  cv::fit_width(g.view);
+  g.view.zoom = keep_zoom;
+  g.view.pan_x = 0;
+  g.view.pan_y = 0;
+  cv::clamp_pan(g.view);
   g.crop_mode = false;
   g.crop_dragging = false;
   g.crop_rect = sm::RectI{};
@@ -1419,12 +1448,16 @@ void undo_crop() {
   am::Doc nd;
   for (const am::Shape& s : snap.shapes) nd.add(s);
   g.doc = std::move(nd);
+  const double keep_zoom = g.view.zoom;
   g.view = cv::View{};
   g.view.cw = g.canvas_w;
   g.view.ch = g.canvas_h;
   g.view.vw = g.canvas_screen.right - g.canvas_screen.left;
   g.view.vh = g.canvas_screen.bottom - g.canvas_screen.top;
-  cv::fit_width(g.view);
+  g.view.zoom = keep_zoom;
+  g.view.pan_x = 0;
+  g.view.pan_y = 0;
+  cv::clamp_pan(g.view);
   g.crop_mode = false;
   g.crop_rect = sm::RectI{};
   invalidate();
@@ -2210,18 +2243,6 @@ void on_mousewheel(int delta, POINT screen_pt) {
   select_candidate(g.chain_index + (delta > 0 ? 1 : -1));
 }
 
-// 配置里「修饰键 + 主键」→ 工具条命令。查不到返回 CMD_NONE。
-Cmd cmd_for_chord(uint8_t mods, int vk) {
-  for (const tcfg::Item& it : g.opt.toolbar.items) {
-    if (!it.visible || !tcfg::is_applicable(it.id, current_scope())) continue;
-    if (it.shortcut.set() && it.shortcut.mods == mods && it.shortcut.vk == vk) {
-      const int slot = slot_of_item(it.id);
-      if (slot >= 0) return overlay_cmd(slot);
-    }
-  }
-  return CMD_NONE;
-}
-
 void on_key_down(int vk, uint8_t mods) {
   if (g.edit != nullptr) return;  // 文字输入期间所有键交给 EDIT
   const bool shift = (mods & hotkey_math::kModShift) != 0;
@@ -2301,7 +2322,57 @@ void on_key_down(int vk, uint8_t mods) {
       break;
   }
 
-  // 线宽 [ ]：位置语义，仅裸键（带修饰键的组合留给可配置 chord）。
+  const bool ctrl = (mods & hotkey_math::kModCtrl) != 0;
+
+  // Ctrl+1..9：按**可见工具顺序**选第 N 个工具（第 1 个 = 指针），与工具栏提示逐字对应。
+  if (ctrl && vk >= '1' && vk <= '9') {
+    const int want = vk - '1';
+    int pos = 0;
+    for (const tcfg::Item& it : g.opt.toolbar.items) {
+      if (!item_shown(it)) continue;
+      const int s = slot_of_item(it.id);
+      const bool is_tool =
+          (s == kOverlaySlotPointer) ||
+          (s >= kOverlaySlotToolFirst && s < kOverlaySlotToolFirst + am::kToolCount);
+      if (!is_tool) continue;
+      if (pos == want) {
+        apply_toolbar_command(overlay_cmd(s));
+        return;
+      }
+      ++pos;
+    }
+    return;
+  }
+  // Ctrl+动作键（固定表，与工具栏提示一致）。
+  if (ctrl && g.pin_edit_mode) {
+    // 贴图编辑只保留撤销/重做（复制/保存/贴图在贴图编辑里不适用，误触会直接关掉编辑器）。
+    if (vk == 'Z') apply_toolbar_command(overlay_cmd(kOverlaySlotUndo));
+    else if (vk == 'Y') apply_toolbar_command(overlay_cmd(kOverlaySlotRedo));
+    return;
+  }
+  if (ctrl) {
+    switch (vk) {
+      case 'Z':
+        apply_toolbar_command(overlay_cmd(kOverlaySlotUndo));
+        return;
+      case 'Y':
+        apply_toolbar_command(overlay_cmd(kOverlaySlotRedo));
+        return;
+      case 'C':
+        apply_toolbar_command(overlay_cmd(kOverlaySlotCopy));
+        return;
+      case 'S':
+        apply_toolbar_command(overlay_cmd(kOverlaySlotSave));
+        return;
+      case 'T':
+      case 'P':
+        apply_toolbar_command(overlay_cmd(kOverlaySlotPin));
+        return;
+      default:
+        return;
+    }
+  }
+  // 线宽 [ ]：位置语义，仅裸键。
   if (mods == 0 && (vk == VK_OEM_4 || vk == VK_OEM_6)) {
     int index = 0;
     for (int i = 0; i < kOverlaySlotThicknessCount; ++i) {
@@ -2316,19 +2387,55 @@ void on_key_down(int vk, uint8_t mods) {
     }
     return;
   }
-  // Shift+1~9：选第 N 个预设颜色（位置语义）。
-  if (mods == hotkey_math::kModShift && vk >= '1' && vk <= '9') {
+  // Shift+1~9：选第 N 个预设颜色。
+  if (shift && vk >= '1' && vk <= '9') {
     const int index = vk - '1';
     if (index < kOverlaySlotColorCount) {
       apply_toolbar_command(overlay_cmd(kOverlaySlotColorFirst + index));
     }
     return;
   }
-
-  // 其余按键统一按可配置 chord 查表（3.42.0）。全部转投 apply_toolbar_command：
-  // 命令的副作用（改颜色要同步到选中标注等）只写一份，键盘与鼠标不会走出两种行为。
-  const Cmd cmd = cmd_for_chord(mods, vk);
-  if (cmd != CMD_NONE) apply_toolbar_command(cmd);
+  // 工具字母助记（与工具栏提示里的快捷键一致）。
+  switch (vk) {
+    case 'V':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotPointer));
+      return;
+    case 'R':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Rect)));
+      return;
+    case 'E':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Ellipse)));
+      return;
+    case 'L':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Line)));
+      return;
+    case 'A':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Arrow)));
+      return;
+    case 'P':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Pen)));
+      return;
+    case 'H':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Marker)));
+      return;
+    case 'M':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Mosaic)));
+      return;
+    case 'T':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Text)));
+      return;
+    case 'N':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Number)));
+      return;
+    case 'S':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Spot)));
+      return;
+    case 'D':
+      apply_toolbar_command(overlay_cmd(kOverlaySlotToolFirst + static_cast<int>(am::Tool::Lens)));
+      return;
+    default:
+      break;
+  }
 }
 
 void update_cursor_shape() {
@@ -2793,10 +2900,9 @@ bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, int focus_row,
   return true;
 }
 
-bool begin_pin_edit(const void* bgra, int w, int h, POINT screen_pos, const Options& opt,
-                    PinEditFinish cb, void* ctx, std::string& error) {
+bool begin_pin_edit(const void* bgra, int w, int h, POINT screen_pos, int display_w, int display_h,
+                    const Options& opt, PinEditFinish cb, void* ctx, std::string& error) {
   error.clear();
-  (void)screen_pos;
   if (g.active) {
     error = "截图已在进行中";
     return false;
@@ -2805,25 +2911,35 @@ bool begin_pin_edit(const void* bgra, int w, int h, POINT screen_pos, const Opti
     error = "贴图为空";
     return false;
   }
-  g.cb = g.cb;  // 进程级回调只设一次
   g.opt = opt;
   g.color = opt.color;
   g.thickness = opt.thickness;
-
   if (!ensure_class()) {
     error = "注册覆盖层窗口类失败";
     return false;
   }
-  const int vx = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
-  const int vy = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
-  const int vw = ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
-  const int vh = ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
-  if (vw <= 0 || vh <= 0) {
-    error = "取不到虚拟屏幕尺寸";
-    return false;
-  }
-  g.hwnd = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClass, L"贴图编辑", WS_POPUP, vx,
-                             vy, vw, vh, nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+
+  const int disp_w = std::max(8, display_w > 0 ? display_w : w);
+  const int disp_h = std::max(8, display_h > 0 ? display_h : h);
+  // 操作栏贴底需要额外高度（按钮 30 + 内边距 8×2 + 与内容之间的间隔）。
+  const int bar_reserve = scaled(64);
+  const int win_w = std::max(disp_w, scaled(560));
+  const int win_h = disp_h + bar_reserve;
+
+  // 夹进虚屏：编辑器开在屏幕外等于点不到。
+  const int vxl = ::GetSystemMetrics(SM_XVIRTUALSCREEN);
+  const int vyt = ::GetSystemMetrics(SM_YVIRTUALSCREEN);
+  const int vxr = vxl + ::GetSystemMetrics(SM_CXVIRTUALSCREEN);
+  const int vyb = vyt + ::GetSystemMetrics(SM_CYVIRTUALSCREEN);
+  int x = screen_pos.x;
+  int y = screen_pos.y;
+  if (x + win_w > vxr) x = vxr - win_w;
+  if (y + win_h > vyb) y = vyb - win_h;
+  if (x < vxl) x = vxl;
+  if (y < vyt) y = vyt;
+
+  g.hwnd = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClass, L"贴图编辑", WS_POPUP, x, y,
+                             win_w, win_h, nullptr, nullptr, ::GetModuleHandleW(nullptr), nullptr);
   if (g.hwnd == nullptr) {
     error = "创建贴图编辑窗口失败";
     return false;
@@ -2841,7 +2957,7 @@ bool begin_pin_edit(const void* bgra, int w, int h, POINT screen_pos, const Opti
   g.canvas_w = w;
   g.canvas_h = h;
   g.canvas_pitch = w * 4;
-  g.canvas_screen = RECT{vx, vy, vx + vw, vy + vh};
+  g.canvas_screen = RECT{x, y, x + win_w, y + win_h};
   g.doc = am::Doc{};
   g.doc_ext = nullptr;
   g.canvas_cb = nullptr;
@@ -2863,12 +2979,18 @@ bool begin_pin_edit(const void* bgra, int w, int h, POINT screen_pos, const Opti
   g.diag = Diagnostics{};
   g.diag.backend_used = "pin";
 
+  // 视图：贴图按当前显示尺寸铺在窗口左上，zoom = 显示尺寸 / 原图尺寸；底部留出操作栏高度。
   g.view = gui::canvas_view::View{};
   g.view.cw = w;
   g.view.ch = h;
-  g.view.vw = vw;
-  g.view.vh = vh;
-  gui::canvas_view::fit_width(g.view);
+  g.view.vw = win_w;
+  g.view.vh = win_h;
+  g.view.zoom = static_cast<double>(disp_w) / static_cast<double>(w);
+  if (g.view.zoom < cv::kMinZoom) g.view.zoom = cv::kMinZoom;
+  if (g.view.zoom > cv::kMaxZoom) g.view.zoom = cv::kMaxZoom;
+  g.view.pan_x = 0;
+  g.view.pan_y = 0;
+  cv::clamp_pan(g.view);
 
   ::ShowWindow(g.hwnd, SW_SHOW);
   g.diag.activated = activate_self();

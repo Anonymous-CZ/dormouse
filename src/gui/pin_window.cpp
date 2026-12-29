@@ -3,16 +3,19 @@
 
 #include <objbase.h>
 #include <windows.h>
+#include <windowsx.h>
 
 #include <gdiplus.h>
 
 #include <algorithm>
 #include <cstring>
+#include <cmath>
 #include <memory>
 #include <vector>
 
 #include "gui/ui_ids.h"
 #include "gui/widgets.h"
+#include "gui/theme.h"
 #include "screenshot/capture.h"
 #include "screenshot/image_io.h"
 
@@ -39,6 +42,7 @@ struct Pin {
   bool show_border = true;
   bool dragging = false;
   bool hover = false;
+  bool edit_mode = false;  // 是否正在就地编辑（菜单勾选状态）
   POINT drag_origin{};
   RECT drag_start{};
   std::unique_ptr<Gdiplus::Bitmap> bitmap;
@@ -169,85 +173,432 @@ void set_alpha(Pin* pin, int alpha) {
   ::SetLayeredWindowAttributes(pin->hwnd, 0, static_cast<BYTE>(pin->alpha * 255 / 100), LWA_ALPHA);
 }
 
-// 右键菜单。用 TrackPopupMenu 的返回值直接派发（不经 WM_COMMAND）：
-// 菜单项与命令号一一对应，但**返回值是命令号本身**，省掉一次「wParam 解包」，
-// 也不会与主窗口的命令派发混淆。
+// ── 自绘右键菜单（3.42.x）──
+//
+// 原生 TrackPopupMenu 是系统样式，不跟随本程序主题（暗色下是一块突兀的浅色菜单）。
+// 这里改用自绘的 WS_POPUP 小窗 + GDI+ 双缓冲：颜色全部取 current_palette()，与主窗口
+// / 快捷面板一致；支持勾选（恒置顶 / 编辑）、悬停高亮、Esc / 点外部关闭、上下键 + Enter。
+// 返回选中的命令号（0 = 取消）。
+struct MenuItem {
+  int id = 0;
+  std::wstring label;
+  bool checked = false;
+  bool separator = false;
+  bool enabled = true;
+};
+
+struct MenuState {
+  const std::vector<MenuItem>* items = nullptr;
+  int hover = -1;
+  int result = 0;
+  bool open = false;
+  float scale = 1.0f;
+  float width = 0.0f;  // 逻辑尺寸
+  float height = 0.0f;
+  std::vector<float> row_y;
+  std::vector<float> row_h;
+  HDC mem_dc = nullptr;
+  HBITMAP mem_bmp = nullptr;
+  HBITMAP mem_old = nullptr;
+  int mem_w = 0;
+  int mem_h = 0;
+};
+MenuState g_menu;
+
+const wchar_t* kMenuClass = L"dormouse_pin_menu";
+
+std::string w2u(const std::wstring& w) {
+  if (w.empty()) return std::string();
+  const int n = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0,
+                                      nullptr, nullptr);
+  std::string out(static_cast<std::size_t>(n), '\0');
+  ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), out.data(), n, nullptr,
+                        nullptr);
+  return out;
+}
+
+// 取某个窗口所在屏的 DPI 缩放。优先 GetDpiForWindow，老系统回退到主屏 DPI。
+float dpi_scale_for(HWND hwnd) {
+  using GetDpiForWindowFn = UINT(WINAPI*)(HWND);
+  HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
+  if (user32 != nullptr) {
+    auto fn = reinterpret_cast<GetDpiForWindowFn>(
+        reinterpret_cast<void*>(::GetProcAddress(user32, "GetDpiForWindow")));
+    if (fn != nullptr) {
+      const UINT dpi = fn(hwnd);
+      if (dpi > 0) return static_cast<float>(dpi) / 96.0f;
+    }
+  }
+  HDC dc = ::GetDC(nullptr);
+  const int dpi = dc != nullptr ? ::GetDeviceCaps(dc, LOGPIXELSX) : 96;
+  if (dc != nullptr) ::ReleaseDC(nullptr, dc);
+  return dpi > 0 ? static_cast<float>(dpi) / 96.0f : 1.0f;
+}
+
+constexpr float kMenuRowH = 30.0f;
+constexpr float kMenuSepH = 9.0f;
+constexpr float kMenuPadY = 6.0f;
+constexpr float kMenuCheckW = 26.0f;
+constexpr float kMenuPadX = 12.0f;
+constexpr float kMenuRadius = 8.0f;
+
+void menu_layout() {
+  g_menu.row_y.clear();
+  g_menu.row_h.clear();
+  float y = kMenuPadY;
+  float w = 150.0f;
+  for (const MenuItem& it : *g_menu.items) {
+    const float h = it.separator ? kMenuSepH : kMenuRowH;
+    g_menu.row_y.push_back(y);
+    g_menu.row_h.push_back(h);
+    y += h;
+    if (!it.separator) {
+      const float tw = measure_text(w2u(it.label), 5);
+      w = std::max(w, tw + kMenuCheckW + kMenuPadX * 2.0f + 16.0f);
+    }
+  }
+  g_menu.height = y + kMenuPadY;
+  g_menu.width = w;
+}
+
+int menu_row_at(float lx, float ly) {
+  (void)lx;
+  for (std::size_t i = 0; i < g_menu.row_y.size(); ++i) {
+    if (ly >= g_menu.row_y[i] && ly < g_menu.row_y[i] + g_menu.row_h[i]) {
+      const MenuItem& it = (*g_menu.items)[i];
+      if (it.separator || !it.enabled) return -1;
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+void menu_release_mem() {
+  if (g_menu.mem_dc != nullptr) {
+    if (g_menu.mem_old != nullptr) ::SelectObject(g_menu.mem_dc, g_menu.mem_old);
+    if (g_menu.mem_bmp != nullptr) ::DeleteObject(g_menu.mem_bmp);
+    ::DeleteDC(g_menu.mem_dc);
+    g_menu.mem_dc = nullptr;
+  }
+  g_menu.mem_bmp = nullptr;
+  g_menu.mem_old = nullptr;
+  g_menu.mem_w = 0;
+  g_menu.mem_h = 0;
+}
+
+void menu_paint(HWND hwnd) {
+  PAINTSTRUCT ps{};
+  HDC hdc = ::BeginPaint(hwnd, &ps);
+  RECT rc{};
+  ::GetClientRect(hwnd, &rc);
+  const int W = rc.right - rc.left;
+  const int H = rc.bottom - rc.top;
+  if (W <= 0 || H <= 0 || g_menu.items == nullptr) {
+    ::EndPaint(hwnd, &ps);
+    return;
+  }
+  if (g_menu.mem_dc == nullptr || W > g_menu.mem_w || H > g_menu.mem_h) {
+    menu_release_mem();
+    g_menu.mem_dc = ::CreateCompatibleDC(hdc);
+    g_menu.mem_bmp = ::CreateCompatibleBitmap(hdc, W, H);
+    if (g_menu.mem_dc != nullptr && g_menu.mem_bmp != nullptr) {
+      g_menu.mem_old = static_cast<HBITMAP>(::SelectObject(g_menu.mem_dc, g_menu.mem_bmp));
+      g_menu.mem_w = W;
+      g_menu.mem_h = H;
+    } else {
+      menu_release_mem();
+      ::EndPaint(hwnd, &ps);
+      return;
+    }
+  }
+  {
+    Gdiplus::Graphics gfx(g_menu.mem_dc);
+    gfx.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    if (g_menu.scale >= 1.5f) {
+      gfx.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAlias);
+    } else {
+      gfx.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+    }
+    gfx.ScaleTransform(g_menu.scale, g_menu.scale);
+    const Palette& p = current_palette();
+    const RectF card(0.5f, 0.5f, g_menu.width - 1.0f, g_menu.height - 1.0f);
+    fill_rounded_safe(&gfx, card, p.surface_card, kMenuRadius);
+    draw_rounded_stroke(&gfx, card, p.stroke_card, kMenuRadius, 1.0f);
+    for (std::size_t i = 0; i < g_menu.items->size(); ++i) {
+      const MenuItem& it = (*g_menu.items)[i];
+      const float y = g_menu.row_y[i];
+      const float h = g_menu.row_h[i];
+      if (it.separator) {
+        const float sy = y + h * 0.5f;
+        draw_rounded_stroke(&gfx, RectF(kMenuPadX, sy, g_menu.width - kMenuPadX * 2.0f, 1.0f),
+                            p.stroke_card, 0.0f, 1.0f);
+        continue;
+      }
+      const RectF row(4.0f, y, g_menu.width - 8.0f, h);
+      if (g_menu.hover == static_cast<int>(i)) {
+        fill_rounded_safe(&gfx, row, p.control_hover, 5.0f);
+      }
+      if (it.checked) {
+        draw_text(&gfx, "\xE2\x9C\x93", kMenuPadX, y, 5, p.accent, true, h);
+      }
+      draw_text(&gfx, w2u(it.label), kMenuPadX + kMenuCheckW, y, 5,
+                it.enabled ? p.text_primary : p.text_disabled, true, h);
+    }
+  }
+  ::BitBlt(hdc, 0, 0, W, H, g_menu.mem_dc, 0, 0, SRCCOPY);
+  ::EndPaint(hwnd, &ps);
+}
+
+int menu_selectable_step(int from, int dir) {
+  const int n = static_cast<int>(g_menu.items->size());
+  if (n == 0) return -1;
+  int i = from;
+  for (int guard = 0; guard < n; ++guard) {
+    i += dir;
+    if (i < 0) i = n - 1;
+    if (i >= n) i = 0;
+    const MenuItem& it = (*g_menu.items)[i];
+    if (!it.separator && it.enabled) return i;
+  }
+  return -1;
+}
+
+LRESULT CALLBACK menu_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+  switch (msg) {
+    case WM_ERASEBKGND:
+      return 1;
+    case WM_PAINT:
+      menu_paint(hwnd);
+      return 0;
+    case WM_MOUSEACTIVATE:
+      return MA_ACTIVATE;
+    case WM_MOUSEMOVE: {
+      const float lx = static_cast<float>(GET_X_LPARAM(lParam)) / g_menu.scale;
+      const float ly = static_cast<float>(GET_Y_LPARAM(lParam)) / g_menu.scale;
+      const int row = menu_row_at(lx, ly);
+      if (row != g_menu.hover) {
+        g_menu.hover = row;
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+      }
+      return 0;
+    }
+    case WM_LBUTTONUP: {
+      const float lx = static_cast<float>(GET_X_LPARAM(lParam)) / g_menu.scale;
+      const float ly = static_cast<float>(GET_Y_LPARAM(lParam)) / g_menu.scale;
+      RECT crc{};
+      ::GetClientRect(hwnd, &crc);
+      if (GET_X_LPARAM(lParam) < 0 || GET_Y_LPARAM(lParam) < 0 ||
+          GET_X_LPARAM(lParam) >= crc.right || GET_Y_LPARAM(lParam) >= crc.bottom) {
+        g_menu.open = false;
+        return 0;
+      }
+      const int row = menu_row_at(lx, ly);
+      if (row >= 0) g_menu.result = (*g_menu.items)[static_cast<std::size_t>(row)].id;
+      g_menu.open = false;
+      return 0;
+    }
+    case WM_KEYDOWN: {
+      if (wParam == VK_ESCAPE) {
+        g_menu.open = false;
+        return 0;
+      }
+      if (wParam == VK_DOWN) {
+        g_menu.hover = menu_selectable_step(g_menu.hover, 1);
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+      }
+      if (wParam == VK_UP) {
+        g_menu.hover = menu_selectable_step(g_menu.hover, -1);
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+      }
+      if (wParam == VK_RETURN && g_menu.hover >= 0) {
+        g_menu.result = (*g_menu.items)[static_cast<std::size_t>(g_menu.hover)].id;
+        g_menu.open = false;
+        return 0;
+      }
+      return 0;
+    }
+    case WM_ACTIVATE:
+      if (LOWORD(wParam) == WA_INACTIVE) g_menu.open = false;
+      return 0;
+    default:
+      break;
+  }
+  return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+bool ensure_menu_class() {
+  static bool registered = false;
+  if (registered) return true;
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.style = CS_DROPSHADOW;
+  wc.lpfnWndProc = menu_proc;
+  wc.hInstance = ::GetModuleHandleW(nullptr);
+  wc.hCursor = ::LoadCursorW(nullptr, (LPCWSTR)IDC_ARROW);
+  wc.lpszClassName = kMenuClass;
+  if (!::RegisterClassExW(&wc) && ::GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+  registered = true;
+  return true;
+}
+
+// 弹出自绘菜单并返回选中命令号（0 = 取消）。阻塞到菜单关闭（与 TrackPopupMenu 同语义）。
+int run_popup_menu(HWND owner, POINT screen_pt, const std::vector<MenuItem>& items) {
+  if (items.empty() || !ensure_menu_class()) return 0;
+  g_menu = MenuState{};
+  g_menu.items = &items;
+  g_menu.scale = dpi_scale_for(owner);
+  menu_layout();
+  const int w = std::max(1, static_cast<int>(std::lround(g_menu.width * g_menu.scale)));
+  const int h = std::max(1, static_cast<int>(std::lround(g_menu.height * g_menu.scale)));
+
+  int x = screen_pt.x;
+  int y = screen_pt.y;
+  if (const HMONITOR mon = ::MonitorFromPoint(screen_pt, MONITOR_DEFAULTTONEAREST)) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (::GetMonitorInfoW(mon, &mi)) {
+      const RECT& work = mi.rcWork;
+      if (x + w > work.right) x = work.right - w;
+      if (y + h > work.bottom) y = screen_pt.y - h;  // 下方放不下就翻到光标上方
+      if (x < work.left) x = work.left;
+      if (y < work.top) y = work.top;
+    }
+  }
+
+  HWND hwnd = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kMenuClass, L"", WS_POPUP, x, y, w,
+                                h, owner, nullptr, ::GetModuleHandleW(nullptr), nullptr);
+  if (hwnd == nullptr) return 0;
+  const int d2 = static_cast<int>(kMenuRadius * g_menu.scale * 2);
+  HRGN region = ::CreateRoundRectRgn(0, 0, w + 1, h + 1, d2, d2);
+  if (region != nullptr) ::SetWindowRgn(hwnd, region, TRUE);
+  g_menu.open = true;
+  g_menu.hover = -1;
+  ::ShowWindow(hwnd, SW_SHOW);
+  ::SetCapture(hwnd);
+  ::SetForegroundWindow(hwnd);
+  ::SetFocus(hwnd);
+  ::InvalidateRect(hwnd, nullptr, FALSE);
+
+  MSG msg{};
+  while (g_menu.open && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    ::TranslateMessage(&msg);
+    ::DispatchMessageW(&msg);
+  }
+  if (::GetCapture() == hwnd) ::ReleaseCapture();
+  ::DestroyWindow(hwnd);
+  menu_release_mem();
+  const int result = g_menu.result;
+  g_menu = MenuState{};
+  return result;
+}
+
+// 右键菜单：先拼菜单项，再走自绘弹出。命令号与之前完全一致（复用 kPinSlot*）。
 void show_menu(Pin* pin) {
-  HMENU menu = ::CreatePopupMenu();
-  if (menu == nullptr) return;
-  const std::wstring top = pin->topmost ? L"✓ 恒置顶" : L"恒置顶";
-  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotEdit), L"编辑…");
-  ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotCopy), L"复制");
-  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotSave), L"另存为…");
-  ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotTopmost), top.c_str());
-  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotReset), L"恢复 100%");
-  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotAlphaDown), L"更透明");
-  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotAlphaUp), L"更不透明");
-  ::AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotClose), L"关闭");
-  ::AppendMenuW(menu, MF_STRING, pin_cmd(pin->index, kPinSlotCloseAll), L"关闭全部");
+  std::vector<MenuItem> items;
+  MenuItem edit;
+  edit.id = pin_cmd(pin->index, kPinSlotEdit);
+  edit.label = L"编辑图片";
+  edit.checked = pin->edit_mode;
+  items.push_back(edit);
+
+  items.push_back(MenuItem{0, L"", false, true, true});
+
+  MenuItem copy;
+  copy.id = pin_cmd(pin->index, kPinSlotCopy);
+  copy.label = L"复制";
+  items.push_back(copy);
+  MenuItem save;
+  save.id = pin_cmd(pin->index, kPinSlotSave);
+  save.label = L"另存为…";
+  items.push_back(save);
+
+  items.push_back(MenuItem{0, L"", false, true, true});
+
+  MenuItem top;
+  top.id = pin_cmd(pin->index, kPinSlotTopmost);
+  top.label = L"恒置顶";
+  top.checked = pin->topmost;
+  items.push_back(top);
+  MenuItem reset;
+  reset.id = pin_cmd(pin->index, kPinSlotReset);
+  reset.label = L"恢复 100%";
+  items.push_back(reset);
+  MenuItem adown;
+  adown.id = pin_cmd(pin->index, kPinSlotAlphaDown);
+  adown.label = L"更透明";
+  items.push_back(adown);
+  MenuItem aup;
+  aup.id = pin_cmd(pin->index, kPinSlotAlphaUp);
+  aup.label = L"更不透明";
+  items.push_back(aup);
+
+  items.push_back(MenuItem{0, L"", false, true, true});
+
+  MenuItem close;
+  close.id = pin_cmd(pin->index, kPinSlotClose);
+  close.label = L"关闭";
+  items.push_back(close);
+  MenuItem closeall;
+  closeall.id = pin_cmd(pin->index, kPinSlotCloseAll);
+  closeall.label = L"关闭全部";
+  items.push_back(closeall);
 
   POINT pt{};
   ::GetCursorPos(&pt);
-  ::SetForegroundWindow(pin->hwnd);
-  const UINT cmd = ::TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, pin->hwnd,
-                                    nullptr);
-  ::DestroyMenu(menu);
-  if (cmd != 0) {
-    const int index = pin_index_of(static_cast<int>(cmd));
-    const int slot = pin_slot_of(static_cast<int>(cmd));
-    Pin* target = find_index(index);
-    if (target == nullptr) return;
-    switch (slot) {
-      case kPinSlotEdit:
-        if (g_edit_cb != nullptr) g_edit_cb(g_edit_ctx, target->index);
-        break;
-      case kPinSlotCopy: {
-        std::string error;
-        screenshot::image_io::copy_bgra(target->hwnd, target->bytes(), target->w, target->h,
-                                        target->w * 4, error);
-        break;
-      }
-      case kPinSlotSave: {
-        const std::wstring suggested =
-            screenshot::image_io::default_path(screenshot::image_io::pictures_dir(), 0,
-                                               screenshot::image_io::Format::Png);
-        const std::wstring path = screenshot::image_io::ask_save_path(
-            target->hwnd, suggested, screenshot::image_io::Format::Png);
-        if (!path.empty()) {
-          std::string error;
-          screenshot::image_io::save_bgra(path, target->bytes(), target->w, target->h,
-                                          target->w * 4, screenshot::image_io::Format::Png, 90,
-                                          error);
-        }
-        break;
-      }
-      case kPinSlotTopmost:
-        target->topmost = !target->topmost;
-        ::SetWindowPos(target->hwnd, target->topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        break;
-      case kPinSlotReset:
-        target->zoom_percent = 100;
-        resize_to_zoom(target, true);
-        break;
-      case kPinSlotAlphaDown:
-        set_alpha(target, target->alpha - 10);
-        break;
-      case kPinSlotAlphaUp:
-        set_alpha(target, target->alpha + 10);
-        break;
-      case kPinSlotClose:
-        destroy_pin(target);
-        break;
-      case kPinSlotCloseAll:
-        close_all();
-        break;
-      default:
-        break;
+  const UINT cmd = static_cast<UINT>(run_popup_menu(pin->hwnd, pt, items));
+  if (cmd == 0) return;
+  const int index = pin_index_of(static_cast<int>(cmd));
+  const int slot = pin_slot_of(static_cast<int>(cmd));
+  Pin* target = find_index(index);
+  if (target == nullptr) return;
+  switch (slot) {
+    case kPinSlotEdit:
+      if (g_edit_cb != nullptr) g_edit_cb(g_edit_ctx, target->index);
+      break;
+    case kPinSlotCopy: {
+      std::string error;
+      screenshot::image_io::copy_bgra(target->hwnd, target->bytes(), target->w, target->h,
+                                      target->w * 4, error);
+      break;
     }
+    case kPinSlotSave: {
+      const std::wstring suggested =
+          screenshot::image_io::default_path(screenshot::image_io::pictures_dir(), 0,
+                                             screenshot::image_io::Format::Png);
+      const std::wstring path = screenshot::image_io::ask_save_path(
+          target->hwnd, suggested, screenshot::image_io::Format::Png);
+      if (!path.empty()) {
+        std::string error;
+        screenshot::image_io::save_bgra(path, target->bytes(), target->w, target->h, target->w * 4,
+                                        screenshot::image_io::Format::Png, 90, error);
+      }
+      break;
+    }
+    case kPinSlotTopmost:
+      target->topmost = !target->topmost;
+      ::SetWindowPos(target->hwnd, target->topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+      break;
+    case kPinSlotReset:
+      target->zoom_percent = 100;
+      resize_to_zoom(target, true);
+      break;
+    case kPinSlotAlphaDown:
+      set_alpha(target, target->alpha - 10);
+      break;
+    case kPinSlotAlphaUp:
+      set_alpha(target, target->alpha + 10);
+      break;
+    case kPinSlotClose:
+      destroy_pin(target);
+      break;
+    case kPinSlotCloseAll:
+      close_all();
+      break;
+    default:
+      break;
   }
 }
 
@@ -659,6 +1010,7 @@ bool take_for_edit(int index, Content& out, std::string& error) {
   out.alpha = p->alpha;
   out.topmost = p->topmost;
   out.show_border = p->show_border;
+  p->edit_mode = true;
   ::ShowWindow(p->hwnd, SW_HIDE);  // 编辑期间先藏起来（覆盖层是全屏的，免得在半透明下面露馅）
   return true;
 }
@@ -679,6 +1031,7 @@ bool apply_edit(int index, std::vector<uint8_t>&& pixels, int w, int h) {
 
   RECT rc{};
   ::GetWindowRect(p->hwnd, &rc);
+  p->edit_mode = false;
   const int nw = std::max(8, p->w * p->zoom_percent / 100);
   const int nh = std::max(8, p->h * p->zoom_percent / 100);
   ::SetWindowPos(p->hwnd, p->topmost ? HWND_TOPMOST : HWND_TOP, rc.left, rc.top, nw, nh,
@@ -691,6 +1044,7 @@ bool apply_edit(int index, std::vector<uint8_t>&& pixels, int w, int h) {
 void cancel_edit(int index) {
   Pin* p = find_index(index);
   if (p == nullptr) return;
+  p->edit_mode = false;
   ::SetWindowPos(p->hwnd, p->topmost ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
 }

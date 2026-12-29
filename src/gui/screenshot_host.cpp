@@ -213,8 +213,12 @@ void on_pin_edit_requested(void* ctx, int index) {
   g_pin_edit.index = index;
   g_pin_edit.state = st;
   const screenshot_overlay::Options opt = build_options(*st);
+  // 编辑器窗口贴在贴图原位、保持视觉尺寸：按当前缩放百分比换算显示尺寸。
+  const int display_w = std::max(8, content.w * content.zoom_percent / 100);
+  const int display_h = std::max(8, content.h * content.zoom_percent / 100);
   if (!screenshot_overlay::begin_pin_edit(content.pixels.data(), content.w, content.h, content.pos,
-                                          opt, &on_pin_edit_finished, nullptr, error)) {
+                                          display_w, display_h, opt, &on_pin_edit_finished, nullptr,
+                                          error)) {
     pin_window::cancel_edit(index);
     g_pin_edit = PinEditPending{};
     push_toast(error.empty() ? "打开贴图编辑失败" : error, Tone::Danger);

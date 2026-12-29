@@ -77,16 +77,19 @@ bool begin_canvas_edit(const void* bgra, int w, int h, int pitch, int focus_row,
                        annot_math::Doc* doc, const Options& opt, CanvasFinish cb, void* ctx,
                        std::string& error);
 
-// ── 贴图编辑（3.42.0）──
+// ── 贴图编辑（3.42.0 / 3.42.x 改成就地窗口）──
 //
-// 贴图右键「编辑…」进入：以贴图当前像素为底图打开标注编辑器（复用全部 11 种工具），
-// 并额外提供「裁切」工具。用户点「完成」时把标注合成进工作图、经回调交回调用方写回贴图。
+// 贴图右键勾选「编辑图片」进入：编辑器窗口**贴在贴图原位**（尺寸=贴图显示尺寸 + 底部一条
+// 操作栏），不再铺满整屏、也不切到独立编辑页。复用全部 11 种工具并额外提供裁切；
+// 点「完成」把标注合成进工作图、经回调交回调用方写回贴图。
 // 所有权：bgra 会在入口复制进一份**自有可变**缓冲（裁切要重分配），调用方之后无需保活。
+// display_w/display_h：贴图当前显示尺寸（= 原图 w/h 按缩放百分比换算），由调用方算好传入；
+// 编辑器窗口据此定位在原位并保持视觉尺寸不变。
 // 回调：applied=true 时 pixels/w/h 是合成后的成品（供写回）；applied=false 表示取消，
 // pixels 为空、调用方原样恢复贴图。回调**一定会被调用一次**。
 using PinEditFinish = void (*)(void* ctx, bool applied, std::vector<uint8_t> pixels, int w, int h);
-bool begin_pin_edit(const void* bgra, int w, int h, POINT screen_pos, const Options& opt,
-                    PinEditFinish cb, void* ctx, std::string& error);
+bool begin_pin_edit(const void* bgra, int w, int h, POINT screen_pos, int display_w, int display_h,
+                    const Options& opt, PinEditFinish cb, void* ctx, std::string& error);
 
 bool active();
 HWND hwnd();
