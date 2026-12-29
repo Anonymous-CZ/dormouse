@@ -723,11 +723,12 @@ bool item_of_slot(int slot, tcfg::ItemId& out) {
 // 可配置 chord（3.42.x 恢复到可录制，默认前 9 个工具 Ctrl+1..9、动作 Ctrl+字母）。
 std::string shortcut_of_slot(int slot) {
   if (slot >= kOverlaySlotColorFirst && slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
-    return "Shift+" + std::to_string(slot - kOverlaySlotColorFirst + 1);
+    const int n = slot - kOverlaySlotColorFirst + 1;
+    return std::to_string(n) + " / Shift+" + std::to_string(n);
   }
   if (slot >= kOverlaySlotThicknessFirst &&
       slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
-    return "[ ]";
+    return "点击输入 / 滚轮 / ±";
   }
   if (slot == kOverlaySlotClose) return "Esc";
   tcfg::ItemId id;
@@ -2060,6 +2061,9 @@ void start_pan(POINT client) {
 }
 
 void on_lbutton_down(POINT client) {
+  // 数字框 / 文字框打开时，点画面任意处先提交 —— 否则要点「确定」或按 Enter 才生效
+  //（覆盖层是工具窗口，点客户区不一定触发 EDIT 的 WM_KILLFOCUS，用户实测要按 Enter）。
+  if (g.edit != nullptr) commit_text(true);
   const sm::PointI pt = to_pt(client);
   g.cursor.x = pt.x;
   g.cursor.y = pt.y;
@@ -2275,6 +2279,25 @@ bool try_long_capture(int delta, POINT screen_pt) {
 }
 
 void on_mousewheel(int delta, POINT screen_pt) {
+  // 光标停在工具栏「线宽数字框」上时，滚轮直接调线宽（[ ] 常被其它软件占用，给个可靠入口）。
+  {
+    POINT cpt = screen_pt;
+    ::ScreenToClient(g.hwnd, &cpt);
+    if ((g.editing || g.canvas_mode) &&
+        hit_toolbar(cpt) == overlay_cmd(kOverlaySlotThicknessFirst)) {
+      if (delta != 0) {
+        const int step = delta > 0 ? 1 : -1;
+        g.thickness = std::clamp(g.thickness + step, kThicknessMin, kThicknessMax);
+        if (doc().selected() >= 0) {
+          am::Shape shape = *doc().at(doc().selected());
+          shape.thickness = g.thickness;
+          doc().replace(doc().selected(), shape);
+        }
+        invalidate();
+      }
+      return;
+    }
+  }
   if (g.canvas_mode) {
     // Ctrl+滚轮 = 以光标为锚缩放；裸滚轮 = 纵向滚动（按画布像素算步长）。
     POINT client = screen_pt;
@@ -2391,10 +2414,12 @@ void on_key_down(int vk, uint8_t mods) {
       break;
   }
 
-  // 线宽 [ ]：每次 ±1（裸键或 Ctrl 均可；工具栏数字框会同步显示当前值）。
-  if ((mods == 0 || mods == hotkey_math::kModCtrl) &&
-      (vk == VK_OEM_4 || vk == VK_OEM_6)) {
-    const int delta = (vk == VK_OEM_6) ? 1 : -1;
+  // 线宽：每次 ±1。[ ] 常被其它软件全局占用（用户实测 [ 会让画面左移），
+  // 因此同时接受 - / + 与数字小键盘的 -/+；Ctrl+[ ] 也保留。
+  const bool thick_minus = (vk == VK_OEM_4 || vk == VK_OEM_MINUS || vk == VK_SUBTRACT);
+  const bool thick_plus = (vk == VK_OEM_6 || vk == VK_OEM_PLUS || vk == VK_ADD);
+  if ((mods == 0 || mods == hotkey_math::kModCtrl) && (thick_minus || thick_plus)) {
+    const int delta = thick_plus ? 1 : -1;
     g.thickness = std::clamp(g.thickness + delta, kThicknessMin, kThicknessMax);
     if (doc().selected() >= 0) {
       am::Shape shape = *doc().at(doc().selected());
@@ -2402,6 +2427,17 @@ void on_key_down(int vk, uint8_t mods) {
       doc().replace(doc().selected(), shape);
     }
     invalidate();
+    return;
+  }
+  // 1~9：直接选第 N 个预设颜色。**不依赖 Shift** —— Shift+数字在很多机器上被输入法 /
+  // 其它软件全局占用（用户实测 Shift+1/4/6/9 无反应），裸数字更可靠。
+  // 若用户把某工具自定义成裸数字键，则让位给该工具（cmd_for_chord 能查到就不抢）。
+  if (mods == 0 && vk >= '1' && vk <= '9' && cmd_for_chord(mods, vk) == CMD_NONE) {
+    const int index = vk - '1';
+    if (index < kOverlaySlotColorCount) {
+      apply_toolbar_command(overlay_cmd(kOverlaySlotColorFirst + index));
+      show_toast(std::string("颜色：") + shot_toolbar::kColorNames[index], false);
+    }
     return;
   }
   // Shift+1~9：选第 N 个预设颜色（位置语义）。
