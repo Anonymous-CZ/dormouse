@@ -400,6 +400,38 @@ inline int index_of(const Config& cfg, ItemId id) {
   return -1;
 }
 
+// 3.42.0 及更早的出厂快捷键是「工具裸字母」（V/R/A/E/L/P/H/M/T/N/S/D）。
+// 3.42.x 起改为「前 9 个工具 Ctrl+1..9」。读取旧配置文件时，如果某个工具还是**旧出厂裸字母**
+// （说明用户没动过它），就换成新出厂 chord；用户自改过的键（带修饰键或非旧字母）原样保留。
+// 不迁移的话，老用户升级后设置页仍显示字母、Ctrl+1..9 形同虚设（用户实测反馈）。
+inline int legacy_tool_letter(ItemId id) {
+  switch (id) {
+    case ItemId::Pointer: return 'V';
+    case ItemId::Rect: return 'R';
+    case ItemId::Arrow: return 'A';
+    case ItemId::Ellipse: return 'E';
+    case ItemId::Line: return 'L';
+    case ItemId::Pen: return 'P';
+    case ItemId::Marker: return 'H';
+    case ItemId::Mosaic: return 'M';
+    case ItemId::Text: return 'T';
+    case ItemId::Number: return 'N';
+    case ItemId::Spot: return 'S';
+    case ItemId::Lens: return 'D';
+    default: return 0;
+  }
+}
+
+inline void migrate_legacy_shortcuts(Config& cfg) {
+  const Config def = defaults();
+  for (Item& it : cfg.items) {
+    if (!it.shortcut.set() || it.shortcut.mods != 0) continue;
+    if (it.shortcut.vk != legacy_tool_letter(it.id)) continue;
+    const int i = index_of(def, it.id);
+    if (i >= 0) it.shortcut = def.items[static_cast<std::size_t>(i)].shortcut;
+  }
+}
+
 // 规范化：去重、清不合法快捷键、补全缺失项、保证关键项可见。
 inline void normalize(Config& cfg) {
   // 1) 去重 + 逐项清理。
@@ -456,6 +488,7 @@ inline Config from_json(const nlohmann::json& j) {
     }
     cfg.items.push_back(it);
   }
+  migrate_legacy_shortcuts(cfg);
   normalize(cfg);
   return cfg;
 }

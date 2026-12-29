@@ -2185,7 +2185,11 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
           return 0;
         }
         if (wp >= kHotColorFirst && wp < kHotColorFirst + 9) {
-          g.annot_color = gui::shot_toolbar::kColors[wp - kHotColorFirst];
+          const int ci = static_cast<int>(wp - kHotColorFirst);
+          g.annot_color = gui::shot_toolbar::kColors[ci];
+          // 明确回执（首个颜色是默认色，选它画面不变，否则会被当成没生效）。
+          gui::toast_queue().push(std::string("颜色：") + gui::shot_toolbar::kColorNames[ci],
+                                  Tone::Neutral);
           invalidate_bar();
           return 0;
         }

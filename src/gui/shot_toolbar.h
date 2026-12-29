@@ -18,6 +18,10 @@ inline constexpr uint32_t kColors[9] = {0xFFFF3B30, 0xFFFF9500, 0xFFFFCC00, 0xFF
                                         0xFF32ADE6, 0xFF007AFF, 0xFFAF52DE, 0xFFFFFFFF,
                                         0xFF1C1C1E};
 inline constexpr int kSizes[5] = {1, 2, 3, 5, 8};
+// 色块中文名（键盘 Shift+1..9 选色时给个明确回执 —— 首个颜色恰好是默认色，
+// 选它时画面不变，用户会误以为「Shift+1 没生效」，实测反馈）。
+inline constexpr const char* kColorNames[9] = {"红", "橙", "黄", "绿", "青",
+                                               "蓝", "紫", "白", "黑"};
 
 // 画一个图标。slot 取值与 ui_ids.h 的 kOverlaySlot* 完全一致（覆盖层直接传自己的 slot，
 // 长截图工具条也用同一批常量）。

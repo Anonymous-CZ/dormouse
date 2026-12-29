@@ -299,24 +299,33 @@ int rasterize_icon_argb(HICON hicon, std::vector<BYTE>& out) {
 }
 
 void draw_titlebar_glyph(Gdiplus::Graphics& g, int hit, const RectF& r, const Color& color) {
-  Gdiplus::Pen pen(titlebar_gp_color(color), 1.75f);
+  // 三个窗口按钮是细线字形。之前 1.75px + 默认 PixelOffsetMode 会让线条跨在两个像素之间，
+  // 抗锯齿后发灰发糊（用户反馈「右上角三个图标不够清晰」）。这里改成 2px 线宽、把线心
+  // 对齐物理像素网格，并在局部切到 PixelOffsetModeHalf（只影响这几个字形，不动其它绘制）。
+  const float s = dpi::scale() > 0.0f ? dpi::scale() : 1.0f;
+  const auto snap = [s](float v) { return std::round(v * s) / s; };
+  Gdiplus::Pen pen(titlebar_gp_color(color), 2.0f);
   pen.SetStartCap(Gdiplus::LineCapRound);
   pen.SetEndCap(Gdiplus::LineCapRound);
-  const float cx = r.x + r.w * 0.5f;
-  const float cy = r.y + r.h * 0.5f;
+  const float cx = snap(r.x + r.w * 0.5f);
+  const float cy = snap(r.y + r.h * 0.5f);
+  const Gdiplus::GraphicsState state = g.Save();
+  g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
   if (hit == HTMINBUTTON) {
-    g.DrawLine(&pen, cx - 8.0f, cy + 1.0f, cx + 8.0f, cy + 1.0f);
+    const float y = snap(cy + 1.0f);
+    g.DrawLine(&pen, snap(cx - 8.0f), y, snap(cx + 8.0f), y);
   } else if (hit == HTMAXBUTTON) {
     if (IsZoomed(runtime::main_hwnd.load(std::memory_order_relaxed))) {
-      g.DrawRectangle(&pen, cx - 5.0f, cy - 5.0f, 10.0f, 9.0f);
-      g.DrawRectangle(&pen, cx - 8.0f, cy - 2.0f, 10.0f, 9.0f);
+      g.DrawRectangle(&pen, snap(cx - 5.0f), snap(cy - 5.0f), snap(10.0f), snap(9.0f));
+      g.DrawRectangle(&pen, snap(cx - 8.0f), snap(cy - 2.0f), snap(10.0f), snap(9.0f));
     } else {
-      g.DrawRectangle(&pen, cx - 7.0f, cy - 6.0f, 14.0f, 12.0f);
+      g.DrawRectangle(&pen, snap(cx - 7.0f), snap(cy - 6.0f), snap(14.0f), snap(12.0f));
     }
   } else if (hit == HTCLOSE) {
-    g.DrawLine(&pen, cx - 7.0f, cy - 7.0f, cx + 7.0f, cy + 7.0f);
-    g.DrawLine(&pen, cx + 7.0f, cy - 7.0f, cx - 7.0f, cy + 7.0f);
+    g.DrawLine(&pen, snap(cx - 7.0f), snap(cy - 7.0f), snap(cx + 7.0f), snap(cy + 7.0f));
+    g.DrawLine(&pen, snap(cx + 7.0f), snap(cy - 7.0f), snap(cx - 7.0f), snap(cy + 7.0f));
   }
+  g.Restore(state);
 }
 
 void draw_titlebar(Gdiplus::Graphics& g, float client_w_logical) {

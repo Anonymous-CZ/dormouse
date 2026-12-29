@@ -106,6 +106,7 @@ struct State {
   HBRUSH text_bg_brush = nullptr;
   COLORREF text_fg = RGB(255, 255, 255);
   COLORREF text_bg = RGB(0, 0, 0);
+  bool edit_numeric = false;  // 当前 EDIT 是「线宽数字框」：提交时写入 g.thickness，不建文字标注
 
   // 悬停（工具栏项命令号）
   Cmd hover = CMD_NONE;
@@ -189,6 +190,9 @@ State g;
 // 3.35.0 起真值在 gui/shot_toolbar.h（长截图工具条也用同一份），这里只留别名。
 constexpr const uint32_t (&kOverlayColors)[kOverlaySlotColorCount] = shot_toolbar::kColors;
 constexpr const int (&kOverlaySizes)[kOverlaySlotThicknessCount] = shot_toolbar::kSizes;
+// 线宽数字框的取值范围（点数字框可直接输入，[ ] 键每次 ±1）。
+constexpr int kThicknessMin = 1;
+constexpr int kThicknessMax = 64;
 
 // ───────────────────────── 基础 ─────────────────────────
 
@@ -456,7 +460,7 @@ ToolbarLayout layout_toolbar() {
   int pad = scaled(8);
   int sep = scaled(9);
   int color_w = scaled(20);
-  int thick_w = scaled(24);
+  int thick_w = scaled(56);  // 线宽数字框（比原来的小圆点宽，能显示「64 px」）
 
   // 宽度**必须与下面填格子的循环逐段同构**（曾经的教训：手算漏掉每格后的 gap，
   // 卡片比内容窄，最后一个按钮露在卡片外）。这里测量与摆放共用同一趟遍历。
@@ -471,7 +475,7 @@ ToolbarLayout layout_toolbar() {
       if (it.id == tcfg::ItemId::Colors) {
         x += kOverlaySlotColorCount * (cw + gp);
       } else if (it.id == tcfg::ItemId::Thickness) {
-        x += kOverlaySlotThicknessCount * (tw + gp);
+        x += tw + gp;  // 线宽是**单个**数字框（不再是 5 个圆点）
       } else {
         x += bs + gp;
       }
@@ -489,7 +493,7 @@ ToolbarLayout layout_toolbar() {
     btn = scaled(24);
     gap = scaled(1);
     color_w = scaled(16);
-    thick_w = scaled(20);
+    thick_w = scaled(44);
     bar_w = measure(btn, gap, pad, sep, color_w, thick_w);
   }
   const int bar_h = btn + pad * 2;
@@ -524,9 +528,7 @@ ToolbarLayout layout_toolbar() {
     if (it.id == tcfg::ItemId::Colors) {
       for (int i = 0; i < kOverlaySlotColorCount; ++i) add(overlay_cmd(kOverlaySlotColorFirst + i), color_w);
     } else if (it.id == tcfg::ItemId::Thickness) {
-      for (int i = 0; i < kOverlaySlotThicknessCount; ++i) {
-        add(overlay_cmd(kOverlaySlotThicknessFirst + i), thick_w);
-      }
+      add(overlay_cmd(kOverlaySlotThicknessFirst), thick_w);
     } else {
       const int s = slot_of_item(it.id);
       if (s >= 0) add(overlay_cmd(s), btn);
@@ -689,13 +691,14 @@ void draw_toolbar(Gdiplus::Graphics& gfx) {
       continue;
     }
 
-    if (slot >= kOverlaySlotThicknessFirst &&
-        slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
-      const int px = kOverlaySizes[slot - kOverlaySlotThicknessFirst];
-      Gdiplus::SolidBrush brush(gd(p.text_primary));
-      const float dot = std::min<float>(static_cast<float>(scaled(px + 2)), item.rect.h - 8.0f);
-      gfx.FillEllipse(&brush, item.rect.x + (item.rect.w - dot) / 2,
-                      item.rect.y + (item.rect.h - dot) / 2, dot, dot);
+    if (slot == kOverlaySlotThicknessFirst) {
+      // 线宽：单个数字框显示当前像素值（点击可直接输入，[ ] 键 ±1）。
+      fill_rounded_safe(&gfx, item.rect, p.control, scaled_f(5));
+      draw_rounded_stroke(&gfx, item.rect, p.stroke_strong, scaled_f(5));
+      const std::string label = std::to_string(g.thickness) + " px";
+      const float tw = measure_text(label, 6);
+      draw_text(&gfx, label, item.rect.x + (item.rect.w - tw) * 0.5f, item.rect.y, 6,
+                p.text_primary, true, item.rect.h);
       continue;
     }
 
@@ -1208,6 +1211,7 @@ void destroy_edit() {
     ::DestroyWindow(hwnd);
   }
   g.text_shape = -1;
+  g.edit_numeric = false;
   g.edit_old_proc = nullptr;
   if (g.text_bg_brush != nullptr) {
     ::DeleteObject(g.text_bg_brush);
@@ -1221,9 +1225,31 @@ void commit_text(bool keep) {
   wchar_t buf[1024] = {0};
   const int len = ::GetWindowTextW(g.edit, buf, static_cast<int>(sizeof(buf) / sizeof(buf[0])));
   const HWND edit = g.edit;
+  const bool numeric = g.edit_numeric;
   g.edit = nullptr;
+  g.edit_numeric = false;
   ::DestroyWindow(edit);
   g.edit_old_proc = nullptr;
+
+  if (numeric) {
+    // 线宽数字框：把输入解析成整数（1..64），不产生文字标注。
+    if (keep && len > 0) {
+      int v = 0;
+      for (const wchar_t* q = buf; *q >= L'0' && *q <= L'9'; ++q) {
+        v = v * 10 + static_cast<int>(*q - L'0');
+        if (v > 9999) break;
+      }
+      g.thickness = std::clamp(v, kThicknessMin, kThicknessMax);
+      if (doc().selected() >= 0) {
+        am::Shape shape = *doc().at(doc().selected());
+        shape.thickness = g.thickness;
+        doc().replace(doc().selected(), shape);
+      }
+    }
+    if (g.hwnd != nullptr) ::SetFocus(g.hwnd);
+    invalidate();
+    return;
+  }
 
   if (keep && len > 0) {
     am::Shape shape;
@@ -1265,6 +1291,7 @@ void commit_text(bool keep) {
 void begin_text(const sm::PointI& pt) {
   if (g.edit != nullptr) commit_text(true);
   if (g.hwnd == nullptr) return;
+  g.edit_numeric = false;
 
   // 子窗口用客户区坐标：普通截图要减虚屏原点，画布模式要用 view 正算回去
   //（滚动/缩放后，同一个画布点对应的屏幕位置完全变了）。
@@ -1301,6 +1328,56 @@ void begin_text(const sm::PointI& pt) {
       g.edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(edit_proc)));
   ::SetFocus(g.edit);
   g.text_shape = -1;
+  invalidate();
+}
+
+// 线宽数字输入框：点工具栏那个「N px」框，就地弹出只能输数字的小 EDIT，
+// Enter/失焦提交、Esc 取消。比原来 5 个圆点更直观（用户反馈：线宽不明显）。
+void begin_thickness_edit() {
+  if (g.edit != nullptr) commit_text(true);
+  if (g.hwnd == nullptr) return;
+  const ToolbarLayout layout = layout_toolbar();
+  const RectF* box = nullptr;
+  for (const ToolItem& item : layout.items) {
+    if (item.cmd == overlay_cmd(kOverlaySlotThicknessFirst)) {
+      box = &item.rect;
+      break;
+    }
+  }
+  if (box == nullptr) return;
+  // 工具栏布局用的是「屏幕坐标」（normal=虚屏、canvas/pin=窗口所在屏幕矩形），
+  // 转客户区只要减去窗口原点即可；**不能**用 to_client（它把入参当画布坐标再走 view 变换）。
+  const RECT sr = screen_rect();
+  const sm::PointI client{static_cast<int>(box->x) - sr.left,
+                          static_cast<int>(box->y) - sr.top};
+  const int w = std::max(scaled(40), static_cast<int>(box->w));
+  const int h = std::max(scaled(22), static_cast<int>(box->h));
+  // 数字框用深底白字（与暗色工具栏一致），不采屏幕像素 —— 它是控件，不是「写在图上」。
+  g.text_bg = RGB(30, 30, 32);
+  g.text_fg = RGB(255, 255, 255);
+  if (g.text_bg_brush != nullptr) ::DeleteObject(g.text_bg_brush);
+  g.text_bg_brush = ::CreateSolidBrush(g.text_bg);
+
+  g.edit = ::CreateWindowExW(0, L"EDIT", L"",
+                             WS_CHILD | WS_VISIBLE | ES_LEFT | ES_CENTER | ES_NUMBER |
+                                 ES_AUTOHSCROLL,
+                             client.x, client.y, w, h, g.hwnd, nullptr,
+                             ::GetModuleHandleW(nullptr), nullptr);
+  if (g.edit == nullptr) return;
+  HFONT font = edit_hfont(std::max(scaled(15), 12));
+  ::SendMessageW(g.edit, WM_SETFONT,
+                 reinterpret_cast<WPARAM>(font != nullptr ? font
+                                                          : ::GetStockObject(DEFAULT_GUI_FONT)),
+                 TRUE);
+  g.edit_old_proc = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(
+      g.edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(edit_proc)));
+  const std::wstring cur = std::to_wstring(g.thickness);
+  ::SetWindowTextW(g.edit, cur.c_str());
+  ::SendMessageW(g.edit, EM_SETLIMITTEXT, 3, 0);
+  ::SendMessageW(g.edit, EM_SETSEL, 0, -1);
+  g.edit_numeric = true;
+  g.text_shape = -1;
+  ::SetFocus(g.edit);
   invalidate();
 }
 
@@ -1779,14 +1856,9 @@ void apply_toolbar_command(Cmd cmd) {
       shape.argb = g.color;
       doc().replace(doc().selected(), shape);
     }
-  } else if (slot >= kOverlaySlotThicknessFirst &&
-             slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
-    g.thickness = kOverlaySizes[slot - kOverlaySlotThicknessFirst];
-    if (doc().selected() >= 0) {
-      am::Shape shape = *doc().at(doc().selected());
-      shape.thickness = g.thickness;
-      doc().replace(doc().selected(), shape);
-    }
+  } else if (slot == kOverlaySlotThicknessFirst) {
+    begin_thickness_edit();  // 点数字框就地输入具体线宽
+    return;
   } else if (slot == kOverlaySlotDelete) {
     if (doc().selected() >= 0) doc().remove(doc().selected());
   }
@@ -2319,19 +2391,17 @@ void on_key_down(int vk, uint8_t mods) {
       break;
   }
 
-  // 线宽 [ ]：位置语义，仅裸键（带修饰键的组合留给可配置 chord）。
-  if (mods == 0 && (vk == VK_OEM_4 || vk == VK_OEM_6)) {
-    int index = 0;
-    for (int i = 0; i < kOverlaySlotThicknessCount; ++i) {
-      if (kOverlaySizes[i] == g.thickness) {
-        index = i;
-        break;
-      }
+  // 线宽 [ ]：每次 ±1（裸键或 Ctrl 均可；工具栏数字框会同步显示当前值）。
+  if ((mods == 0 || mods == hotkey_math::kModCtrl) &&
+      (vk == VK_OEM_4 || vk == VK_OEM_6)) {
+    const int delta = (vk == VK_OEM_6) ? 1 : -1;
+    g.thickness = std::clamp(g.thickness + delta, kThicknessMin, kThicknessMax);
+    if (doc().selected() >= 0) {
+      am::Shape shape = *doc().at(doc().selected());
+      shape.thickness = g.thickness;
+      doc().replace(doc().selected(), shape);
     }
-    const int next = index + (vk == VK_OEM_6 ? 1 : -1);
-    if (next >= 0 && next < kOverlaySlotThicknessCount) {
-      apply_toolbar_command(overlay_cmd(kOverlaySlotThicknessFirst + next));
-    }
+    invalidate();
     return;
   }
   // Shift+1~9：选第 N 个预设颜色（位置语义）。
@@ -2339,6 +2409,8 @@ void on_key_down(int vk, uint8_t mods) {
     const int index = vk - '1';
     if (index < kOverlaySlotColorCount) {
       apply_toolbar_command(overlay_cmd(kOverlaySlotColorFirst + index));
+      // 明确回执：首个颜色就是默认色，选它画面不变，否则会被当成「没生效」。
+      show_toast(std::string("颜色：") + shot_toolbar::kColorNames[index], false);
     }
     return;
   }
@@ -2554,6 +2626,7 @@ void release_resources() {
     g.edit = nullptr;
     ::DestroyWindow(edit);
   }
+  g.edit_numeric = false;
   release_backbuffer();
   g.daemon.stop();
   screenshot::free_snapshot(g.snap);

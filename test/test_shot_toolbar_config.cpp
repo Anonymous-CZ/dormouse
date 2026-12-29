@@ -73,6 +73,26 @@ void test_roundtrip() {
   CHECK(same_order, "往返保留按钮顺序");
 }
 
+void test_migrate_legacy() {
+  // 3.42.0 的旧配置里工具都是裸字母；升级后应自动迁移成 Ctrl+1..9（用户自改过的除外）。
+  // 防的症状：老用户升级后设置页还是字母、Ctrl+1..9 形同虚设（用户实测反馈）。
+  nlohmann::json j = nlohmann::json::array();
+  j.push_back({{"id", "pointer"}, {"visible", true}, {"key", "v"}});
+  j.push_back({{"id", "rect"}, {"visible", true}, {"key", "r"}});
+  j.push_back({{"id", "arrow"}, {"visible", true}, {"key", "a"}});
+  j.push_back({{"id", "pen"}, {"visible", true}, {"key", "ctrl+shift+p"}});  // 用户自定义
+  const Config c = tc::from_json(j);
+  const auto chk = [&c](ItemId id, int vk, uint8_t mods, const char* name) {
+    const int i = tc::index_of(c, id);
+    CHECK(i >= 0 && c.items[i].shortcut.vk == vk && c.items[i].shortcut.mods == mods, name);
+  };
+  chk(ItemId::Pointer, '1', hotkey_math::kModCtrl, "旧裸键 V 迁移为 Ctrl+1");
+  chk(ItemId::Rect, '2', hotkey_math::kModCtrl, "旧裸键 R 迁移为 Ctrl+2");
+  chk(ItemId::Arrow, '3', hotkey_math::kModCtrl, "旧裸键 A 迁移为 Ctrl+3");
+  chk(ItemId::Pen, 'P', static_cast<uint8_t>(hotkey_math::kModCtrl | hotkey_math::kModShift),
+      "用户自定义的 Ctrl+Shift+P 不被迁移覆盖");
+}
+
 void test_tolerant_parse() {
   // 未知 id、缺项、重复项、坏快捷键都要被容忍。
   nlohmann::json j = nlohmann::json::array();
@@ -152,6 +172,7 @@ void test_reserved() {
 
 int main() {
   test_defaults();
+  test_migrate_legacy();
   test_roundtrip();
   test_tolerant_parse();
   test_safety_valve();
