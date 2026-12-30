@@ -153,4 +153,9 @@ float draw_page_metrics(FrameContext& fc, UiState& st, const Layout& page_layout
 // page_layout 同样是已减去滚动偏移的副本，返回内容底部供滚动范围计算。
 float draw_page_screenshot(FrameContext& fc, UiState& st, const Layout& page_layout);
 
+// 「键盘」页（3.43.0）：今日按键热力分布（104 全键盘 + 四档色阶 + 最高频键徽章）。
+// 页面只读一份计数快照（计数在 keyboard_count 的钩子线程完成），不做系统调用。
+// page_layout 是已减去滚动偏移的副本，返回内容底部供滚动范围计算。
+float draw_page_keyboard(FrameContext& fc, const Layout& page_layout);
+
 }  // namespace gui

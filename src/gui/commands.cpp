@@ -20,6 +20,7 @@
 #include "gui/idle_watch.h"
 #include "gui/input_lock.h"
 #include "gui/input_lock_math.h"
+#include "keyboard_count.h"
 #include "gui/overlays.h"
 #include "gui/edit_fields.h"
 #include "gui/metrics_host.h"
@@ -152,6 +153,9 @@ void on_nav_command(Cmd id, UiState& st) {
       if (st.metrics.metrics_enabled) st.page = Page::Metrics;
       break;
     case CMD_NAV_SCREENSHOT: st.page = Page::Screenshot; break;
+    case CMD_NAV_KEYBOARD:
+      if (st.keyboard.enabled) st.page = Page::Keyboard;
+      break;
     default: break;
   }
   // 用显式谓词而不是区间比较：CMD_NAV_DISPLAY(7) 落在旧的
@@ -629,6 +633,16 @@ void on_settings_command(Cmd id, UiState& st, HWND hwnd) {
                              ? "已开启性能监控页，开始采集系统性能数据"
                              : "已关闭性能监控页，不再采集系统性能数据",
                          st.metrics.metrics_enabled ? Tone::Success : Tone::Neutral);
+      break;
+    case CMD_SET_KEYBOARD_PAGE:
+      // 键盘页开关既决定侧栏是否显示「键盘」页，也决定是否挂键盘钩子计数。
+      st.keyboard.enabled = !st.keyboard.enabled;
+      // 立即接线：关 = 卸钩不再计数，开 = 装钩继续计。落盘走防抖。
+      keyboard_count::set_enabled(st.keyboard.enabled);
+      settings_host::schedule_persist(st);
+      toast_queue().push(st.keyboard.enabled ? "已开启键盘页，开始统计按键热力"
+                                             : "已关闭键盘页，不再统计按键",
+                         st.keyboard.enabled ? Tone::Success : Tone::Neutral);
       break;
     case CMD_SET_HISTORY_TOGGLE:
       // 纯展示开关（不落盘，见 SettingsState::history_expanded）：收起后只显示最新一条，

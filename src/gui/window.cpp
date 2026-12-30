@@ -49,6 +49,7 @@
 #include "gui/app_icon.h"
 #include "gui/hotkey_host.h"
 #include "gui/input_lock.h"
+#include "keyboard_count.h"
 #include "gui/input_lock_math.h"
 #include "gui/metrics_host.h"
 #include "metrics_math.h"
@@ -1227,7 +1228,8 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
   const bool clip =
       (g_ui.page == Page::Settings || g_ui.page == Page::Programs ||
        g_ui.page == Page::Display || g_ui.page == Page::Volume || g_ui.page == Page::Plans ||
-       g_ui.page == Page::Metrics || g_ui.page == Page::Screenshot);
+       g_ui.page == Page::Metrics || g_ui.page == Page::Screenshot ||
+       g_ui.page == Page::Keyboard);
   const Gdiplus::GraphicsState clip_state = g.Save();
   if (clip) {
     const RectF clip_r(base.x - 16, base.y - 4, base.w + 32, base.h + 8);
@@ -1305,6 +1307,15 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
           scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
       break;
     }
+    case Page::Keyboard: {
+      // 键盘页（3.43.0）：内容一般一屏放得下，但仍按可滚动页面处理（窗口缩小时可滚）。
+      Layout page_layout = base;
+      page_layout.y = base.y - g_ui.scroll.offset;
+      const float content_bottom = draw_page_keyboard(fc, page_layout);
+      g_ui.scroll.max_offset =
+          scroll_math::max_scroll(content_bottom, page_layout.y + page_layout.h);
+      break;
+    }
   }
   if (clip) {
     g.Restore(clip_state);
@@ -1368,6 +1379,7 @@ std::optional<Page> page_from_name(const std::string& name) {
   if (name == "volume") return Page::Volume;
   if (name == "settings") return Page::Settings;
   if (name == "screenshot") return Page::Screenshot;
+  if (name == "keyboard") return Page::Keyboard;
   return std::nullopt;
 }
 
@@ -3016,6 +3028,9 @@ int run(GuiContext ctx) {
   // 键鼠禁用的钩子线程（3.21.0）：与上面同款「按需装钩」，两个开关都关时不装任何钩子。
   // 启动时必然是「未禁用」（启用状态不落盘），因此这里的成本只是一个空闲线程。
   input_lock::start(hwnd, kMsgInputLockUnlock, kMsgInputLockStatus);
+  // 键盘按键计数钩子（3.43.0）：默认开（是否真装钩由 keyboardEnabled 决定，load() 时已写入
+  // keyboard_count 的原子开关）。关着时一个钩子都不挂，钩子线程只是一个空转的消息循环。
+  keyboard_count::start();
   // 会话通知：锁屏 / 注销 / 切换用户 / 远程断开 → 自动解除（见 WM_WTSSESSION_CHANGE）。
   // 注册失败不致命（最坏情况是这几个时机不自动解除，仍有三条兜底：倒计时到期、
   // 紧急组合、休眠前的电源广播），因此不弹错误、不中断启动。
@@ -3154,6 +3169,7 @@ int run(GuiContext ctx) {
   // 一旦在收尾序列里滞留下来，后面所有清理（含落盘）都在「键鼠还在被挡」的状态下进行。
   // stop() 内部先 release（卸钩）再 join，因此不会把锁定带出调用方。
   input_lock::stop();
+  keyboard_count::stop();  // 键盘计数钩子：与 input_lock 同批卸钩收线程，绝不活过窗口销毁
   hotkey_host::stop();
   program_runner::stop();  // 置中断标志：正在等关闭的工作线程最多再等一个轮询间隔（~250ms）
   // 面板与置顶浮层是第二 / 第三个窗口：先于字体缓存与 GDI+ 反初始化销毁（它们的位图与自绘

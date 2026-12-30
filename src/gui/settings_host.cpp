@@ -13,6 +13,7 @@
 #include "gui/screenshot_naming.h"
 #include "gui/input_lock.h"
 #include "gui/input_lock_math.h"
+#include "keyboard_count.h"
 #include "gui/overlays.h"
 #include "gui/runtime.h"
 #include "gui/theme.h"
@@ -149,6 +150,11 @@ void load(UiState& st) {
   //（本项目已为它吃过一次心跳事故，因此独立成线程、可被这个开关按需停掉）。
   // 高温守卫默认关，两者刻意分开：前者会动电源，后者只是读个数。
   st.metrics.metrics_enabled = s.value("metricsEnabled", false);
+  // 键盘页（3.43.0）：默认**开**（新页面首装即可见）。缺键即默认，是迁移结果 —— 老配置
+  // 里没有这个键，升上来后就按「开」处理，无需迁移代码。开关写进 keyboard_count 的原子量：
+  // 钩子线程读它决定装不装钩（只改 UiState 等于这个开关没接线）。
+  st.keyboard.enabled = s.value("keyboardEnabled", true);
+  keyboard_count::set_enabled(st.keyboard.enabled);
   st.metrics.trust_acpi_cpu = s.value("thermalTrustAcpiCpu", false);
   // 贴底悬浮条与悬停占用提示（3.20.0 新增，3.20.2 起**缺键一律退「关闭」**）。
   // 这两条都是「常驻」形态的东西：悬浮条一直挂着一个贴底顶层窗口，悬停提示一直跑着一个
@@ -336,6 +342,9 @@ void persist(UiState& st) {
   // 「关闭」也照样写出键值，这样用户能显式表达「我知道有这功能但不开」。
   s["thermalGuardEnabled"] = st.metrics.guard_enabled;
   s["metricsEnabled"] = st.metrics.metrics_enabled;
+  // 键盘页开关（3.43.0）：UI 上那份就是生效值（钩子线程读的是 keyboard_count 的原子量，
+  // 每次切换已实时写入），直接写。
+  s["keyboardEnabled"] = st.keyboard.enabled;
   s["thermalTrustAcpiCpu"] = st.metrics.trust_acpi_cpu;
   s["overlayEnabled"] = st.metrics.overlay_enabled;
   s["taskbarTipEnabled"] = st.metrics.taskbar_tip_enabled;

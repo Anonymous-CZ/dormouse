@@ -54,6 +54,8 @@ set(DORMOUSE_SOURCES
   src/http_client.cpp
   src/plan_store.cpp
   src/power.cpp
+  # 键盘按键计数（3.43.0）：低级键盘钩子线程 + 当日原子计数（页面只读快照）
+  src/keyboard_count.cpp
   src/program_control.cpp
   src/program_store.cpp
   # 运行时资源诊断（默认关闭）：仅由 --debug-resource 启动采样线程，不随普通启动产生开销
@@ -121,6 +123,8 @@ set(DORMOUSE_SOURCES
   # 性能监控（3.20.0）：采样宿主 + 页面 + 高温守卫 + 贴底悬浮条
   src/gui/metrics_host.cpp
   src/gui/page_metrics.cpp
+  # 键盘热力图页（3.43.0）：104 全键盘 + 四档色阶 + 最高频键徽章（纯逻辑在 keyboard_heat_math.h）
+  src/gui/page_keyboard.cpp
   src/gui/thermal_guard.cpp
   src/gui/overlay_taskbar.cpp
   src/gui/taskbar_tip.cpp
@@ -1409,6 +1413,20 @@ else()
   target_compile_options(test_canvas_view PRIVATE -O2 -Wall -static)
 endif()
 
+# 键盘热力图纯逻辑单测（3.43.0）：src/keyboard_heat_math.h 不依赖 windows.h。
+# 钉住三条「只看截图发现不了」的契约：色阶档位阈值（错档让中/高频挤成一片）、
+# 最高频键与修饰键合并统计（漏合并则左 Shift 永远冷色）、跨天清零判定（不清则今日数据虚高）。
+add_executable(test_keyboard_heat
+  test/test_keyboard_heat.cpp
+)
+target_include_directories(test_keyboard_heat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+if(MSVC)
+  target_compile_options(test_keyboard_heat PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_keyboard_heat PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_keyboard_heat PRIVATE -O2 -Wall -static)
+endif()
+
 # 设置页命令归属：is_settings_command 必须认远程能力 63–67。
 # 旧闭区间停在 CMD_SET_CHECK_UPDATE(62)，点击被计划中心兜底吃掉，
 # 实机表现是「远程能力」开关有 hover、点击没反应。ui_ids.h 含 windows.h，本测试只调用谓词。
@@ -1483,6 +1501,7 @@ if(BUILD_TESTING)
   add_test(NAME test_home_presets COMMAND test_home_presets)
   add_test(NAME test_home_actions COMMAND test_home_actions)
   add_test(NAME test_canvas_view COMMAND test_canvas_view)
+  add_test(NAME test_keyboard_heat COMMAND test_keyboard_heat)
   add_test(NAME test_settings_command COMMAND test_settings_command)
   add_test(NAME test_cloud_poll_config COMMAND test_cloud_poll_config)
   add_test(NAME test_input_lock_math COMMAND test_input_lock_math)

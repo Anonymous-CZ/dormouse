@@ -170,10 +170,11 @@ enum class Page {
   Display = 5,
   Volume = 6,
   Metrics = 7,
-  Screenshot = 8
+  Screenshot = 8,
+  Keyboard = 9  // 键盘热力图页（3.43.0）
 };
 
-constexpr int kPageCount = 9;
+constexpr int kPageCount = 10;
 
 // ───────────────────────── 命令 ─────────────────────────
 
@@ -194,6 +195,9 @@ enum Cmd {
   CMD_NAV_SCREENSHOT = 9,
   // 独立音量页沿用显示与音量页原有后台数据，只增加一个导航入口。
   CMD_NAV_VOLUME = 21,
+  // 「键盘」页（3.43.0）：今日按键热力分布。25 是导航段里剩下的空位（22=主页未认领提示，
+  // 23/24=主页撤销命令，10 起是主页命令）—— 与它们互不重叠。
+  CMD_NAV_KEYBOARD = 25,
 
   // 主页
   CMD_HOME_HIB30 = 10,
@@ -276,6 +280,9 @@ enum Cmd {
   CMD_SET_PUSH_INTERVAL = 68,
   // 「性能监控页」开关（3.40.15）：开关在设置页常规区，关掉后侧栏不显示性能监控页也不采样。
   CMD_SET_METRICS_PAGE = 69,
+  // 「键盘页」开关（3.43.0）：默认开，关掉后侧栏不显示键盘页、卸载键盘钩子不再计数。
+  // 76 是设置段外的第一个空位（70..75 是模态对话框 / 升级对话框），并已登记进 is_settings_command。
+  CMD_SET_KEYBOARD_PAGE = 76,
   CMD_SET_OPEN_PROGRAM_CONFIG = 61,
   CMD_SET_CHECK_UPDATE = 62,
 
@@ -455,14 +462,15 @@ inline bool is_nav_command(int id) {
   return id == CMD_NAV_HOME || id == CMD_NAV_PLANS ||
          id == CMD_NAV_WAKE || id == CMD_NAV_PROGRAMS || id == CMD_NAV_SETTINGS ||
          id == CMD_NAV_DISPLAY || id == CMD_NAV_VOLUME || id == CMD_NAV_METRICS ||
-         id == CMD_NAV_SCREENSHOT;
+         id == CMD_NAV_SCREENSHOT || id == CMD_NAV_KEYBOARD;
 }
 
 // 切页命令（不含折叠按钮）：切页后要把滚动偏移归零。
 inline bool is_nav_page_command(int id) {
   return id == CMD_NAV_HOME || id == CMD_NAV_PLANS || id == CMD_NAV_WAKE ||
          id == CMD_NAV_PROGRAMS || id == CMD_NAV_SETTINGS || id == CMD_NAV_DISPLAY ||
-         id == CMD_NAV_VOLUME || id == CMD_NAV_METRICS || id == CMD_NAV_SCREENSHOT;
+         id == CMD_NAV_VOLUME || id == CMD_NAV_METRICS || id == CMD_NAV_SCREENSHOT ||
+         id == CMD_NAV_KEYBOARD;
 }
 
 // 唤醒页命令。改成显式谓词而不是 `id >= CMD_WAKE_8H && id <= CMD_WAKE_COPY_CMD`：
@@ -490,7 +498,7 @@ inline bool is_settings_command(int id) {
          id == CMD_SET_OPEN_PROGRAM_CONFIG || id == CMD_SET_CHECK_UPDATE ||
          id == CMD_SET_REMOTE_CAP_0 || id == CMD_SET_REMOTE_CAP_1 || id == CMD_SET_REMOTE_CAP_2 ||
          id == CMD_SET_REMOTE_CAP_3 || id == CMD_SET_REMOTE_CAP_4 || id == CMD_SET_PUSH_INTERVAL ||
-         id == CMD_SET_METRICS_PAGE;
+         id == CMD_SET_METRICS_PAGE || id == CMD_SET_KEYBOARD_PAGE;
 }
 
 // 显示页的「逐行」命令段：每块屏一行亮度滑块、每个程序一行音量滑块 + 静音开关。

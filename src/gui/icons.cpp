@@ -36,6 +36,7 @@ const char* VOLUME = lucide_icons::VOLUME_2;
 const char* METRICS = lucide_icons::ACTIVITY;
 const char* SCREENSHOT = lucide_icons::SCAN;
 const char* SETTINGS = lucide_icons::SETTINGS;
+const char* KEYBOARD = lucide_icons::KEYBOARD;
 const char* MONITOR_COG = lucide_icons::MONITOR_COG;
 const char* SUN_DIM = lucide_icons::SUN_DIM;
 const char* SUNRISE = lucide_icons::SUNRISE;

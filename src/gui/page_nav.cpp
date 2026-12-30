@@ -37,6 +37,8 @@ const NavItem kNavItems[] = {
     {"性能监控", icons::METRICS, CMD_NAV_METRICS, Page::Metrics},
     // 3.23.0：截图（抓屏 / 标注 / 贴图 + 全部截图配置项）。
     {"截图", icons::SCREENSHOT, CMD_NAV_SCREENSHOT, Page::Screenshot},
+    // 3.43.0：键盘（今日按键热力分布）。默认开，可在设置页关闭。
+    {"键盘", icons::KEYBOARD, CMD_NAV_KEYBOARD, Page::Keyboard},
     {"设置", icons::SETTINGS, CMD_NAV_SETTINGS, Page::Settings},
 };
 
@@ -66,6 +68,8 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
     // 「性能监控」是可选页面（设置页里的「性能监控页」开关，默认关）：关着时整条入口不画，
     // 侧栏自然上提补位（continue 在 y += 48 之前，后面的项不会留空行）。
     if (item.page == Page::Metrics && !st.metrics.metrics_enabled) continue;
+    // 「键盘」同为可选页面（设置页的「键盘页」开关，默认开）：关着时整条入口不画。
+    if (item.page == Page::Keyboard && !st.keyboard.enabled) continue;
     RectF r(6, y, l.nav_w - 12, 40);
     fc.register_hit(r, item.cmd);
 

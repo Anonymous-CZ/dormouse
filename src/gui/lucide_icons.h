@@ -238,5 +238,11 @@ inline constexpr const char* SETTINGS =
     "2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 "
     "6.051a2.34 2.34 0 0 0 3.319-1.915 M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z";
 
+// 键盘页导航图标（Lucide keyboard）：圆角矩形盘体 + 两排按键点 + 空格条。
+inline constexpr const char* KEYBOARD =
+    "M20 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z "
+    "M6 8h.01 M10 8h.01 M14 8h.01 M18 8h.01 "
+    "M6 12h.01 M10 12h.01 M14 12h.01 M18 12h.01 M8 16h8";
+
 
 }  // namespace gui::lucide_icons

@@ -769,6 +769,16 @@ inline int display_brightness_row_shown(const DisplayPageState& dp,
   return display::brightness_percent(monitor);
 }
 
+// 键盘页（3.43.0）状态。
+//
+// 只存「页面开关」这一个持久化字段（config.toml 的 keyboardEnabled，默认**开**）：
+// 具体按键次数不在 UiState 里 —— 那由 keyboard_count 的钩子线程统计、页面每帧取快照，
+// 这里再存一份必然与钩子线程不同步。默认开是产品要求（新页面首装即可见），关掉时既隐藏
+// 侧栏入口、又卸载键盘钩子（不再计数），重新打开后同一天的已计数据继续累加。
+struct KeyboardState {
+  bool enabled = true;
+};
+
 struct UiState {
   Page page = Page::Home;
 
@@ -829,6 +839,7 @@ struct UiState {
   IdleWatchState idle_watch;
   InputLockState input_lock;
   MetricsState metrics;
+  KeyboardState keyboard;
   PlanPersistState plan_persist;
 
   // 计划列表本帧渲染出来的行 → (来源, id) 见 PlanCenterState::visible_rows。
