@@ -1124,8 +1124,12 @@ void register_hotkeys_soft() {
     if (idx < 0) continue;
     const tcfg::Item& it = g.opt.toolbar.items[static_cast<std::size_t>(idx)];
     if (!it.visible || !it.shortcut.set() || it.shortcut.mods == 0) continue;
-    ::RegisterHotKey(g.frame, static_cast<int>(kHotItemBase) + i,
-                     win_mods(it.shortcut.mods), static_cast<UINT>(it.shortcut.vk));
+    if (!::RegisterHotKey(g.frame, static_cast<int>(kHotItemBase) + i,
+                          win_mods(it.shortcut.mods), static_cast<UINT>(it.shortcut.vk))) {
+      // 被别的软件占了也要留一行日志：否则用户只会看到「某个快捷键没反应」。
+      debug_log::append(L"screenshot.log", "scroll: 热键 " + tcfg::chord_label(it.shortcut) +
+                                                " 注册失败（按钮仍可用）");
+    }
   }
   for (int i = 0; i < 9; ++i) {
     ::RegisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i, MOD_SHIFT,
@@ -2350,42 +2354,11 @@ bool create_windows(const RECT& sel, std::string& error) {
     error = "取消热键（Esc）注册失败，可能被别的程序占用";
     return false;
   }
-  const struct {
-    int id;  // RegisterHotKey 的 id 形参是 int（常量窄化合法，变量要显式转换）
-    UINT mod;
-    UINT vk;
-    const char* name;
-  } ctrl_keys[] = {{static_cast<int>(kHotCopyCtrl), MOD_CONTROL, 'C', "Ctrl+C"},
-                   {static_cast<int>(kHotSaveAs), MOD_CONTROL, 'S', "Ctrl+S"},
-                   {static_cast<int>(kHotPin), MOD_CONTROL, 'T', "Ctrl+T"},
-                   {static_cast<int>(kHotPinP), MOD_CONTROL, 'P', "Ctrl+P"},
-                   {static_cast<int>(kHotUndo), MOD_CONTROL, 'Z', "Ctrl+Z"},
-                   {static_cast<int>(kHotRedo), MOD_CONTROL, 'Y', "Ctrl+Y"}};
-  for (const auto& k : ctrl_keys) {
-    if (!::RegisterHotKey(g.frame, k.id, k.mod, k.vk)) {
-      debug_log::append(L"screenshot.log",
-                        std::string("scroll: ") + k.name + " 注册失败（按钮仍可用）");
-    }
-  }
-  // 暂停 / 继续（3.34.0）：P 单独注册，best-effort（被占用时暂停按钮照样能点）。
-  if (!::RegisterHotKey(g.frame, kHotPause, MOD_NOREPEAT, 'P')) {
-    debug_log::append(L"screenshot.log", "scroll: P 注册失败（暂停按钮仍可用）");
-  }
-  // 标注键盘（3.35.1）：全部 best-effort —— 被别的软件占了也只记日志，点图标照样能用。
-  for (int i = 0; i < 9; ++i) {
-    if (!::RegisterHotKey(g.frame, static_cast<int>(kHotToolFirst) + i, MOD_CONTROL,
-                          static_cast<UINT>('1' + i))) {
-      debug_log::append(L"screenshot.log",
-                        "scroll: Ctrl+" + std::to_string(i + 1) + " 注册失败（图标仍可用）");
-    }
-    if (!::RegisterHotKey(g.frame, static_cast<int>(kHotColorFirst) + i, MOD_SHIFT,
-                          static_cast<UINT>('1' + i))) {
-      debug_log::append(L"screenshot.log",
-                        "scroll: Shift+" + std::to_string(i + 1) + " 注册失败（色块仍可用）");
-    }
-  }
-  ::RegisterHotKey(g.frame, static_cast<int>(kHotThickMinus), MOD_CONTROL, VK_OEM_4);
-  ::RegisterHotKey(g.frame, static_cast<int>(kHotThickPlus), MOD_CONTROL, VK_OEM_6);
+  // 其余键位统一走 register_hotkeys_soft（可配置 chord + 色板 + 线宽），只保留这一份注册逻辑。
+  // 旧版这里另注册了 kHotCopyCtrl 等 6 个 id，但 WM_HOTKEY **从未处理**它们 —— Ctrl+C/S/T/Z/Y
+  // 会被全局吞掉却不触发（用户实测「长截图快捷键不能用」）。改走 chord（kHotItemBase）后由
+  // WM_HOTKEY 按 ItemId 统一分发，点按钮与按热键行为一致，注销也对称。
+  register_hotkeys_soft();
 
   // 右键取消的兜底（3.33.8）：帧窗口的 region 把选区挖空了，选区内的右键本来直接落到页面上，
   // 所以这里挂一个**只在会话期间存在**的低级鼠标钩子，把右键吞掉并投递取消。
