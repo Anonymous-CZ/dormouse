@@ -2013,9 +2013,9 @@ LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
                        static_cast<LPARAM>(pt.y));
       }
     }
-    // 0x00000001 = LLMHF_INJECTED：注入鼠标放行，保证远控光标能移动。
-    if ((ms->flags & 0x00000001u) != 0) return ::CallNextHookEx(nullptr, code, wp, lp);
-    return 1;  // 真实鼠标：吞掉，屏蔽页面 hover
+    // **绝不吞 mousemove**（3.35.5 的血教训）：低级鼠标钩子返回 1 会连物理光标一起卡住，
+    // 用户看到的是「长截图一开鼠标就动不了」。页面 hover 只能随移动一起放行。
+    return ::CallNextHookEx(nullptr, code, wp, lp);
   }
   if (g.annot_tool < 0) {
     switch (wp) {
