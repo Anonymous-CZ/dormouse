@@ -2412,11 +2412,12 @@ void on_data_command(Cmd id, UiState& st) {
       runtime::invalidate();
       break;
     }
+    case kDataPageSlotRangeToday:
     case kDataPageSlotRangeWeek:
     case kDataPageSlotRangeMonth:
     case kDataPageSlotRangeYear: {
       st.keyboard.range =
-          stats_daily::range_from_index(slot - kDataPageSlotRangeWeek);
+          stats_daily::range_from_index(slot - kDataPageSlotRangeToday);
       runtime::invalidate();
       break;
     }

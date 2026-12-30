@@ -109,6 +109,31 @@ void test_series_month_and_year() {
 
   // 空 today：不生成任何点（调用方拿不到日期时不该画出一条假折线）。
   CHECK(build_series(s, Range::Week, 0).empty(), "today 非法时不生成序列");
+  CHECK(build_series(s, Range::Today, 0).empty(), "today 非法时今日档同样不生成序列");
+}
+
+void test_series_today() {
+  Store s;
+  DayStat st;
+  st.day = 20250307;
+  st.keys = 208;
+  upsert(s, st);
+
+  const std::vector<Point> pts = build_series(s, Range::Today, 20250307);
+  CHECK(pts.size() == 1, "今日档只有今天一个点");
+  CHECK(pts[0].day == 20250307, "今日档点的日期就是今天");
+  CHECK(pts[0].keys == 208, "今日档点的按键数取当日记录");
+  CHECK(pts[0].days_span == 1, "今日档覆盖 1 天");
+  CHECK(pts[0].label == "03/07", "今日档标签与日粒度格式一致");
+
+  const Summary sum = summarize(pts);
+  CHECK(sum.total_keys == 208, "今日档区间总计 = 当日按键数");
+  CHECK(sum.daily_avg == 208, "今日档日均与总计同值（只覆盖 1 天）");
+  CHECK(sum.peak_keys == 208, "今日档峰值与总计同值");
+
+  // 无当日记录：画一个 0 点，不崩也不缺轴。
+  const std::vector<Point> empty = build_series(s, Range::Today, 20250308);
+  CHECK(empty.size() == 1 && empty[0].keys == 0, "今日无记录时画 0 点");
 }
 
 void test_summarize() {
@@ -283,11 +308,12 @@ void test_axis_and_format() {
 }
 
 void test_range_index() {
-  CHECK(range_from_index(0) == Range::Week, "0 → 近 7 天");
-  CHECK(range_from_index(1) == Range::Month, "1 → 本月");
-  CHECK(range_from_index(2) == Range::Year, "2 → 本年");
+  CHECK(range_from_index(0) == Range::Today, "0 → 今日");
+  CHECK(range_from_index(1) == Range::Week, "1 → 近 7 天");
+  CHECK(range_from_index(2) == Range::Month, "2 → 本月");
+  CHECK(range_from_index(3) == Range::Year, "3 → 本年");
   CHECK(range_from_index(99) == Range::Week, "越界下标退近 7 天");
-  CHECK(range_index(Range::Year) == 2, "range_index 与分段槽位同序");
+  CHECK(range_index(Range::Year) == 3, "range_index 与分段槽位同序");
 }
 
 }  // namespace
@@ -305,6 +331,7 @@ int main() {
   test_upsert_and_helpers();
   test_axis_and_format();
   test_range_index();
+  test_series_today();
   if (g_fail == 0) {
     std::printf("\nALL PASS\n");
     return 0;

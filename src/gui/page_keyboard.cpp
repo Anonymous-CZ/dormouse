@@ -381,26 +381,9 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
   const keyboard_heat::Layout layout = fc.state().keyboard.layout;
   float y = page_layout.y;
 
-  // ── 标题栏：标题 + 布局三档切换（右上角）──
+  // ── 标题栏（布局三档切换在下方键盘卡片的小节标题行）──
   draw_text(gfx, "数据", l_x, y, 3, p.text_primary);
-  {
-    char sub[128];
-    std::snprintf(sub, sizeof(sub), "今日按键热力分布（%s）",
-                  keyboard_heat::layout_title(layout));
-    draw_text(gfx, sub, l_x, y + 30, 1, p.text_tertiary);
-  }
-  {
-    // 三档宽度按最长档名留够（draw_segmented 不截断文字，格子窄了会左右顶出选中框）。
-    constexpr float kSegW = 252.0f;
-    const RectF seg_rect(l_x + l_w - kSegW, y + 2, kSegW, 30.0f);
-    draw_seg_row(fc, seg_rect,
-                 {keyboard_heat::layout_title(keyboard_heat::Layout::Full104),
-                  keyboard_heat::layout_title(keyboard_heat::Layout::Tkl87),
-                  keyboard_heat::layout_title(keyboard_heat::Layout::Compact60)},
-                 keyboard_heat::layout_index(layout),
-                 {kDataPageSlotLayout104, kDataPageSlotLayout87, kDataPageSlotLayout60});
-  }
-  y += 52;
+  y += 44;
 
   // ── 快照（同一帧内只取一次，KPI / 图表 / 热力图共用同一份数）──
   const keyboard_count::Snapshot kbd = keyboard_count::snapshot();
@@ -486,10 +469,12 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
       draw_command_button(fc, b, data_page_cmd(kDataPageSlotRefresh));
     }
     {
-      constexpr float kSegW = 180.0f;
+      // 四档宽度按最长档名留够（draw_segmented 不截断文字，格子窄了会左右顶出选中框）。
+      constexpr float kSegW = 240.0f;
       const RectF seg_rect(refresh_rect.x - 12 - kSegW, card.y + 12, kSegW, 28);
-      draw_seg_row(fc, seg_rect, {"近7天", "本月", "本年"}, stats_daily::range_index(range),
-                   {kDataPageSlotRangeWeek, kDataPageSlotRangeMonth, kDataPageSlotRangeYear});
+      draw_seg_row(fc, seg_rect, {"今日", "近7天", "本月", "本年"}, stats_daily::range_index(range),
+                   {kDataPageSlotRangeToday, kDataPageSlotRangeWeek, kDataPageSlotRangeMonth,
+                    kDataPageSlotRangeYear});
     }
 
     // 绘图区：左侧留给 Y 轴刻度，底部留给 X 轴标签。
@@ -499,6 +484,23 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
   }
 
   // ── 键盘热力卡片（按布局档位裁剪键簇）──
+  // 小节标题行：标题在左，布局三档切换在右上（紧跟它影响的卡片）。
+  {
+    char sub[128];
+    std::snprintf(sub, sizeof(sub), "今日按键热力分布（%s）",
+                  keyboard_heat::layout_title(layout));
+    draw_text(gfx, sub, l_x, y + 8, 1, p.text_tertiary);
+    // 三档宽度按最长档名留够（draw_segmented 不截断文字，格子窄了会左右顶出选中框）。
+    constexpr float kSegW = 252.0f;
+    const RectF seg_rect(l_x + l_w - kSegW, y, kSegW, 30.0f);
+    draw_seg_row(fc, seg_rect,
+                 {keyboard_heat::layout_title(keyboard_heat::Layout::Full104),
+                  keyboard_heat::layout_title(keyboard_heat::Layout::Tkl87),
+                  keyboard_heat::layout_title(keyboard_heat::Layout::Compact60)},
+                 keyboard_heat::layout_index(layout),
+                 {kDataPageSlotLayout104, kDataPageSlotLayout87, kDataPageSlotLayout60});
+  }
+  y += 40;
   const bool show_nav = keyboard_heat::shows_nav(layout);
   const bool show_numpad = keyboard_heat::shows_numpad(layout);
   constexpr float kInnerPad = 12.0f;

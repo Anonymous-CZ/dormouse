@@ -276,14 +276,15 @@ inline Store from_json(const nlohmann::json& j) {
 
 // ───────────────────────── 区间聚合 ─────────────────────────
 
-// 近 7 天 / 本月 / 本年（三档，与 Tools3000 KeyStatsPage 的 rangeOptions 一致）。
-enum class Range { Week = 0, Month = 1, Year = 2 };
+// 今日 / 近 7 天 / 本月 / 本年（四档；后三档与 Tools3000 KeyStatsPage 的 rangeOptions 一致）。
+enum class Range { Today = 0, Week = 1, Month = 2, Year = 3 };
 
 inline int range_index(Range r) { return static_cast<int>(r); }
 inline Range range_from_index(int index) {
+  if (index == static_cast<int>(Range::Today)) return Range::Today;
   if (index == static_cast<int>(Range::Month)) return Range::Month;
   if (index == static_cast<int>(Range::Year)) return Range::Year;
-  return Range::Week;
+  return Range::Week;  // 1 与越界都退近 7 天（默认档）；
 }
 
 // 图表上的一点。日粒度一天一点；月粒度（本年档）一个月一点。
@@ -307,6 +308,18 @@ inline std::vector<Point> build_series(const Store& s, Range range, int today) {
   const int y = year_of(today);
   const int m = month_of(today);
   const int d = day_of_month(today);
+
+  if (range == Range::Today) {
+    // 今日档：单点序列，图上只有今天一个点（日均/峰值与总计同值）。
+    Point pt;
+    pt.day = today;
+    pt.label = two_digits(m) + "/" + two_digits(d);
+    const DayStat* st = find(s, today);
+    pt.keys = st ? st->keys : 0;
+    pt.days_span = 1;
+    pts.push_back(pt);
+    return pts;
+  }
 
   if (range == Range::Week) {
     for (int offset = 6; offset >= 0; --offset) {

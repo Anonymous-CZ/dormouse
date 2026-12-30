@@ -1151,14 +1151,15 @@ constexpr int kDataPageCmdBase = 22000;
 constexpr int kDataPageSlotLayout104 = 0;
 constexpr int kDataPageSlotLayout87 = 1;
 constexpr int kDataPageSlotLayout60 = 2;
-constexpr int kDataPageSlotRangeWeek = 3;
-constexpr int kDataPageSlotRangeMonth = 4;
-constexpr int kDataPageSlotRangeYear = 5;
-constexpr int kDataPageSlotRefresh = 6;
-constexpr int kDataPageSlotResetToday = 7;
+constexpr int kDataPageSlotRangeToday = 3;
+constexpr int kDataPageSlotRangeWeek = 4;
+constexpr int kDataPageSlotRangeMonth = 5;
+constexpr int kDataPageSlotRangeYear = 6;
+constexpr int kDataPageSlotRefresh = 7;
+constexpr int kDataPageSlotResetToday = 8;
 // 「今日鼠标点击」KPI 卡：只用于悬浮细分浮卡（各按键名 + 次数），点击无动作。
-constexpr int kDataPageSlotClicksCard = 8;
-constexpr int kDataPageSlotCount = 9;
+constexpr int kDataPageSlotClicksCard = 9;
+constexpr int kDataPageSlotCount = 10;
 
 constexpr int kDataKeyCmdBase = 22100;
 // 104 键布局最多 104 个键帽（含 gap 占位不注册），留到 128 足够。
