@@ -20,6 +20,9 @@ constexpr UINT kMsgQuit = WM_APP + 0x82;
 struct CounterState {
   // ── 计数与日期（钩子线程写；快照从 UI 线程读 → 全用原子量）──
   std::array<std::atomic<std::uint32_t>, 256> counts{};
+  // 「总数里没有逐键分布的那一部分」：只在启动恢复一份没有 keyMap 的旧记录时非零
+  // （见 restore_day）。总数按 base_total + Σcounts 算，热力图只反映能归因的桶。
+  std::atomic<std::uint64_t> base_total{0};
   std::atomic<int> day{0};  // 当前计数所属本地日期（YYYYMMDD，0 = 尚未初始化）
 
   // 跨天清零是「一天一次」的低频动作，用一把互斥量把 256 个桶的清零串行化，
@@ -62,6 +65,7 @@ void ensure_day(int today) {
     for (int i = 0; i < keyboard_heat::kVkCount; ++i) {
       g.counts[i].store(0, std::memory_order_relaxed);
     }
+    g.base_total.store(0, std::memory_order_relaxed);
   }
   g.day.store(today, std::memory_order_relaxed);
 }
@@ -200,7 +204,7 @@ Snapshot snapshot() {
     total += v;
   }
   s.day = g.day.load(std::memory_order_relaxed);
-  s.total = total;
+  s.total = total + g.base_total.load(std::memory_order_relaxed);
   return s;
 }
 
@@ -209,7 +213,24 @@ void reset_day() {
   for (int i = 0; i < keyboard_heat::kVkCount; ++i) {
     g.counts[i].store(0, std::memory_order_relaxed);
   }
+  g.base_total.store(0, std::memory_order_relaxed);
   g.day.store(local_day(), std::memory_order_relaxed);
+}
+
+void restore_day(int day, const std::array<std::uint32_t, 256>& counts,
+                 std::uint64_t keys_total) {
+  if (day <= 0) return;
+  const int today = local_day();
+  if (day != today) return;  // 只恢复今天：昨天的数据不该算进今天
+  std::lock_guard<std::mutex> lock(g.reset_mutex);
+  std::uint64_t sum = 0;
+  for (int i = 0; i < keyboard_heat::kVkCount; ++i) {
+    const std::uint32_t v = counts[static_cast<std::size_t>(i)];
+    g.counts[i].store(v, std::memory_order_relaxed);
+    sum += v;
+  }
+  g.base_total.store(keys_total > sum ? keys_total - sum : 0, std::memory_order_relaxed);
+  g.day.store(today, std::memory_order_relaxed);
 }
 
 }  // namespace keyboard_count

@@ -8,6 +8,11 @@
 //   3) 最高频键：遍历全键盘取最大合并计数（并列取先出现的）。若只数原始 VK 桶而不按 KeyDef
 //      合并，最高频键会算偏（例如把左 Shift 拆成两半各自落选）。
 //   4) 跨天清零判定：已记录日期与当前日期不同即应清零，首次（0）不清。不清则「今日」数据虚高。
+//   5) 布局档位（104 / 87 / 60）：键簇裁剪与键宽单位必须同源 —— 单位写死 22 会让 87/60 档
+//      右侧留大片空白，标题文案不同源会出现「写着 87 键 TKL、画面还是 104」。
+//   6) 键帽悬浮卡片落位：默认下方、下方越界才上翻、顶部行必须保持向下（否则卡片越过键盘
+//      卡片顶边压住上方的图表区）、水平垂直都钳制在安全区内。这类越界只有鼠标停在特定键
+//      上才看得出，因此必须单测。
 #include <cstdint>
 #include <cstdio>
 #include <iterator>
@@ -145,6 +150,103 @@ void test_day_rollover() {
   CHECK(should_clear_for_new_day(20231231, 20240101), "跨年也没问题");
 }
 
+void test_layout_modes() {
+  // 键簇裁剪：87 去掉小键盘、60 再去掉编辑/方向键（与 KeyboardHeatmap.tsx 的 layoutMode 同义）。
+  CHECK(shows_numpad(Layout::Full104), "104 档画小键盘簇");
+  CHECK(!shows_numpad(Layout::Tkl87), "87 档去掉小键盘簇");
+  CHECK(!shows_numpad(Layout::Compact60), "60 档也不画小键盘簇");
+
+  CHECK(shows_nav(Layout::Full104), "104 档画编辑/方向键簇");
+  CHECK(shows_nav(Layout::Tkl87), "87 档保留编辑/方向键簇");
+  CHECK(!shows_nav(Layout::Compact60), "60 档去掉编辑/方向键簇");
+
+  // 键宽单位必须随档位收缩：写死 22 会让 87/60 档右侧留大片空白。
+  CHECK(layout_units(Layout::Full104) == 22, "104 档 22 个单位");
+  CHECK(layout_units(Layout::Tkl87) == 18, "87 档 18 个单位（15 主键 + 3 编辑）");
+  CHECK(layout_units(Layout::Compact60) == 15, "60 档 15 个单位（只有主键区）");
+
+  // 下标 ↔ 枚举（分段选择器与命令槽位按下标算），越界一律夹到 104。
+  CHECK(layout_index(Layout::Full104) == 0 && layout_index(Layout::Tkl87) == 1 &&
+            layout_index(Layout::Compact60) == 2,
+        "档位下标与命令槽位同序");
+  CHECK(layout_from_index(0) == Layout::Full104 && layout_from_index(1) == Layout::Tkl87 &&
+            layout_from_index(2) == Layout::Compact60,
+        "下标还原成档位");
+  CHECK(layout_from_index(-1) == Layout::Full104 && layout_from_index(99) == Layout::Full104,
+        "越界下标退 104");
+
+  // 落盘键往返：缺键 / 手改坏值都退 104，绝不因一个坏字符串让整块键盘消失。
+  CHECK(std::string(layout_key(Layout::Full104)) == "104", "104 落盘键");
+  CHECK(std::string(layout_key(Layout::Tkl87)) == "87", "87 落盘键");
+  CHECK(std::string(layout_key(Layout::Compact60)) == "60", "60 落盘键");
+  CHECK(layout_from_key(layout_key(Layout::Tkl87)) == Layout::Tkl87, "87 往返一致");
+  CHECK(layout_from_key("") == Layout::Full104, "缺键退 104");
+  CHECK(layout_from_key("999") == Layout::Full104, "坏值退 104");
+
+  // 标题文案与档位同源（「写着 87、画的是 104」这种错不允许存在）。
+  CHECK(std::string(layout_title(Layout::Full104)) == "104 全键盘", "104 档标题");
+  CHECK(std::string(layout_title(Layout::Tkl87)) == "87 键 TKL", "87 档标题");
+  CHECK(std::string(layout_title(Layout::Compact60)) == "60 键主键区", "60 档标题");
+}
+
+void test_keycap_tip_place() {
+  // 安全区：卡片内边界 (0,0)-(400,300)，键帽 40×40，浮卡 120×62。
+  const float sl = 0.0f, st = 0.0f, sr = 400.0f, sb = 300.0f;
+  const float tw = 120.0f, th = 62.0f;
+
+  // 1) 中间位置的键帽：默认挂在下方、水平居中于键帽。
+  {
+    const TipPoint pt = keycap_tip_place(180.0f, 150.0f, 40.0f, 40.0f, tw, th, sl, st, sr, sb);
+    CHECK(pt.y == 150.0f + 40.0f + 6.0f, "默认落在键帽下方 6px");
+    CHECK(pt.x == 180.0f + (40.0f - tw) / 2.0f, "水平以键帽为中心");
+  }
+
+  // 2) 底部行的键帽：下方放不下 → 翻到键帽上方。
+  {
+    const TipPoint pt = keycap_tip_place(180.0f, 250.0f, 40.0f, 40.0f, tw, th, sl, st, sr, sb);
+    CHECK(pt.y == 250.0f - 6.0f - th, "下方越界时翻到键帽上方");
+    CHECK(pt.y >= st && pt.y + th <= sb, "翻转后仍完整落在安全区内");
+  }
+
+  // 3) 顶部行的键帽：下方放不下、上方也放不下（顶到卡片上边界）→ **保持向下**
+  //    （顶部行向下翻转），宁可盖住下一行键帽，也不越过卡片顶边压住上方的图表区。
+  {
+    const TipPoint pt =
+        keycap_tip_place(180.0f, 4.0f, 40.0f, 40.0f, tw, th, sl, st, sr, 100.0f);
+    CHECK(pt.y >= 4.0f, "顶部行不向上翻（不越过键帽顶边）");
+    CHECK(pt.y + th <= 100.0f, "且被钳回安全区内（不越下边界）");
+  }
+  {
+    const TipPoint pt = keycap_tip_place(180.0f, 4.0f, 40.0f, 40.0f, tw, th, sl, st, sr, sb);
+    CHECK(pt.y == 4.0f + 40.0f + 6.0f, "安全区够高时顶部行就贴在键帽下方");
+  }
+
+  // 4) 最左侧 / 最右侧的键帽：水平钳制在安全区内（浮卡不越出卡片被裁掉）。
+  {
+    const TipPoint left = keycap_tip_place(0.0f, 150.0f, 40.0f, 40.0f, tw, th, sl, st, sr, sb);
+    CHECK(left.x >= sl, "最左侧键帽的浮卡不越左边界");
+    const TipPoint right =
+        keycap_tip_place(360.0f, 150.0f, 40.0f, 40.0f, tw, th, sl, st, sr, sb);
+    CHECK(right.x + tw <= sr, "最右侧键帽的浮卡不越右边界");
+  }
+
+  // 5) 浮卡比可用区域还高：贴顶返回，仍落在安全区内（不做无限上翻）。
+  {
+    const TipPoint pt = keycap_tip_place(180.0f, 10.0f, 40.0f, 40.0f, tw, 400.0f, sl, st, sr, sb);
+    CHECK(pt.y == st, "浮卡过高时贴顶而不是跑到负坐标");
+  }
+
+  // 6) 任意位置都不越界（批量扫一遍，防止某条分支漏了钳制）。
+  bool inside = true;
+  for (float ky = 0.0f; ky <= 260.0f; ky += 20.0f) {
+    for (float kx = 0.0f; kx <= 360.0f; kx += 40.0f) {
+      const TipPoint pt = keycap_tip_place(kx, ky, 40.0f, 40.0f, tw, th, sl, st, sr, sb);
+      if (pt.x < sl || pt.x + tw > sr || pt.y < st || pt.y + th > sb) inside = false;
+    }
+  }
+  CHECK(inside, "全盘扫描：浮卡恒落在安全区内");
+}
+
 }  // namespace
 
 int main() {
@@ -152,6 +254,8 @@ int main() {
   test_key_count_merge();
   test_top_key();
   test_day_rollover();
+  test_layout_modes();
+  test_keycap_tip_place();
   if (g_fail == 0) {
     std::printf("\nALL PASS\n");
     return 0;

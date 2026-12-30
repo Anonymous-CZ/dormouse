@@ -18,7 +18,8 @@
 //      关着时一个钩子都不挂，开销为 0；已计下的当日数据保留，重新打开后同日继续累加。
 //   6) 主窗口销毁前必须 stop()：钩子线程若活过窗口销毁，钩子会一直白挂在系统链上到进程退出。
 //
-// 数据不持久化（需求明确「程序重启后今日数据可丢」）：进程退出即清零。
+// 数据由 gui/stats_host 按日并入 %APPDATA%\dormouse\stats_daily.json 持久化（3.43.0）：
+// 本模块自己只记「今天」，历史与落盘在宿主那一层，本模块不碰文件系统。
 #pragma once
 
 #include <array>
@@ -52,5 +53,15 @@ Snapshot snapshot();
 
 // 立即清零并记录为「今天」。不改变开关（给调试 / 手动重置用）。
 void reset_day();
+
+// 启动恢复（3.43.0 每日持久化）：把 stats_daily.json 里「今天」的按键数与 VK 分布写回计数基数，
+// 于是重启后今日数据继续累加、热力图接着上次亮。
+//   · day 必须是今天（别的日期一律忽略，避免把昨天的数据算进今天）；
+//   · keys_total 是持久化的当日总数。若它大于 counts 之和（历史文件里没有 keyMap），
+//     差额记进「无分布基数」：总数按它算，逐键热力图只反映本次会话能归因的部分 ——
+//     绝不能反过来把总数压成 0，那会让「历史总按键数」在重启后凭空掉一截。
+// 必须在钩子开始计数之前调用（gui/stats_host::init 在窗口创建早期调）。
+void restore_day(int day, const std::array<std::uint32_t, 256>& counts,
+                 std::uint64_t keys_total);
 
 }  // namespace keyboard_count

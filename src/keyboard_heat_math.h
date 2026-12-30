@@ -9,6 +9,11 @@
 //   3) 最高频键：遍历全键盘所有键位取最大合并计数（并列取先出现的，与移植源的严格大于语义一致）。
 //     只统计「当前布局里有的键」而不是原始 vk 桶，否则会出现「最高频键名字是空的」。
 //   4) 跨天清零判定：记录数据所属的本地日期（YYYYMMDD），与当前日期不同即应清零；首次（0）不清。
+//   5) 布局档位裁剪：104 / 87（TKL）/ 60 三档决定画不画小键盘簇与编辑方向键簇，以及可用键宽单位。
+//      写死「22 个单位」会让 87/60 布局在右侧留下大片空白；档位与标题文案不同源则会出现
+//      「标题写着 87 键 TKL、画面还是 104」。
+//   6) 键帽悬浮卡片落位：默认在键帽下方，下方放不下才翻上去，顶部行必须保持向下（否则卡片
+//      越过键盘卡片顶边压住上方的图表区）。这类越界只有鼠标停在特定键上才看得出，必须单测。
 //
 // 键位布局数据直接移植自 Tools3000/ui/src/components/KeyboardHeatmap.tsx 的
 // MAIN_F_ROW / MAIN_ALPHA_ROWS / NAV_SYS_ROW / NAV_EDIT_ROWS / NAV_ARROW_ROWS / NUMPAD_GRID_KEYS
@@ -19,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <string>
 
 namespace keyboard_heat {
 
@@ -306,6 +312,93 @@ inline int encode_day(int year, int month, int day) { return year * 10000 + mont
 // stored_day == 0 表示还没记过（首次），**不清零**（只做初始化）；两者不同则需要清零。
 inline bool should_clear_for_new_day(int stored_day, int current_day) {
   return stored_day != 0 && stored_day != current_day;
+}
+
+// ───────────────────────── 5. 布局档位（104 / 87 / 60）─────────────────────────
+//
+// 与 Tools3000/ui/src/components/KeyboardHeatmap.tsx 的 layoutMode 同义（那里是
+// `layoutMode !== '60'` 才画编辑/方向键簇、`layoutMode === '104'` 才画小键盘簇）。
+// 裁剪只影响**画什么**，不影响计数与最高频键：键盘钩子收的是 VK 桶，与布局无关。
+enum class Layout { Full104 = 0, Tkl87 = 1, Compact60 = 2 };
+
+// 小键盘簇（4 单位宽）只在 104 档出现。
+inline bool shows_numpad(Layout l) { return l == Layout::Full104; }
+// 编辑 / 方向键簇（3 单位宽）在 104 与 87 档都出现，60 档去掉。
+inline bool shows_nav(Layout l) { return l != Layout::Compact60; }
+
+// 该档一共多少「标准键宽单位」（主键区 15 + 编辑/方向 3 + 小键盘 4）。
+// 页面按它分摊可用宽度：写死 22 会让 87/60 布局右侧留下大片空白。
+inline int layout_units(Layout l) {
+  return 15 + (shows_nav(l) ? 3 : 0) + (shows_numpad(l) ? 4 : 0);
+}
+
+// 档位下标（0/1/2）↔ 枚举。分段选择器与命令槽位都按下标算，越界一律夹到合法档。
+inline int layout_index(Layout l) { return static_cast<int>(l); }
+inline Layout layout_from_index(int index) {
+  if (index == static_cast<int>(Layout::Tkl87)) return Layout::Tkl87;
+  if (index == static_cast<int>(Layout::Compact60)) return Layout::Compact60;
+  return Layout::Full104;
+}
+
+// 落盘用的键（config.toml 的 keyboardLayout）。
+inline const char* layout_key(Layout l) {
+  switch (l) {
+    case Layout::Tkl87: return "87";
+    case Layout::Compact60: return "60";
+    default: return "104";
+  }
+}
+
+// 读盘：认不出的值（手改坏值 / 缺键）一律退 104 —— 默认档与首次启动一致，
+// 绝不因一个坏字符串让整块键盘消失。
+inline Layout layout_from_key(const std::string& key) {
+  if (key == "87") return Layout::Tkl87;
+  if (key == "60") return Layout::Compact60;
+  return Layout::Full104;
+}
+
+// 标题 / 分段选择器上的档名（标题文案必须与它同源，否则会出现「写着 87、画的是 104」）。
+inline const char* layout_title(Layout l) {
+  switch (l) {
+    case Layout::Tkl87: return "87 键 TKL";
+    case Layout::Compact60: return "60 键主键区";
+    default: return "104 全键盘";
+  }
+}
+
+// ───────────────────────── 6. 键帽悬浮卡片落位 ─────────────────────────
+//
+// 纯数学，绘制层（gui/page_keyboard.cpp）与单测共用同一份规则。
+// safe_* 是允许画卡片的区域（键盘卡片内边界），tip_* 是卡片自身尺寸。
+// 规则（顺序即优先级）：
+//   1) 默认放在键帽**下方** gap 处，水平以键帽为中心；
+//   2) 下方放不下（越过 safe_bottom）且上方放得下 → 翻到键帽上方；
+//   3) 上方也放不下（顶部两行就是这种情况）→ **保持下方**（顶部行向下翻转），
+//      宁可盖住下一行键帽，也不能让卡片越过键盘卡片顶边压住上方的图表区；
+//   4) 水平按 safe_left / safe_right 钳制，垂直再做一次兜底钳制（卡片比可用区域还高时
+//      贴顶，返回值恒落在 safe 区域内侧）。
+struct TipPoint {
+  float x = 0.0f;
+  float y = 0.0f;
+};
+
+inline TipPoint keycap_tip_place(float key_x, float key_y, float key_w, float key_h,
+                                 float tip_w, float tip_h, float safe_left, float safe_top,
+                                 float safe_right, float safe_bottom, float gap = 6.0f) {
+  TipPoint pt;
+  pt.x = key_x + (key_w - tip_w) * 0.5f;
+  const float below = key_y + key_h + gap;
+  const float above = key_y - gap - tip_h;
+  pt.y = below;
+  if (below + tip_h > safe_bottom && above >= safe_top) pt.y = above;
+
+  const float max_x = safe_right - tip_w;
+  if (pt.x > max_x) pt.x = max_x;
+  if (pt.x < safe_left) pt.x = safe_left;
+  const float max_y = safe_bottom - tip_h;
+  if (pt.y > max_y) pt.y = max_y;
+  if (pt.y < safe_top) pt.y = safe_top;
+  return pt;
 }
 
 }  // namespace keyboard_heat

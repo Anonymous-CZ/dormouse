@@ -398,6 +398,24 @@ void draw_hline(void* gfx_, float x1, float x2, float y, const Color& c) {
   g(gfx_)->DrawLine(&pen, Gdiplus::PointF(x1, ys), Gdiplus::PointF(x2, ys));
 }
 
+void draw_polyline(void* gfx_, const std::vector<PolyPoint>& pts, const Color& c, float width) {
+  if (pts.size() < 2) return;
+  std::vector<Gdiplus::PointF> gp;
+  gp.reserve(pts.size());
+  for (const auto& p : pts) gp.emplace_back(p.x, p.y);
+  Gdiplus::Pen pen(to_gp(c), width);
+  // 圆头端点 + 圆角连接：折线拐点处不会出现尖角缺口（斜线在 150% 缩放下尤其明显）。
+  pen.SetLineJoin(Gdiplus::LineJoinRound);
+  pen.SetStartCap(Gdiplus::LineCapRound);
+  pen.SetEndCap(Gdiplus::LineCapRound);
+  g(gfx_)->DrawLines(&pen, gp.data(), static_cast<INT>(gp.size()));
+}
+
+void draw_dot(void* gfx_, float cx, float cy, float r, const Color& c) {
+  Gdiplus::SolidBrush brush(to_gp(c));
+  g(gfx_)->FillEllipse(&brush, cx - r, cy - r, r * 2.0f, r * 2.0f);
+}
+
 // ───────────────────────── 按钮 ─────────────────────────
 
 void draw_button(void* gfx_, const Button& btn, BtnState state) {

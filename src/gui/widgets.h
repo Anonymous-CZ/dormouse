@@ -201,6 +201,22 @@ void fill_rect(void* gfx, const RectF& r, const Color& fill);
 // 分隔线。
 void draw_hline(void* gfx, float x1, float x2, float y, const Color& c);
 
+// 折线（数据页「近期活动」图表用）。
+//
+// 为什么要单独一条而不是让页面自己 include gdiplus：页面层一律只经 widgets 画图
+// （widgets.cpp 是唯一碰 Gdiplus::Pen / Graphics 的地方），页面直接拿 Graphics* 会让
+// 「线条吸附物理像素」这类统一处理漏掉一处 —— 150% / 250% 缩放下 1px 线会糊成半透明。
+struct PolyPoint {
+  float x = 0.0f;
+  float y = 0.0f;
+};
+
+// 按给定点顺序连线。点数 < 2 时什么都不画（单点由调用方画圆点表达）。
+void draw_polyline(void* gfx, const std::vector<PolyPoint>& pts, const Color& c, float width = 2.0f);
+
+// 实心圆点（图表节点 / 图例）。r 为半径。
+void draw_dot(void* gfx, float cx, float cy, float r, const Color& c);
+
 // 中文友好截断：UTF-8 按字符（非字节）计数。
 size_t utf8_len(const std::string& s);
 

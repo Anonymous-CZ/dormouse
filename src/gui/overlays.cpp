@@ -445,6 +445,19 @@ void draw_dialog(FrameContext& fc) {
            CMD_DLG_CONFIRM);
     button("取消", BtnStyle::Standard, RectF(dx + dw - 100, dy + dh - 52, 84, 34),
            CMD_DLG_CANCEL);
+  } else if (st.dialog.kind == DlgKind::ResetToday) {
+    // 数据页「重置今日」确认框（3.43.0）。必须把「清什么 / 不清什么」写清楚：
+    // 用户看到「重置」会担心把历史也一起清掉，而这里只清今天的按键与鼠标统计。
+    fill_rounded_safe(gfx, RectF(dx + 28, dy + 26, 44, 44), p.caution_soft, 22);
+    draw_icon(gfx, icons::TRASH, dx + 50, dy + 48, 22, p.caution);
+    draw_text(gfx, "重置今日统计？", dx + 84, dy + 30, 2, p.text_primary);
+    draw_text(gfx, "今天的按键次数与鼠标点击 / 轨迹将清零，此操作不可撤销。",
+              dx + 84, dy + 56, 1, p.text_secondary);
+    draw_text(gfx, "历史每日数据与历史总按键数保留。", dx + 84, dy + 82, 1, p.text_tertiary);
+    button("重置", BtnStyle::Danger, RectF(dx + dw - 200, dy + dh - 52, 92, 34),
+           CMD_DLG_CONFIRM);
+    button("取消", BtnStyle::Standard, RectF(dx + dw - 100, dy + dh - 52, 84, 34),
+           CMD_DLG_CANCEL);
   } else if (st.dialog.kind == DlgKind::Update) {
     const UpdateState& up = st.update;
 

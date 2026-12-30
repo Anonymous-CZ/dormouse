@@ -27,12 +27,14 @@
 #include "gui/theme.h"
 #include "gui/ui_ids.h"
 #include "gui/widgets.h"  // RectF（本帧滑块轨迹）
+#include "keyboard_heat_math.h"  // KeyboardState 的布局档位（纯逻辑，无 windows 依赖）
 #include "metrics_math.h"  // MetricsState 的阈值默认值与榜单排序键
 #include "plan_center_math.h"  // PlanCenterState 的缓存行与行引用
 #include "power_remind.h"
 #include "program_control.h"
 #include "program_store.h"
 #include "sound_lock.h"
+#include "stats_daily.h"  // KeyboardState 的图表区间（纯逻辑，无 windows 依赖）
 #include "updater.h"
 #include "wake_keepawake.h"
 #include "wake_policy.h"
@@ -107,7 +109,19 @@ struct ScrollState {
 // gui/power_countdown.h（纯函数 + 单测）。
 // PickProgram：计划中心「目标软件」选择弹层。它是**选择器**而非确认框（点一行即选中并关闭），
 // 因此复用同一套模态遮罩与命令通道，但按钮语义不同。
-enum class DlgKind { None, Grace, Disarm, DisarmHibernate, Update, PickProgram, PickTime };
+// ResetToday：数据页「重置今日」确认框（3.43.0）。清掉今天的按键与鼠标统计是不可撤销的
+// （历史每日数据不受影响），因此必须有一次明确确认 —— 参考 Tools3000 KeyStatsPage 的
+// ConfirmModal 流程。
+enum class DlgKind {
+  None,
+  Grace,
+  Disarm,
+  DisarmHibernate,
+  Update,
+  PickProgram,
+  PickTime,
+  ResetToday
+};
 
 struct DialogState {
   DlgKind kind = DlgKind::None;
@@ -769,14 +783,21 @@ inline int display_brightness_row_shown(const DisplayPageState& dp,
   return display::brightness_percent(monitor);
 }
 
-// 键盘页（3.43.0）状态。
+// 「数据」页（3.43.0）状态。
 //
-// 只存「页面开关」这一个持久化字段（config.toml 的 keyboardEnabled，默认**开**）：
-// 具体按键次数不在 UiState 里 —— 那由 keyboard_count 的钩子线程统计、页面每帧取快照，
-// 这里再存一份必然与钩子线程不同步。默认开是产品要求（新页面首装即可见），关掉时既隐藏
-// 侧栏入口、又卸载键盘钩子（不再计数），重新打开后同一天的已计数据继续累加。
+// 只存**用户的展示意图**（页面开关 + 键盘布局档位 + 图表区间），不存任何统计数字 ——
+// 计数在 keyboard_count / mouse_count 的钩子线程，历史在 gui/stats_host，页面每帧取快照，
+// 这里再存一份必然与它们不同步。
+//   · enabled：config.toml 的 keyboardEnabled，默认**开**（新页面首装即可见）。关掉时既隐藏
+//     侧栏入口、又同时卸载键盘与鼠标两个钩子（不再统计），重新打开后同一天的已计数据继续累加。
+//   · layout：config.toml 的 keyboardLayout（"104" / "87" / "60"），默认 104 全键盘。
+//     持久化是需求要求（重启保留用户选的档位）。
+//   · range：图表区间（近 7 天 / 本月 / 本年），**不落盘**：属于一次会话的浏览状态，
+//     每次打开都从近 7 天看起（与 Tools3000 的默认一致）。
 struct KeyboardState {
   bool enabled = true;
+  keyboard_heat::Layout layout = keyboard_heat::Layout::Full104;
+  stats_daily::Range range = stats_daily::Range::Week;
 };
 
 struct UiState {

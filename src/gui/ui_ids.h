@@ -171,7 +171,9 @@ enum class Page {
   Volume = 6,
   Metrics = 7,
   Screenshot = 8,
-  Keyboard = 9  // 键盘热力图页（3.43.0）
+  // 数据页（3.43.0，原「键盘」页）：核心指标概览 + 近期活动 + 今日按键热力分布。
+  // 枚举名沿用 Keyboard（改动面太大，且命令 / 命中段都叫这个），UI 上一律显示「数据」。
+  Keyboard = 9
 };
 
 constexpr int kPageCount = 10;
@@ -195,8 +197,9 @@ enum Cmd {
   CMD_NAV_SCREENSHOT = 9,
   // 独立音量页沿用显示与音量页原有后台数据，只增加一个导航入口。
   CMD_NAV_VOLUME = 21,
-  // 「键盘」页（3.43.0）：今日按键热力分布。25 是导航段里剩下的空位（22=主页未认领提示，
-  // 23/24=主页撤销命令，10 起是主页命令）—— 与它们互不重叠。
+  // 「数据」页（3.43.0）：核心指标概览 + 近期活动 + 今日按键热力分布。
+  // 25 是导航段里剩下的空位（22=主页未认领提示，23/24=主页撤销命令，10 起是主页命令）
+  // —— 与它们互不重叠。
   CMD_NAV_KEYBOARD = 25,
 
   // 主页
@@ -280,7 +283,8 @@ enum Cmd {
   CMD_SET_PUSH_INTERVAL = 68,
   // 「性能监控页」开关（3.40.15）：开关在设置页常规区，关掉后侧栏不显示性能监控页也不采样。
   CMD_SET_METRICS_PAGE = 69,
-  // 「键盘页」开关（3.43.0）：默认开，关掉后侧栏不显示键盘页、卸载键盘钩子不再计数。
+  // 「数据页」开关（3.43.0，原「键盘页」）：默认开，关掉后侧栏不显示数据页、
+  // 并同时卸载键盘与鼠标两个低级钩子（不再统计）。
   // 76 是设置段外的第一个空位（70..75 是模态对话框 / 升级对话框），并已登记进 is_settings_command。
   CMD_SET_KEYBOARD_PAGE = 76,
   CMD_SET_OPEN_PROGRAM_CONFIG = 61,
@@ -1132,5 +1136,43 @@ inline bool is_toolbar_command(int id) {
 }
 inline int toolbar_index_of(int id) { return (id - kToolbarCmdBase) / kToolbarCmdStride; }
 inline int toolbar_slot_of(int id) { return (id - kToolbarCmdBase) % kToolbarCmdStride; }
+
+// ───────────────────────── 数据页命令段（3.43.0）─────────────────────────
+//
+// 分两段（都落在 22000 附近，其余段最大到 35000 的工具栏、20000/21000 的显示行段，不重叠）：
+//   · kDataPageCmdBase 起 9 个固定槽位：三档布局、三档区间、刷新、重置今日、
+//     「今日鼠标点击」KPI 卡片（悬浮细分浮卡的锚点，点击不做任何事）；
+//   · kDataKeyCmdBase 起 128 个槽位：**每个键帽一个命中目标**（悬浮提示用，点击不做任何事）。
+//     键帽必须进命中表，否则「鼠标停在键帽上」无从判定 —— 页面拿不到光标坐标（绘制帧不做
+//     系统调用），hover 只能来自命中表。
+// 键帽槽位注册后点上去会派发命令，因此 on_data_command 必须认下这一整段（什么都不做），
+// 否则会落到计划中心的兜底分支。
+constexpr int kDataPageCmdBase = 22000;
+constexpr int kDataPageSlotLayout104 = 0;
+constexpr int kDataPageSlotLayout87 = 1;
+constexpr int kDataPageSlotLayout60 = 2;
+constexpr int kDataPageSlotRangeWeek = 3;
+constexpr int kDataPageSlotRangeMonth = 4;
+constexpr int kDataPageSlotRangeYear = 5;
+constexpr int kDataPageSlotRefresh = 6;
+constexpr int kDataPageSlotResetToday = 7;
+// 「今日鼠标点击」KPI 卡：只用于悬浮细分浮卡（各按键名 + 次数），点击无动作。
+constexpr int kDataPageSlotClicksCard = 8;
+constexpr int kDataPageSlotCount = 9;
+
+constexpr int kDataKeyCmdBase = 22100;
+// 104 键布局最多 104 个键帽（含 gap 占位不注册），留到 128 足够。
+constexpr int kDataKeyCmdMax = 128;
+
+inline Cmd data_page_cmd(int slot) { return static_cast<Cmd>(kDataPageCmdBase + slot); }
+inline Cmd data_key_cmd(int index) { return static_cast<Cmd>(kDataKeyCmdBase + index); }
+inline bool is_data_page_slot_cmd(int id) {
+  return id >= kDataPageCmdBase && id < kDataPageCmdBase + kDataPageSlotCount;
+}
+inline bool is_data_key_cmd(int id) {
+  return id >= kDataKeyCmdBase && id < kDataKeyCmdBase + kDataKeyCmdMax;
+}
+inline bool is_data_command(int id) { return is_data_page_slot_cmd(id) || is_data_key_cmd(id); }
+inline int data_key_index_of(int id) { return id - kDataKeyCmdBase; }
 
 }  // namespace gui

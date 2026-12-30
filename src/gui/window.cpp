@@ -69,6 +69,8 @@
 #include "gui/program_host.h"
 #include "program_store.h"
 #include "gui/plan_host.h"
+#include "gui/stats_host.h"
+#include "mouse_count.h"
 #include "gui/program_runner.h"
 #include "gui/program_toast_rules.h"
 #include "gui/quick_panel.h"
@@ -1206,7 +1208,9 @@ void render_frame(Gdiplus::Graphics& g, int W, int H) {
   // （5Hz 重绘 × 几十个目标，跑一分钟就是上万条，每次鼠标移动都要线性扫一遍）。
   // 清空与紧跟其后的绘制必须在同一帧内完成：两者之间不会有任何鼠标事件（同属 UI 线程）。
   g_hits.clear();
-  g_hits.reserve(96);  // 本帧目标数（导航 8 + 页面几十个），避免每帧都重新分配
+  // 本帧目标数：导航 8 + 页面几十个，数据页最多（104 个键帽 + 十几个控件 ≈ 130），
+  // 因此预留 160 —— 留小了每帧都会重新分配一次。
+  g_hits.reserve(160);
   FrameContext fc(&g, g_app, g_ui, g_hits, base, lw, lh);
   g_home_frame.reset();
   if (g_ui.page == Page::Home && !home_obscured()) g_home_frame = home_frame(fc, W, H);
@@ -1379,7 +1383,9 @@ std::optional<Page> page_from_name(const std::string& name) {
   if (name == "volume") return Page::Volume;
   if (name == "settings") return Page::Settings;
   if (name == "screenshot") return Page::Screenshot;
-  if (name == "keyboard") return Page::Keyboard;
+  // 数据页（3.43.0，原「键盘」页）：两个名字都认 —— `keyboard` 是既有的截图脚本参数，
+  // 改名后旧命令不该失效；`data` 是新的页面名。
+  if (name == "keyboard" || name == "data") return Page::Keyboard;
   return std::nullopt;
 }
 
@@ -2557,6 +2563,9 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       settings_host::flush_persist(g_ui);
       // 计划持久化：调度器修订号变了就标脏并防抖落盘（计划增删改、到期执行、重复续排都在内）。
       plan_host::tick(g_ui, *g_app);
+      // 每日统计（3.43.0）：把键鼠实时计数并进「今天」那条，10 秒防抖落盘（跨天那一拍立刻写）。
+      // 放在心跳里而不是页面里：用户不打开数据页时统计也要留档。
+      stats_host::tick();
       // 升级残留（dormouse.old.exe / .new.exe）即时清理：启动那次删除时旧进程
       // 往往还活着（.old 正是它的映像），旧进程一退出这一拍就能删掉，不必等下次启动。
       // 安装期间必须跳过：自替换进行中 .old 是回滚副本（见 updater::tick_cleanup）。
@@ -2651,6 +2660,7 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_DESTROY:
       settings_host::flush_persist(g_ui);  // 退出前落盘未写入的配置
       if (g_app != nullptr) plan_host::flush(g_ui, *g_app);  // 退出前落盘未写入的计划
+      stats_host::flush();  // 退出前落盘未写入的每日统计（最多丢 10 秒的计数）
       bright_schedule_host::flush(g_ui);   // 退出前落盘未写入的定时亮度计划
       // 键鼠禁用（3.21.0）：窗口销毁前立刻解锁 + 注销会话通知。
       // 解锁本身在 run() 的清理序列里还会做一次（input_lock::stop），这里先做是因为
@@ -2736,6 +2746,11 @@ int run(GuiContext ctx) {
   // 放在 settings_host::load 之后：唤醒页的「重复方式 / 定点时刻」是 UI 意图，与计划条目
   // 互相独立，但两者都要在首帧绘制前就绪。
   if (g_app != nullptr) plan_host::init(g_ui, *g_app);
+  // 每日统计（3.43.0）：读回 stats_daily.json，把「今天」的按键 / 鼠标基数写回两个计数模块，
+  // 于是重启后今日数据继续累加、热力图接着上次亮。**必须在钩子线程装钩计数之前**（restore
+  // 是绝对值写入，晚于第一拍计数就会把那几个按键覆盖掉）—— 所以排在这里，早于下面的
+  // keyboard_count::start() / mouse_count::start()。
+  stats_host::init();
 
   // 升级自替换会留下 dormouse.old.exe / .new.exe（运行中的 exe 无法删除）。
   // 越早尝试清理越好：此时还没有任何文件句柄占用它们。删不掉的（旧进程还活着，
@@ -3028,9 +3043,11 @@ int run(GuiContext ctx) {
   // 键鼠禁用的钩子线程（3.21.0）：与上面同款「按需装钩」，两个开关都关时不装任何钩子。
   // 启动时必然是「未禁用」（启用状态不落盘），因此这里的成本只是一个空闲线程。
   input_lock::start(hwnd, kMsgInputLockUnlock, kMsgInputLockStatus);
-  // 键盘按键计数钩子（3.43.0）：默认开（是否真装钩由 keyboardEnabled 决定，load() 时已写入
-  // keyboard_count 的原子开关）。关着时一个钩子都不挂，钩子线程只是一个空转的消息循环。
+  // 键鼠计数钩子（3.43.0）：默认开（是否真装钩由 keyboardEnabled 决定，load() 时已写入
+  // 两个模块的原子开关）。关着时一个钩子都不挂，钩子线程只是一个空转的消息循环。
   keyboard_count::start();
+  // 鼠标统计与键盘统计共用同一个开关：关掉时两个钩子一起卸（见 commands 的 CMD_SET_KEYBOARD_PAGE）。
+  mouse_count::start();
   // 会话通知：锁屏 / 注销 / 切换用户 / 远程断开 → 自动解除（见 WM_WTSSESSION_CHANGE）。
   // 注册失败不致命（最坏情况是这几个时机不自动解除，仍有三条兜底：倒计时到期、
   // 紧急组合、休眠前的电源广播），因此不弹错误、不中断启动。
@@ -3170,6 +3187,7 @@ int run(GuiContext ctx) {
   // stop() 内部先 release（卸钩）再 join，因此不会把锁定带出调用方。
   input_lock::stop();
   keyboard_count::stop();  // 键盘计数钩子：与 input_lock 同批卸钩收线程，绝不活过窗口销毁
+  mouse_count::stop();     // 鼠标统计钩子：同批卸钩，绝不活过窗口销毁
   hotkey_host::stop();
   program_runner::stop();  // 置中断标志：正在等关闭的工作线程最多再等一个轮询间隔（~250ms）
   // 面板与置顶浮层是第二 / 第三个窗口：先于字体缓存与 GDI+ 反初始化销毁（它们的位图与自绘

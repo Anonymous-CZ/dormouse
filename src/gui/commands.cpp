@@ -31,6 +31,8 @@
 #include "gui/runtime.h"
 #include "gui/screenshot_host.h"
 #include "gui/settings_host.h"
+#include "gui/stats_host.h"
+#include "mouse_count.h"
 #include "screenshot/image_io.h"
 #include "gui/slider_math.h"
 #include "gui/thermal_guard.h"
@@ -635,13 +637,14 @@ void on_settings_command(Cmd id, UiState& st, HWND hwnd) {
                          st.metrics.metrics_enabled ? Tone::Success : Tone::Neutral);
       break;
     case CMD_SET_KEYBOARD_PAGE:
-      // 键盘页开关既决定侧栏是否显示「键盘」页，也决定是否挂键盘钩子计数。
+      // 「数据页」开关既决定侧栏是否显示「数据」页，也决定是否挂键盘 / 鼠标两个低级钩子。
       st.keyboard.enabled = !st.keyboard.enabled;
-      // 立即接线：关 = 卸钩不再计数，开 = 装钩继续计。落盘走防抖。
+      // 立即接线：关 = 两个钩子一起卸（不再统计），开 = 一起装（继续统计）。落盘走防抖。
       keyboard_count::set_enabled(st.keyboard.enabled);
+      mouse_count::set_enabled(st.keyboard.enabled);
       settings_host::schedule_persist(st);
-      toast_queue().push(st.keyboard.enabled ? "已开启键盘页，开始统计按键热力"
-                                             : "已关闭键盘页，不再统计按键",
+      toast_queue().push(st.keyboard.enabled ? "已开启数据页，开始统计键鼠数据"
+                                             : "已关闭数据页，不再统计键鼠数据",
                          st.keyboard.enabled ? Tone::Success : Tone::Neutral);
       break;
     case CMD_SET_HISTORY_TOGGLE:
@@ -1424,11 +1427,21 @@ void on_dialog_command(Cmd id, UiState& st, scheduler::SchedulerApp& app) {
         st.dialog.close();
         runtime::invalidate();
       }
+      if (st.dialog.kind == DlgKind::ResetToday) {
+        // 「重置今日」确认：只清今天的按键与鼠标统计（历史每日数据保留），不可撤销 ——
+        // 因此这一步必须由用户在确认框里点过。
+        stats_host::reset_today();
+        st.dialog.close();
+        toast_queue().push("已重置今日统计", Tone::Success);
+        runtime::invalidate();
+      }
       break;
     case CMD_DLG_CANCEL:
       // 「目标软件」「选择时刻」两个弹层都是纯选择器：取消 / Esc 只收起弹层，不碰任何倒计时
       // 状态（走 cancel_power_countdown 会把 st.dialog 当成 Grace 处理，语义完全不同）。
-      if (st.dialog.kind == DlgKind::PickProgram || st.dialog.kind == DlgKind::PickTime) {
+      // 「重置今日」同理：它只是确认框，取消 = 什么都不做。
+      if (st.dialog.kind == DlgKind::PickProgram || st.dialog.kind == DlgKind::PickTime ||
+          st.dialog.kind == DlgKind::ResetToday) {
         st.dialog.close();
         break;
       }
@@ -2379,6 +2392,51 @@ void on_toolbar_command(Cmd id, UiState& st) {
   runtime::invalidate();
 }
 
+// ── 数据页命令（3.43.0）──
+void on_data_command(Cmd id, UiState& st) {
+  // 键帽命中段只服务悬浮提示：点击不改变任何状态（也不能落进计划中心兜底）。
+  if (is_data_key_cmd(static_cast<int>(id))) return;
+  if (!is_data_page_slot_cmd(static_cast<int>(id))) return;
+
+  const int slot = static_cast<int>(id) - kDataPageCmdBase;
+  switch (slot) {
+    case kDataPageSlotLayout104:
+    case kDataPageSlotLayout87:
+    case kDataPageSlotLayout60: {
+      // 三档布局：0/1/2 与 keyboard_heat::Layout 一一对应，只影响「画什么」（键簇裁剪）。
+      const keyboard_heat::Layout next = keyboard_heat::layout_from_index(
+          slot - kDataPageSlotLayout104);
+      if (st.keyboard.layout == next) break;  // 点当前档不落盘（避免无意义的配置写入）
+      st.keyboard.layout = next;
+      settings_host::schedule_persist(st);
+      runtime::invalidate();
+      break;
+    }
+    case kDataPageSlotRangeWeek:
+    case kDataPageSlotRangeMonth:
+    case kDataPageSlotRangeYear: {
+      st.keyboard.range =
+          stats_daily::range_from_index(slot - kDataPageSlotRangeWeek);
+      runtime::invalidate();
+      break;
+    }
+    case kDataPageSlotRefresh:
+      // 「刷新」= 立刻把实时计数并进每日统计并落盘（数据全在本机，没有远端可拉）。
+      // 必须给回执：自绘界面里点了没反应，用户只会以为按钮坏了。
+      stats_host::flush();
+      toast_queue().push("已刷新统计数据", Tone::Neutral);
+      runtime::invalidate();
+      break;
+    case kDataPageSlotResetToday:
+      // 重置今日不可撤销（今日的按键与鼠标统计清零），先弹确认框。
+      st.dialog.kind = DlgKind::ResetToday;
+      runtime::invalidate();
+      break;
+    default:
+      break;
+  }
+}
+
 void cancel_toolbar_recording(UiState& st) {
   if (st.screenshot.toolbar_record_index < 0) return;
   st.screenshot.toolbar_record_index = -1;
@@ -2487,6 +2545,10 @@ void dispatch_command(Cmd id, UiState& st, scheduler::SchedulerApp& app, HWND hw
   } else if (is_toolbar_command(static_cast<int>(id))) {
     // 工具栏设置页（3.42.0）：同样必须排在兜底分支之前。
     on_toolbar_command(id, st);
+  } else if (is_data_command(static_cast<int>(id))) {
+    // 数据页（3.43.0）：含键帽命中段（只用于悬浮提示）。必须排在兜底分支之前 ——
+    // 否则这些命令会被 on_plan_center_command 接走，表现为「点了没反应」。
+    on_data_command(id, st);
   } else if (is_display_command(static_cast<int>(id))) {
     on_display_command(id, st);
   } else if (is_metrics_command(static_cast<int>(id))) {

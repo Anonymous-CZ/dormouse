@@ -56,6 +56,8 @@ set(DORMOUSE_SOURCES
   src/power.cpp
   # 键盘按键计数（3.43.0）：低级键盘钩子线程 + 当日原子计数（页面只读快照）
   src/keyboard_count.cpp
+  # 鼠标统计（3.43.0）：同一个 WH_MOUSE_LL 钩子回调里逐键计数 + 轨迹累加（无第二个钩子）
+  src/mouse_count.cpp
   src/program_control.cpp
   src/program_store.cpp
   # 运行时资源诊断（默认关闭）：仅由 --debug-resource 启动采样线程，不随普通启动产生开销
@@ -125,6 +127,8 @@ set(DORMOUSE_SOURCES
   src/gui/page_metrics.cpp
   # 键盘热力图页（3.43.0）：104 全键盘 + 四档色阶 + 最高频键徽章（纯逻辑在 keyboard_heat_math.h）
   src/gui/page_keyboard.cpp
+  # 每日统计宿主（3.43.0）：stats_daily.json 的读入 / 合并 / 防抖落盘（纯逻辑在 stats_daily.h）
+  src/gui/stats_host.cpp
   src/gui/thermal_guard.cpp
   src/gui/overlay_taskbar.cpp
   src/gui/taskbar_tip.cpp
@@ -1427,6 +1431,26 @@ else()
   target_compile_options(test_keyboard_heat PRIVATE -O2 -Wall -static)
 endif()
 
+# 每日统计的纯逻辑单测（src/stats_daily.h）：只依赖标准库 + nlohmann/json + keyboard_heat_math.h，
+# 不碰文件系统、不碰钩子，可独立链接。
+# 钉死五条契约：日期算术（跨月跨年）、区间聚合补 0 点、日均分母是区间自然天数、
+# 像素→米与点击细分口径、JSON 往返不丢字段且坏值不抛异常 —— 分别是「图表最左那根柱子
+# 变成今天」「折线把没打字的两天连成斜线」「刚装好的机器显示虚高日均」「浮卡少一行侧键」
+# 「手改坏一次文件就起不来」的表现，都只在真机上、隔天再看才发现。
+add_executable(test_stats_daily
+  test/test_stats_daily.cpp
+)
+target_include_directories(test_stats_daily PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+)
+if(MSVC)
+  target_compile_options(test_stats_daily PRIVATE /W4 /utf-8)
+  target_compile_definitions(test_stats_daily PRIVATE _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(test_stats_daily PRIVATE -O2 -Wall -static)
+endif()
+
 # 设置页命令归属：is_settings_command 必须认远程能力 63–67。
 # 旧闭区间停在 CMD_SET_CHECK_UPDATE(62)，点击被计划中心兜底吃掉，
 # 实机表现是「远程能力」开关有 hover、点击没反应。ui_ids.h 含 windows.h，本测试只调用谓词。
@@ -1502,6 +1526,7 @@ if(BUILD_TESTING)
   add_test(NAME test_home_actions COMMAND test_home_actions)
   add_test(NAME test_canvas_view COMMAND test_canvas_view)
   add_test(NAME test_keyboard_heat COMMAND test_keyboard_heat)
+  add_test(NAME test_stats_daily COMMAND test_stats_daily)
   add_test(NAME test_settings_command COMMAND test_settings_command)
   add_test(NAME test_cloud_poll_config COMMAND test_cloud_poll_config)
   add_test(NAME test_input_lock_math COMMAND test_input_lock_math)
