@@ -40,6 +40,9 @@ struct Button {
   // 全部保持有效，不需要批量改写调用点。
   std::string tooltip;
 
+  // 图标视觉尺寸（逻辑像素，默认 16）。个别按钮需要让图标不超过旁边文字时单独调小。
+  float icon_size = 16.0f;
+
   // 点击测试。
   bool hit(float px, float py) const { return enabled && rect.contains(px, py); }
 };

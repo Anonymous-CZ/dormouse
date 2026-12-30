@@ -38,6 +38,11 @@ extern const char* VOLUME;
 extern const char* METRICS;
 extern const char* SCREENSHOT;
 extern const char* SETTINGS;
+extern const char* MONITOR_COG;   // 屏幕页导航：显示器 + 齿轮
+extern const char* SUN_DIM;       // 屏幕亮度
+extern const char* SUNRISE;       // 定时亮度
+extern const char* SUNSET;        // 息屏
+extern const char* CHEVRON_RIGHT; // 展开/进入（右向箭头）
 
 // 把 Lucide path 数据解析成折线组（24×24 viewBox 坐标）。转调 gui/svg_path.cpp。
 std::vector<std::vector<std::pair<float, float>>> parse(const std::string& d);

@@ -36,6 +36,11 @@ const char* VOLUME = lucide_icons::VOLUME_2;
 const char* METRICS = lucide_icons::ACTIVITY;
 const char* SCREENSHOT = lucide_icons::SCAN;
 const char* SETTINGS = lucide_icons::SETTINGS;
+const char* MONITOR_COG = lucide_icons::MONITOR_COG;
+const char* SUN_DIM = lucide_icons::SUN_DIM;
+const char* SUNRISE = lucide_icons::SUNRISE;
+const char* SUNSET = lucide_icons::SUNSET;
+const char* CHEVRON_RIGHT = lucide_icons::CHEVRON_RIGHT;
 
 // 这些指针必须保持「常量初始化」：page_nav 的 kNavItems 是静态表，静态初始化阶段就
 // 拷贝这些指针；若改成运行期赋值（例如从另一个 TU 的普通 extern 变量复制），跨 TU

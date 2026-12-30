@@ -23,6 +23,7 @@ struct NavItem {
   const char* icon = nullptr;
   Cmd cmd = CMD_NONE;
   Page page = Page::Home;
+  float icon_size = kNavIconSize;  // 个别图标需不超过旁边文字时单独调小
 };
 
 const NavItem kNavItems[] = {
@@ -30,7 +31,7 @@ const NavItem kNavItems[] = {
     {"计划", icons::PLANS, CMD_NAV_PLANS, Page::Plans},
     {"唤醒", icons::WAKE, CMD_NAV_WAKE, Page::Wake},
     {"软件", icons::APP, CMD_NAV_PROGRAMS, Page::Programs},
-    {"显示", icons::SUN, CMD_NAV_DISPLAY, Page::Display},
+    {"屏幕", icons::MONITOR_COG, CMD_NAV_DISPLAY, Page::Display, 13.0f},
     {"音量", icons::VOLUME, CMD_NAV_VOLUME, Page::Volume},
     // 3.20.0：性能监控（实时占用 / 温度 / 风扇 + 占用前三 + 高温守卫设置）。
     {"性能监控", icons::METRICS, CMD_NAV_METRICS, Page::Metrics},
@@ -79,7 +80,7 @@ void draw_page_nav(FrameContext& fc, const UiState& st) {
     }
 
     const float icon_x = r.x + kNavContentInset + kNavIconBox / 2.0f;
-    draw_icon(gfx, item.icon, icon_x, r.y + r.h / 2, kNavIconSize,
+    draw_icon(gfx, item.icon, icon_x, r.y + r.h / 2, item.icon_size,
               selected ? p.accent : p.text_secondary, 1.75f);
 
     {

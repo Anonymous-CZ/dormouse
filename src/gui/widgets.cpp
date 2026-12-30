@@ -474,7 +474,7 @@ void draw_button(void* gfx_, const Button& btn, BtnState state) {
   // 图标与文本之间的 6px 间距只在**两者都有**时计入：纯图标按钮（3.15.0 起唤醒页的
   // 「选择时刻」就是 30×30 的纯图标钮）带上这 6px 会把图标整体推右 3px，居中失效。
   float text_w = measure_text(btn.text, 0);
-  float icon_size = 16.0f;
+  float icon_size = btn.icon_size;
   float gap = (btn.icon && !btn.text.empty()) ? 6.0f : 0.0f;
   float total = (btn.icon ? icon_size : 0) + gap + text_w;
   float cx = r.x + (r.w - total) / 2.0f;

@@ -509,7 +509,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
   const bool volume_only = st.page == Page::Volume;
 
   // ── 标题 ──
-  draw_text(gfx, volume_only ? "音量" : "显示", l_x, y, 3, p.text_primary);
+  draw_text(gfx, volume_only ? "音量" : "屏幕", l_x, y, 3, p.text_primary);
   draw_text(gfx, volume_only ? "系统音量、软件音量与声音锁"
                              : "屏幕亮度、显示器开关与闲置检测",
             l_x, y + 30, 1,
@@ -859,7 +859,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
                                    dp.monitor_info_expanded, info_monitors);
     const RectF card(l_x, y, l_w, m.height);
     draw_card(gfx, card);
-    draw_icon(gfx, icons::SUN, l_x + kPad + 9, y + 22, 16,
+    draw_icon(gfx, icons::SUN_DIM, l_x + kPad + 9, y + 22, 13,
               dp.bright_ok ? p.accent : p.text_disabled);
     draw_text(gfx, "屏幕亮度", l_x + kPad + 26, y + 12, 0, p.text_primary);
 
@@ -870,7 +870,8 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
       constexpr float kExpandW = 104.0f;
       Button info;
       info.text = "屏幕信息";
-      info.icon = dp.monitor_info_expanded ? icons::DOWN : icons::CHEVRON;
+      info.icon = dp.monitor_info_expanded ? icons::DOWN : icons::CHEVRON_RIGHT;
+      info.icon_size = 13.0f;  // 不超过旁边「屏幕信息」文字
       info.style = BtnStyle::Subtle;
       info.enabled = true;  // 一块屏都没有也允许展开：那时展示的是一条占位说明
       info.rect = RectF(l_x + l_w - kPad - 80 - 8 - kExpandW, y + 10, kExpandW, 28);
@@ -1037,7 +1038,7 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     const auto bm = display_page_math::bright_schedule_card(
         l_x, y, l_w, static_cast<int>(bs.rows.size()), bs.form_open);
     draw_card(gfx, RectF(l_x, y, l_w, bm.height));
-    draw_icon(gfx, icons::CLOCK, l_x + kPad + 9, y + 22, 16,
+    draw_icon(gfx, icons::SUNRISE, l_x + kPad + 9, y + 22, 13,
               bs.form_open ? p.accent : p.text_secondary);
     draw_text(gfx, "定时亮度", l_x + kPad + 26, y + 12, 0, p.text_primary);
     // 说明按「右侧还给新建按钮」的宽度截断：窄窗口下不压到按钮上。
@@ -1203,7 +1204,8 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
     off.text = dp.monitor_off_pending
                    ? (std::to_string(monitor_off_remaining_seconds(dp, now)) + " 秒内点亮")
                    : "息屏";
-    off.icon = icons::MOON;
+    off.icon = icons::SUNSET;
+    off.icon_size = 13.0f;  // 不超过旁边「息屏」文字
     off.style = BtnStyle::Standard;
     off.enabled = true;
     off.rect = RectF(l_x + kPad, y + 40, 132, 30);
