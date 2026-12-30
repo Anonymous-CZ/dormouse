@@ -1307,7 +1307,7 @@ const char* bar_cmd_name(int cmd) {
 std::string bar_cmd_key(int cmd) {
   const tcfg::ItemId id = item_of_barcmd(cmd);
   if (id == tcfg::ItemId::Count) return std::string();
-  if (id == tcfg::ItemId::Close) return "Esc";
+  if (id == tcfg::ItemId::Close) return "Esc / 右键";
   const int idx = tcfg::index_of(g.opt.toolbar, id);
   if (idx < 0) return std::string();
   return tcfg::chord_label(g.opt.toolbar.items[static_cast<std::size_t>(idx)].shortcut);
@@ -1316,7 +1316,7 @@ std::string bar_cmd_key(int cmd) {
 // 一个工具条项的名称（hover 时显示在左侧状态文字处，替代「已拼接 N 行」）。
 std::string bar_item_name(const Session::BarItem& item) {
   if (item.cmd != kCmdNone) return bar_cmd_name(item.cmd);
-  if (item.slot == kOverlaySlotPointer) return "指针（左键还给页面）";
+  if (item.slot == kOverlaySlotPointer) return "指针 · 长截图中不可移动";
   if (item.slot >= kOverlaySlotToolFirst && item.slot < kOverlaySlotToolFirst + am::kToolCount) {
     return am::tool_label(static_cast<am::Tool>(item.slot - kOverlaySlotToolFirst));
   }
@@ -1586,7 +1586,7 @@ void draw_bar(HDC dc) {
     text = "已达最大长度";
   } else if (g.annot_tool >= 0) {
     text = std::string(am::tool_label(static_cast<am::Tool>(g.annot_tool))) +
-           " · 在选区里拖动绘制 · 选指针回到页面";
+           " · 在选区里拖动绘制 · 再点该工具退出";
   } else if (g.st.rows <= g.h) {
     text = "滚动页面拼接 · 复制后结束";
   } else {
@@ -1621,7 +1621,10 @@ void draw_bar(HDC dc) {
       index = item.slot - kOverlaySlotThicknessFirst;
       active = g.annot_thickness == gui::shot_toolbar::kSizes[index];
     }
-    const bool hovered = g.bar_hover == static_cast<int>(i);
+    // 指针/移动：长截图里选区固定，不可移动 —— 渲染成禁用态（灰、不响应 hover/选中）。
+    const bool disabled = item.slot == kOverlaySlotPointer;
+    if (disabled) active = false;
+    const bool hovered = !disabled && g.bar_hover == static_cast<int>(i);
     if (active) {
       fill_rounded_safe(&gfx, item.rect, p.accent_subtle, static_cast<float>(scaled(5)));
       draw_rounded_stroke(&gfx, item.rect, p.accent, static_cast<float>(scaled(5)));
@@ -1649,7 +1652,9 @@ void draw_bar(HDC dc) {
                       item.rect.y + (item.rect.h - sz) / 2, sz, sz);
       continue;
     }
-    gui::shot_toolbar::draw_glyph(&gfx, item.slot, item.rect, active ? p.accent : p.text_primary);
+    const gui::Color glyph_color =
+        disabled ? p.text_disabled : (active ? p.accent : p.text_primary);
+    gui::shot_toolbar::draw_glyph(&gfx, item.slot, item.rect, glyph_color);
   }
   gfx.Flush();
   if (target != dc) ::BitBlt(dc, 0, 0, bw, bh, target, 0, 0, SRCCOPY);
@@ -1934,10 +1939,12 @@ void bar_click_at(float px, float py) {
     }
     // 笔刷项：工具 / 颜色 / 线宽。只改当前笔刷，不碰画布。
     if (item.slot == kOverlaySlotPointer) {
-      set_annot_tool(-1);
+      return;  // 长截图里选区固定、不可移动，指针/移动按钮为禁用态，点了不做事
     } else if (item.slot >= kOverlaySlotToolFirst &&
                item.slot < kOverlaySlotToolFirst + am::kToolCount) {
-      set_annot_tool(item.slot - kOverlaySlotToolFirst);
+      // 再点一次当前工具 = 退出绘制（指针已禁用，用它来回到「只滚动」状态）。
+      const int tool = item.slot - kOverlaySlotToolFirst;
+      set_annot_tool(g.annot_tool == tool ? -1 : tool);
     } else if (item.slot >= kOverlaySlotColorFirst &&
                item.slot < kOverlaySlotColorFirst + kOverlaySlotColorCount) {
       g.annot_color = gui::shot_toolbar::kColors[item.slot - kOverlaySlotColorFirst];
@@ -1984,9 +1991,12 @@ LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
     return ::CallNextHookEx(nullptr, code, wp, lp);
   }
 
-  // 直接标注（3.35.0）：只有**选中了工具**才截获左键；指针模式下左键照常给页面
-  // （「加载更多」「展开」这类按钮还得能点）。钩子里只做坐标判断 + 投递，不做慢活。
-  if (g.annot_tool < 0) return ::CallNextHookEx(nullptr, code, wp, lp);
+  // 选区内鼠标一律由我们接管（3.42.x 用户反馈：长截图时选区内还能点页面、还有 hover 高亮）。
+  //   · 指针（无工具）：吞掉左键与移动 —— 点不到页面按钮，也不触发页面 hover。
+  //   · 选中工具：左键拖动 = 绘制（投递给 frame）；移动同样不交给页面。
+  //   · 滚轮在前面已单独放行，滚动页面不受影响；右键在更前面已处理为取消。
+  // 注意**注入的鼠标**（远程桌面 / ToDesk / 向日葵等）本质是发消息，吞掉 mousemove 会让
+  // 光标完全不动；所以注入来源的移动一律放行（那些场景没有本地 hover 干扰问题）。
   const MSLLHOOKSTRUCT* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lp);
   const POINT pt = ms->pt;
   const bool inside = pt.x >= g.sel.left && pt.x < g.sel.right && pt.y >= g.sel.top &&
@@ -1994,31 +2004,38 @@ LRESULT CALLBACK session_mouse(int code, WPARAM wp, LPARAM lp) {
   if (!inside || ::PtInRect(&g.bar_rect, pt) || ::PtInRect(&g.view_rect, pt)) {
     return ::CallNextHookEx(nullptr, code, wp, lp);
   }
-  switch (wp) {
-    case WM_LBUTTONDOWN:
-      if (!inside) break;  // 选区外（工具栏、页面别处）放行
-      // 同步置位：PostMessage 是异步的，等 frame 处理完 kMsgAnnotDown 时，头几帧
-      // WM_MOUSEMOVE 已经漏给页面了（页面上的 hover/拖拽反馈会跟着动，看起来像
-      // 「有东西在操控鼠标」）。annot_down 里判定失败会再置回 false。
-      g.annot_active = true;
-      ::PostMessageW(frame, kMsgAnnotDown, static_cast<WPARAM>(pt.x),
-                     static_cast<LPARAM>(pt.y));
-      return 1;
-    case WM_MOUSEMOVE: {
-      if (!g.annot_active) break;
-      // **绝不吞 mousemove**（3.35.5）。真实鼠标的光标由系统先移动、再发这条消息，
-      // 吞掉不影响；但**注入**的鼠标（远程桌面 / ToDesk / 向日葵 / UU 远程 / CrossDesk
-      // 这类）本质就是「发消息」—— 被吞掉后光标完全不动，用户看到的是
-      // 「按住左键鼠标移动不了」。只吞 DOWN / UP 就够：页面收不到 down，不会拖拽或选中。
-      // 16ms 节流只是我们自己更新草稿的频率，与是否放行无关。
+  if (wp == WM_MOUSEMOVE) {
+    if (g.annot_tool >= 0 && g.annot_active) {
       const ULONGLONG now = ::GetTickCount64();
       if (now - g.annot_last_post >= 16) {
         g.annot_last_post = now;
         ::PostMessageW(frame, kMsgAnnotMove, static_cast<WPARAM>(pt.x),
                        static_cast<LPARAM>(pt.y));
       }
-      break;
     }
+    // 0x00000001 = LLMHF_INJECTED：注入鼠标放行，保证远控光标能移动。
+    if ((ms->flags & 0x00000001u) != 0) return ::CallNextHookEx(nullptr, code, wp, lp);
+    return 1;  // 真实鼠标：吞掉，屏蔽页面 hover
+  }
+  if (g.annot_tool < 0) {
+    switch (wp) {
+      case WM_LBUTTONDOWN:
+      case WM_LBUTTONUP:
+      case WM_LBUTTONDBLCLK:
+        return 1;  // 指针模式：选区内不把点击交给页面
+      default:
+        break;
+    }
+    return ::CallNextHookEx(nullptr, code, wp, lp);
+  }
+  switch (wp) {
+    case WM_LBUTTONDOWN:
+      // 同步置位：PostMessage 是异步的，等 frame 处理完 kMsgAnnotDown 时，头几帧
+      // WM_MOUSEMOVE 已经漏给页面了（页面上的 hover/拖拽反馈会跟着动）。
+      g.annot_active = true;
+      ::PostMessageW(frame, kMsgAnnotDown, static_cast<WPARAM>(pt.x),
+                     static_cast<LPARAM>(pt.y));
+      return 1;
     case WM_LBUTTONUP:
       if (!g.annot_active) break;
       ::PostMessageW(frame, kMsgAnnotUp, static_cast<WPARAM>(pt.x),
@@ -2164,7 +2181,9 @@ LRESULT CALLBACK scroll_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
             set_annot_tool(-1);
             invalidate_bar();
           } else if (item_tool_index(id) >= 0) {
-            set_annot_tool(item_tool_index(id));
+            // 再按一次同一个工具 = 退出绘制（指针按钮已禁用，键盘也给一条退出路径）。
+            const int t = item_tool_index(id);
+            set_annot_tool(g.annot_tool == t ? -1 : t);
             invalidate_bar();
           }
           return 0;

@@ -730,7 +730,7 @@ std::string shortcut_of_slot(int slot) {
       slot < kOverlaySlotThicknessFirst + kOverlaySlotThicknessCount) {
     return "点击输入 / 滚轮 / ±";
   }
-  if (slot == kOverlaySlotClose) return "Esc";
+  if (slot == kOverlaySlotClose) return "Esc / 右键";
   tcfg::ItemId id;
   if (item_of_slot(slot, id)) {
     const int idx = tcfg::index_of(g.opt.toolbar, id);
