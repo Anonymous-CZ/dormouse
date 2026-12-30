@@ -609,7 +609,7 @@ inline void align_brightness_rows(std::vector<BrightnessRow>& rows,
 namespace idle_card_layout {
 
 inline constexpr float kTitleY = 12.0f;
-inline constexpr float kSubtitleY = 34.0f;
+inline constexpr float kSubtitleY = 44.0f;  // 标题行与小标题/说明行之间留更大间距
 inline constexpr float kSegmentedY = 58.0f;
 inline constexpr float kSegmentedH = 32.0f;
 inline constexpr float kSegmentedCellW = 104.0f;   // 4 格 = 416，窄窗口也放得下

@@ -320,6 +320,9 @@ Snapshot do_monitor_on() {
 
 Snapshot do_diagnose() {
   Snapshot s = make_base(ReqKind::Diagnose);
+  // 先等约 2 秒：让用户停手，GetLastInputInfo 的空闲时长才反映真实闲置。
+  // 界面侧已同步提示「请暂时不要使用鼠标或键盘」——不等待的话刚点完按钮空闲恒为 0。
+  ::Sleep(2000);
   const auto diag = display::diagnose_power();
   s.has_diagnose = true;
   s.diagnose_ok = diag.ok;

@@ -1619,6 +1619,7 @@ void handle_display_result() {
     dp.diagnose_ok = snap.diagnose_ok;
     dp.diagnose_requests = std::move(snap.diagnose_requests);
     dp.idle_ms = snap.idle_ms;
+    dp.diagnose_pending = false;
   }
 
   // 闲置检测的活动探测结论（3.19.0）：不属于显示页，落地后**立即返回** ——

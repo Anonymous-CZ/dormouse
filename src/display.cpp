@@ -1266,6 +1266,27 @@ std::vector<MonitorBrightness> set_brightness_for_monitor(int level, const std::
   return set_brightness_impl(level, -1, &name);
 }
 
+// powercfg 经管道输出的是 OEM/ANSI 代码页（中文系统为 GBK）字节，界面按 UTF-8 绘制。
+// 不转码直接塞进 std::string 会显示成一串替换字符（用户实测乱码）。
+static std::string oem_to_utf8(const std::string& in) {
+  if (in.empty()) return in;
+  for (const UINT cp : {static_cast<UINT>(CP_OEMCP), static_cast<UINT>(CP_ACP)}) {
+    const int wn = ::MultiByteToWideChar(cp, 0, in.data(), static_cast<int>(in.size()), nullptr, 0);
+    if (wn <= 0) continue;
+    std::wstring w(static_cast<std::size_t>(wn), L'\0');
+    if (::MultiByteToWideChar(cp, 0, in.data(), static_cast<int>(in.size()), w.data(), wn) <= 0) {
+      continue;
+    }
+    const int un =
+        ::WideCharToMultiByte(CP_UTF8, 0, w.data(), wn, nullptr, 0, nullptr, nullptr);
+    if (un <= 0) continue;
+    std::string out(static_cast<std::size_t>(un), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w.data(), wn, out.data(), un, nullptr, nullptr);
+    return out;
+  }
+  return in;
+}
+
 PowerDiagnose diagnose_power() {
   PowerDiagnose d;
   // 空闲时长
@@ -1299,9 +1320,13 @@ PowerDiagnose diagnose_power() {
       WaitForSingleObject(pi.hProcess, 5000);
       CloseHandle(pi.hProcess);
       CloseHandle(pi.hThread);
-      // 截断到 4KB，避免回执过大。
-      if (buf.size() > 4096) buf.resize(4096);
-      d.requests = buf;
+      // 先按代码页转成 UTF-8（否则中文全是乱码），再截断到 4KB（尽量切在整行处）。
+      std::string text = oem_to_utf8(buf);
+      if (text.size() > 4096) {
+        const std::size_t nl = text.rfind('\n', 4096);
+        text.resize(nl == std::string::npos ? 4096 : nl);
+      }
+      d.requests = std::move(text);
       d.ok = true;
     }
     CloseHandle(out_r);

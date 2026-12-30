@@ -1048,8 +1048,9 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
 
     Button add;
     add.text = bs.form_open ? "收起" : "新建";
-    add.icon = bs.form_open ? icons::DOWN : icons::PLUS;
-    add.style = BtnStyle::Subtle;
+    // 参照「刷新」按钮：常驻淡淡的底色（Standard），并去掉前置图标（用户要求）。
+    add.icon = nullptr;
+    add.style = BtnStyle::Standard;
     add.rect = to_rect(bm.new_button);
     draw_command_button(fc, add, CMD_DISPLAY_BRIGHT_PLAN_TOGGLE_FORM);
 
@@ -1284,13 +1285,18 @@ float draw_page_display(FrameContext& fc, UiState& st, const Layout& page_layout
               y + 34, 5, p.text_tertiary);
 
     Button run;
-    run.text = "运行诊断";
+    run.text = dp.diagnose_pending ? "读取中…" : "运行诊断";
     run.style = BtnStyle::Standard;
+    run.enabled = !dp.diagnose_pending;
     run.rect = RectF(l_x + l_w - kPad - 96, y + 10, 96, 28);
     draw_command_button(fc, run, CMD_DISPLAY_DIAGNOSE);
 
     float line_y = y + 60;
-    if (dp.diagnose_ok) {
+    if (dp.diagnose_pending) {
+      // 采集前先留约 2 秒让键鼠静止，空闲时长才有意义；这期间明确提示用户不要操作。
+      draw_text(gfx, "正在读取…请暂时不要使用鼠标或键盘（约 2 秒）", l_x + kPad, line_y, 0,
+                p.caution);
+    } else if (dp.diagnose_ok) {
       draw_text(gfx, "键鼠空闲 " + fmt_idle(dp.idle_ms), l_x + kPad, line_y, 0,
                 p.text_secondary);
       line_y += 22;

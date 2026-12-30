@@ -660,7 +660,10 @@ void on_display_command(Cmd id, UiState& st) {
       display_host::request_apply(display_host::ReqKind::MonitorOn, 0, -1);
       break;
     case CMD_DISPLAY_DIAGNOSE:
+      if (dp.diagnose_pending) break;  // 已在读取，忽略重复点击
       dp.error.clear();
+      dp.diagnose_pending = true;
+      runtime::invalidate();
       display_host::request_apply(display_host::ReqKind::Diagnose, 0, -1);
       break;
     case CMD_DISPLAY_VOL_STEP_DOWN:

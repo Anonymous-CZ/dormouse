@@ -622,6 +622,7 @@ struct DisplayPageState {
   bool diagnose_ok = false;
   std::string diagnose_requests;
   int idle_ms = 0;
+  bool diagnose_pending = false;  // 已发起诊断、结果还没回来（页面显示「请勿操作」提示）
   std::string error;  // 最近一次失败原因（页面顶部展示；新一次操作开始时清空）
 
   // 本帧绘制产物：主音量滑块轨迹矩形（拖拽换算用）。与 plans_visible_ids 同一约定 ——
