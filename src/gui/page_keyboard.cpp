@@ -11,8 +11,10 @@
 //      跨帧保存的矩形会与画面错位）。
 //   2) 悬浮卡片只画在键盘卡片内边界之内（keyboard_heat_math::keycap_tip_place）：顶部两行
 //      保持向下翻转，绝不越过卡片顶边压住上方的图表区，也不越出内容裁剪区被切掉。
-//   3) 布局档位（104/87/60）只影响**画什么**：键宽单位按 keyboard_heat::layout_units 分摊，
-//      写死 22 会让 87/60 布局右侧留下大片空白；标题文案与档位同源（layout_title）。
+//   3) 布局档位（104/87/65%/60）只影响**画什么**：键宽单位按 keyboard_heat::layout_units 分摊，
+//      写死 22 会让 87/65/60 布局右侧留下大片空白；标题文案与档位同源（layout_title）。
+//      65% 档没有 F 行与编辑行、没有小键盘，右侧只有 3u 倒 T 方向键簇（簇顶贴主键区底部两行，
+//      几何取自 keyboard_heat::arrow_cluster_top_row，别在页面里另算一遍）。
 #include "gui/pages.h"
 
 #include <algorithm>
@@ -140,6 +142,25 @@ void draw_f_row(FrameContext& fc, float x, float y, float row_w,
   }
 }
 
+// 倒 T 方向键（3 单位宽：第一行中间 ↑、两侧空位；第二行 ← ↓ →）。
+// 104/87 的编辑簇与 65% 的独立方向键簇共用这一份 —— 两处各画一遍迟早会漂
+// （出现「65% 的方向键点不动 / 不亮」这种只在某一档才看得出的错）。
+void draw_arrow_cluster(FrameContext& fc, float x, float y, float w, float key_h, float key_gap,
+                        float row_step, const std::uint32_t* counts, float max_count,
+                        const keyboard_heat::TopKey& top) {
+  const float cell = w / 3.0f;
+  const auto& up = keyboard_heat::kArrowRow1[1].key;
+  const std::uint32_t up_c = keyboard_heat::key_count(up, counts);
+  const bool up_peak =
+      top.found && up_c > 0 && std::strcmp(keyboard_heat::display_name(up), top.full_name) == 0;
+  draw_keycap(fc, RectF(x + cell, y, cell - key_gap, key_h), up, up_c,
+              max_count > 0 ? up_c / max_count : 0.0f, up_peak);
+  const keyboard_heat::KeyDef arrow_row2[3] = {
+      keyboard_heat::kArrowRow2[0].key, keyboard_heat::kArrowRow2[1].key,
+      keyboard_heat::kArrowRow2[2].key};
+  draw_key_row(fc, x, y + row_step, w, arrow_row2, 3, key_h, key_gap, counts, max_count, top);
+}
+
 // 一条四档色阶图例（闲置 → 峰值），用四个实心小方块近似原始 CSS 渐变。
 void draw_legend(void* gfx, const Palette& p, float x, float y) {
   draw_text(gfx, "闲置 / 0", x, y, 5, p.text_tertiary, true, 18);
@@ -152,7 +173,7 @@ void draw_legend(void* gfx, const Palette& p, float x, float y) {
   draw_text(gfx, "极高频", sx + 4 * 22 + 6, y, 5, p.text_tertiary, true, 18);
 }
 
-// ── 分段选择器（三档布局 / 三档区间共用）──
+// ── 分段选择器（四档布局 / 四档区间共用）──
 // 一格一个命令；悬停下标由页面按 hover_id 换算（命中表里没有分段控件的 BtnState）。
 void draw_seg_row(FrameContext& fc, const RectF& rect, const std::vector<std::string>& items,
                   int selected, const std::vector<int>& slots) {
@@ -484,29 +505,39 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
   }
 
   // ── 键盘热力卡片（按布局档位裁剪键簇）──
-  // 小节标题行：标题在左，布局三档切换在右上（紧跟它影响的卡片）。
+  // 小节标题行：标题在左，布局四档切换在右上（紧跟它影响的卡片）。
   {
     char sub[128];
     std::snprintf(sub, sizeof(sub), "今日按键热力分布（%s）",
                   keyboard_heat::layout_title(layout));
     draw_text(gfx, sub, l_x, y + 8, 1, p.text_tertiary);
-    // 三档宽度按最长档名留够（draw_segmented 不截断文字，格子窄了会左右顶出选中框）。
-    constexpr float kSegW = 252.0f;
-    const RectF seg_rect(l_x + l_w - kSegW, y, kSegW, 30.0f);
-    draw_seg_row(fc, seg_rect,
-                 {keyboard_heat::layout_title(keyboard_heat::Layout::Full104),
-                  keyboard_heat::layout_title(keyboard_heat::Layout::Tkl87),
-                  keyboard_heat::layout_title(keyboard_heat::Layout::Compact60)},
-                 keyboard_heat::layout_index(layout),
-                 {kDataPageSlotLayout104, kDataPageSlotLayout87, kDataPageSlotLayout60});
+    // 段控顺序按键盘大小递减（104 → 87 → 65% → 60），由 keyboard_heat::kLayoutSegments 决定；
+    // 槽位号则跟落盘下标同序（104=0 / 87=1 / 60=2 / 65%=3），因此这里按下标显式取槽位。
+    std::vector<std::string> layout_items;
+    std::vector<int> layout_slots;
+    float longest = 0.0f;
+    for (const keyboard_heat::Layout l : keyboard_heat::kLayoutSegments) {
+      layout_items.emplace_back(keyboard_heat::layout_title(l));
+      layout_slots.push_back(kDataPageSlotLayout104 + keyboard_heat::layout_index(l));
+      longest = std::max(longest, measure_text(layout_items.back(), 0));
+    }
+    // 宽度按**最长档名**留够（draw_segmented 居中绘制且不截断，格子窄了文字会顶出选中框）。
+    const float seg_w =
+        (longest + 20.0f) * static_cast<float>(keyboard_heat::kLayoutSegmentCount);
+    const RectF seg_rect(l_x + l_w - seg_w, y, seg_w, 30.0f);
+    draw_seg_row(fc, seg_rect, layout_items, keyboard_heat::layout_segment_index(layout),
+                 layout_slots);
   }
   y += 40;
+  const bool show_f_row = keyboard_heat::shows_f_row(layout);
   const bool show_nav = keyboard_heat::shows_nav(layout);
   const bool show_numpad = keyboard_heat::shows_numpad(layout);
+  // 独立的 3u 方向键簇：只有 65% 档（104/87 的方向键画在编辑簇里，60 档没有方向键）。
+  const bool standalone_arrows = keyboard_heat::shows_arrows(layout) && !show_nav;
   constexpr float kInnerPad = 12.0f;
   constexpr float kClusterGap = 12.0f;
   constexpr float kKeyGap = 3.0f;
-  const int clusters = 1 + (show_nav ? 1 : 0) + (show_numpad ? 1 : 0);
+  const int clusters = keyboard_heat::layout_clusters(layout);
   const float avail = l_w - 2 * kInnerPad - static_cast<float>(clusters - 1) * kClusterGap;
   const float unit = avail / static_cast<float>(keyboard_heat::layout_units(layout));
   const float key_h = std::clamp(unit * 0.82f, 16.0f, 30.0f);
@@ -522,12 +553,17 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
   const float numpad_w = 4 * unit;
 
   const float top_y = y + kInnerPad;
-  // 主键区最高：F 行 + 段间距 + 5 行字母区。
-  const float main_cluster_h = row_step + kSectionGap + 5 * row_step;
-  const float nav_cluster_h = row_step + kSectionGap + 2 * row_step + kArrowDivider + 2 * row_step;
-  const float numpad_cluster_h = 5 * row_step;
+  // 主键区：F 行（65% 没有）+ 段间距 + 5 行字母区。65% 的主键区就是底盘高度（5 行）。
+  const float main_cluster_h =
+      (show_f_row ? row_step + kSectionGap : 0.0f) + 5 * row_step;
+  const float nav_cluster_h =
+      show_nav ? row_step + kSectionGap + 2 * row_step + kArrowDivider + 2 * row_step : 0.0f;
+  // 65% 的方向键簇只有方向键那两行的高度（簇顶贴主键区底部两行）。
+  const float arrow_cluster_h = standalone_arrows ? 2 * row_step : 0.0f;
+  const float numpad_cluster_h = show_numpad ? 5 * row_step : 0.0f;
   float cluster_h = main_cluster_h;
   if (show_nav) cluster_h = std::max(cluster_h, nav_cluster_h);
+  if (standalone_arrows) cluster_h = std::max(cluster_h, arrow_cluster_h);
   if (show_numpad) cluster_h = std::max(cluster_h, numpad_cluster_h);
   const float chassis_h = cluster_h + 2 * kInnerPad;
 
@@ -538,10 +574,13 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
   g_keycap_count = 0;  // 本帧键帽表从零开始
 
   // ── 主键区 ──
-  draw_f_row(fc, main_x, top_y, main_w, keyboard_heat::kMainFRow,
-             static_cast<int>(std::size(keyboard_heat::kMainFRow)), key_h, kKeyGap, counts,
-             max_count, top);
-  float ay = top_y + row_step + kSectionGap;
+  float ay = top_y;
+  if (show_f_row) {
+    draw_f_row(fc, main_x, top_y, main_w, keyboard_heat::kMainFRow,
+               static_cast<int>(std::size(keyboard_heat::kMainFRow)), key_h, kKeyGap, counts,
+               max_count, top);
+    ay += row_step + kSectionGap;
+  }
   draw_key_row(fc, main_x, ay, main_w, keyboard_heat::kNumRow, key_h, kKeyGap, counts,
                max_count, top);
   ay += row_step;
@@ -557,7 +596,7 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
   draw_key_row(fc, main_x, ay, main_w, keyboard_heat::kBottomRow, key_h, kKeyGap, counts,
                max_count, top);
 
-  // ── 编辑 / 方向键区（60 档整簇去掉）──
+  // ── 编辑 / 方向键区（60 档与 65% 整簇去掉；65% 的方向键另画成独立簇，见下）──
   if (show_nav) {
     float ny = top_y;
     draw_key_row(fc, nav_x, ny, nav_w, keyboard_heat::kNavSysRow, key_h, kKeyGap, counts,
@@ -569,19 +608,15 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
     draw_key_row(fc, nav_x, ny, nav_w, keyboard_heat::kNavEditRow2, key_h, kKeyGap, counts,
                  max_count, top);
     ny += row_step + kArrowDivider;
-    // 方向键：倒 T 型（第一行中间 ↑，两侧空位；第二行 ← ↓ →）。
-    const float cell = nav_w / 3.0f;
-    const auto& up = keyboard_heat::kArrowRow1[1].key;
-    const std::uint32_t up_c = keyboard_heat::key_count(up, counts);
-    const bool up_peak = top.found && up_c > 0 &&
-                         std::strcmp(keyboard_heat::display_name(up), top.full_name) == 0;
-    draw_keycap(fc, RectF(nav_x + cell, ny, cell - kKeyGap, key_h), up, up_c,
-                max_count > 0 ? up_c / max_count : 0.0f, up_peak);
-    const keyboard_heat::KeyDef arrow_row2[3] = {
-        keyboard_heat::kArrowRow2[0].key, keyboard_heat::kArrowRow2[1].key,
-        keyboard_heat::kArrowRow2[2].key};
-    draw_key_row(fc, nav_x, ny + row_step, nav_w, arrow_row2, 3, key_h, kKeyGap, counts,
-                 max_count, top);
+    draw_arrow_cluster(fc, nav_x, ny, nav_w, key_h, kKeyGap, row_step, counts, max_count, top);
+  }
+
+  // ── 65% 的独立方向键簇：簇顶与主键区底部两行对齐（几何取自 arrow_cluster_top_row）──
+  if (standalone_arrows) {
+    const float arrow_y = top_y + static_cast<float>(keyboard_heat::arrow_cluster_top_row(layout)) *
+                                      row_step;
+    draw_arrow_cluster(fc, nav_x, arrow_y, nav_w, key_h, kKeyGap, row_step, counts, max_count,
+                       top);
   }
 
   // ── 小键盘区（4 列 × 5 行网格，支持跨行跨列；87 / 60 档整簇去掉）──

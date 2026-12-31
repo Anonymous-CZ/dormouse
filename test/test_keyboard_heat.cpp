@@ -8,8 +8,11 @@
 //   3) 最高频键：遍历全键盘取最大合并计数（并列取先出现的）。若只数原始 VK 桶而不按 KeyDef
 //      合并，最高频键会算偏（例如把左 Shift 拆成两半各自落选）。
 //   4) 跨天清零判定：已记录日期与当前日期不同即应清零，首次（0）不清。不清则「今日」数据虚高。
-//   5) 布局档位（104 / 87 / 60）：键簇裁剪与键宽单位必须同源 —— 单位写死 22 会让 87/60 档
-//      右侧留大片空白，标题文案不同源会出现「写着 87 键 TKL、画面还是 104」。
+//   5) 布局档位（104 / 87 / 65% / 60）：键簇裁剪与键宽单位必须同源 —— 单位写死 22 会让
+//      87/65/60 档右侧留大片空白，标题文案不同源会出现「写着 87 键 TKL、画面还是 104」。
+//      另外两条同样只有看图才发现：**落盘下标 0/1/2 不可重排**（旧 config.toml 里的档位选择
+//      必须原样有效，新档只能追加为 3），以及**段控显示顺序**按大小递减 104 → 87 → 65% → 60
+//      （两套顺序不同源会让「点 65% 却跳到 60 档」）。
 //   6) 键帽悬浮卡片落位：默认下方、下方越界才上翻、顶部行必须保持向下（否则卡片越过键盘
 //      卡片顶边压住上方的图表区）、水平垂直都钳制在安全区内。这类越界只有鼠标停在特定键
 //      上才看得出，因此必须单测。
@@ -160,12 +163,33 @@ void test_layout_modes() {
   CHECK(shows_nav(Layout::Tkl87), "87 档保留编辑/方向键簇");
   CHECK(!shows_nav(Layout::Compact60), "60 档去掉编辑/方向键簇");
 
-  // 键宽单位必须随档位收缩：写死 22 会让 87/60 档右侧留大片空白。
+  // 65%（3.43.x）：无 F 行、无编辑行、无小键盘，右侧只有 3u 倒 T 方向键簇。
+  CHECK(!shows_numpad(Layout::Compact65), "65% 档不画小键盘簇");
+  CHECK(!shows_nav(Layout::Compact65), "65% 档没有编辑行簇（Ins/Home/PgUp 那两行）");
+  CHECK(shows_arrows(Layout::Compact65), "65% 档保留倒 T 方向键");
+  CHECK(!shows_arrows(Layout::Compact60), "60 档连方向键都没有");
+  CHECK(!shows_f_row(Layout::Compact65), "65% 档不画 F 行（最上一行就是数字行）");
+  CHECK(shows_f_row(Layout::Full104) && shows_f_row(Layout::Tkl87) &&
+            shows_f_row(Layout::Compact60),
+        "其余三档都画 F 行");
+  CHECK(main_rows(Layout::Compact65) == 5, "65% 主键区 5 行（数字行起）");
+  CHECK(main_rows(Layout::Full104) == 6, "104 主键区 6 行（F 行 + 5 行字母区）");
+  CHECK(arrow_cluster_top_row(Layout::Compact65) == 3,
+        "65% 方向键簇顶行对齐主键区底部两行（5 - 2 = 3）");
+  CHECK(arrow_cluster_top_row(Layout::Full104) == -1 && arrow_cluster_top_row(Layout::Tkl87) == -1,
+        "104/87 的方向键在编辑簇里，没有独立簇顶行");
+  CHECK(arrow_cluster_top_row(Layout::Compact60) == -1, "60 档没有方向键簇");
+
+  // 键宽单位必须随档位收缩：写死 22 会让 87/65/60 档右侧留大片空白。
   CHECK(layout_units(Layout::Full104) == 22, "104 档 22 个单位");
   CHECK(layout_units(Layout::Tkl87) == 18, "87 档 18 个单位（15 主键 + 3 编辑）");
+  CHECK(layout_units(Layout::Compact65) == 18, "65% 档 18 个单位（15 主键 + 3 方向键簇）");
   CHECK(layout_units(Layout::Compact60) == 15, "60 档 15 个单位（只有主键区）");
+  CHECK(layout_clusters(Layout::Full104) == 3 && layout_clusters(Layout::Tkl87) == 2 &&
+            layout_clusters(Layout::Compact65) == 2 && layout_clusters(Layout::Compact60) == 1,
+        "簇数 104=3 / 87=2 / 65%=2 / 60=1");
 
-  // 下标 ↔ 枚举（分段选择器与命令槽位按下标算），越界一律夹到 104。
+  // 下标 ↔ 枚举（落盘与命令槽位按下标算），越界一律夹到 104。
   CHECK(layout_index(Layout::Full104) == 0 && layout_index(Layout::Tkl87) == 1 &&
             layout_index(Layout::Compact60) == 2,
         "档位下标与命令槽位同序");
@@ -175,18 +199,46 @@ void test_layout_modes() {
   CHECK(layout_from_index(-1) == Layout::Full104 && layout_from_index(99) == Layout::Full104,
         "越界下标退 104");
 
+  // 新增档必须**追加在末尾**（下标 3）：0/1/2 的含义重排会让旧配置里的档位整体错位。
+  CHECK(layout_index(Layout::Compact65) == 3, "65% 追加为下标 3");
+  CHECK(layout_from_index(3) == Layout::Compact65, "下标 3 → 65%");
+
+  // 段控显示顺序：按键盘大小递减 104 → 87 → 65% → 60（与落盘下标不同序）。
+  CHECK(kLayoutSegmentCount == 4, "段控四档");
+  CHECK(layout_segment_index(Layout::Full104) == 0 && layout_segment_index(Layout::Tkl87) == 1 &&
+            layout_segment_index(Layout::Compact65) == 2 &&
+            layout_segment_index(Layout::Compact60) == 3,
+        "65% 插在 87 与 60 之间（段控顺序按大小递减）");
+  CHECK(layout_from_segment_index(2) == Layout::Compact65, "段控第 3 格是 65%");
+  CHECK(layout_from_segment_index(99) == Layout::Full104, "段控越界退 104");
+
   // 落盘键往返：缺键 / 手改坏值都退 104，绝不因一个坏字符串让整块键盘消失。
   CHECK(std::string(layout_key(Layout::Full104)) == "104", "104 落盘键");
   CHECK(std::string(layout_key(Layout::Tkl87)) == "87", "87 落盘键");
   CHECK(std::string(layout_key(Layout::Compact60)) == "60", "60 落盘键");
+  CHECK(std::string(layout_key(Layout::Compact65)) == "65", "65% 落盘键");
   CHECK(layout_from_key(layout_key(Layout::Tkl87)) == Layout::Tkl87, "87 往返一致");
+  CHECK(layout_from_key(layout_key(Layout::Compact65)) == Layout::Compact65, "65% 往返一致");
+  CHECK(layout_from_key("3") == Layout::Compact65, "下标写法 3 也认成 65%");
+  CHECK(layout_from_key("104") == Layout::Full104 && layout_from_key("87") == Layout::Tkl87 &&
+            layout_from_key("60") == Layout::Compact60,
+        "旧配置三档的含义不变");
   CHECK(layout_from_key("") == Layout::Full104, "缺键退 104");
   CHECK(layout_from_key("999") == Layout::Full104, "坏值退 104");
 
   // 标题文案与档位同源（「写着 87、画的是 104」这种错不允许存在）。
   CHECK(std::string(layout_title(Layout::Full104)) == "104 全键盘", "104 档标题");
   CHECK(std::string(layout_title(Layout::Tkl87)) == "87 键 TKL", "87 档标题");
+  CHECK(std::string(layout_title(Layout::Compact65)) == "65% 布局", "65% 档标题");
   CHECK(std::string(layout_title(Layout::Compact60)) == "60 键主键区", "60 档标题");
+}
+
+void test_hour_slot() {
+  // 小时槽下标：今日档折线的 24 个点，以及钩子回调写小时桶时的下标。
+  CHECK(kHourCount == 24, "一天 24 个小时槽");
+  CHECK(hour_slot(0) == 0 && hour_slot(12) == 12 && hour_slot(23) == 23, "合法小时原样返回");
+  CHECK(hour_slot(-1) == 0 && hour_slot(-99) == 0, "负小时夹到 0（不写坏数组）");
+  CHECK(hour_slot(24) == 23 && hour_slot(99) == 23, "越界小时夹到 23");
 }
 
 void test_keycap_tip_place() {
@@ -255,6 +307,7 @@ int main() {
   test_top_key();
   test_day_rollover();
   test_layout_modes();
+  test_hour_slot();
   test_keycap_tip_place();
   if (g_fail == 0) {
     std::printf("\nALL PASS\n");

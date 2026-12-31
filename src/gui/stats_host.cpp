@@ -94,6 +94,9 @@ bool merge_live() {
   stats_daily::DayStat d;
   d.day = today;
   d.keys = kbd.total;
+  // 分小时计数（3.43.x）：与 keys 同一套「绝对值合并」—— 基数已由 restore_day 写回计数模块，
+  // 这里取的是「今日到目前为止」的累计值，因此不会重复累计也不会丢。
+  d.hourly = kbd.hourly;
   d.left_clicks = ms.left_clicks;
   d.right_clicks = ms.right_clicks;
   d.middle_clicks = ms.middle_clicks;
@@ -102,10 +105,11 @@ bool merge_live() {
   d.scrolls = ms.scrolls;
   d.mouse_px = ms.distance_px;
   const stats_daily::DayStat* cur = stats_daily::find(g_store, today);
-  if (cur == nullptr || cur->keys != d.keys || cur->left_clicks != d.left_clicks ||
-      cur->right_clicks != d.right_clicks || cur->middle_clicks != d.middle_clicks ||
-      cur->x1_clicks != d.x1_clicks || cur->x2_clicks != d.x2_clicks ||
-      cur->scrolls != d.scrolls || cur->mouse_px != d.mouse_px) {
+  if (cur == nullptr || cur->keys != d.keys || cur->hourly != d.hourly ||
+      cur->left_clicks != d.left_clicks || cur->right_clicks != d.right_clicks ||
+      cur->middle_clicks != d.middle_clicks || cur->x1_clicks != d.x1_clicks ||
+      cur->x2_clicks != d.x2_clicks || cur->scrolls != d.scrolls ||
+      cur->mouse_px != d.mouse_px) {
     changed = true;
   }
   stats_daily::upsert(g_store, d);
@@ -133,9 +137,11 @@ void init() {
   if (today == nullptr) return;
 
   // 恢复今天的基数：重启后今日按键 / 点击 / 轨迹接着上次累加（需求第 6 条）。
+  // 分小时计数（3.43.x）一并恢复 —— 否则重启后今日档折线会从 0 重来（或者更糟：把
+  // 上一次会话的小时数据当成今天全部覆盖掉）。
   std::array<std::uint32_t, keyboard_heat::kVkCount> counts{};
   if (g_store.today_keymap_day == g_tracked_day) counts = g_store.today_keymap;
-  keyboard_count::restore_day(g_tracked_day, counts, today->keys);
+  keyboard_count::restore_day(g_tracked_day, counts, today->keys, today->hourly);
   // 点击细分（左 / 右 / 中 / 侧键1 / 侧键2 + 滚轮）逐键恢复：漏一个就会出现
   // 「重启后中键次数归零、总点击却还在」这种自相矛盾的浮卡。
   mouse_count::Snapshot saved;

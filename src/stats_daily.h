@@ -11,11 +11,14 @@
 //   2) 区间聚合（近 7 天逐日 / 本月 1 日至今逐日 / 本年 1 月至今按月聚合）：漏掉的日期必须
 //      补 0 点而不是跳过 —— 跳过会让折线把两天连成一条斜线，看起来像「那天也在打」。
 //   3) 日均 / 峰值：日均的分母是**区间覆盖的自然天数**（本月 = 已过天数、本年 = 年内已过天数），
-//      不是「有数据的天数」，否则刚装上的机器会显示一个虚高的日均。
+//      不是「有数据的天数」，否则刚装上的机器会显示一个虚高的日均。**今日档是小时粒度**：
+//      24 个小时点只覆盖 1 天（日均 = 区间总计），峰值 = 最忙的那个小时 —— 语义差异写在
+//      summarize 的头注释里。
 //   4) 像素 → 米：照搬 Tools3000 的口径 px * 0.0254 / 96（1 英寸 = 0.0254 m、96 DPI 逻辑像素），
 //      不要在这里改成按真实 DPI 换算 —— 那是每个显示器一套值，跨屏拖动的轨迹没法归一。
 //   5) JSON 往返：字段缺失 / 类型不符 / 乱码一律回退默认值，**绝不抛异常**（恢复路径抛异常
-//      等于程序起不来，代价远大于丢一天的历史）。
+//      等于程序起不来，代价远大于丢一天的历史）。今日档依赖的分小时计数（hourly）也走同一套
+//      规则：旧文件缺这个键就按全 0（今日档画一条平的 0 线，点数仍是 24 个）。
 #pragma once
 
 #include <algorithm>
@@ -47,6 +50,10 @@ struct DayStat {
   std::uint64_t x2_clicks = 0;      // 当日鼠标侧键2（XBUTTON2）点击数
   std::uint64_t scrolls = 0;        // 当日滚轮事件数（不区分上 / 下，不进 clicks()）
   double mouse_px = 0.0;            // 当日鼠标轨迹累计像素
+  // 当日各小时按键数（3.43.x 今日档折线）：下标 = 本地小时 0..23。
+  // 只有「今天」有意义（历史天不累计小时），旧文件缺这个键时按全 0 —— 今日档因此画一条平的
+  // 0 线，点数仍是恒定的 24 个（缺数据也不能让 X 轴宽度随时间跳）。
+  std::array<std::uint32_t, keyboard_heat::kHourCount> hourly{};
 
   std::uint64_t clicks() const {
     return left_clicks + right_clicks + middle_clicks + x1_clicks + x2_clicks;
@@ -171,6 +178,8 @@ inline void drop_keymap_unless(Store& s, int keep_day) {
 
 // ───────────────────────── JSON ─────────────────────────
 
+// 落盘格式版本。3.43.x 新增的 hourly 是**可选字段**（缺键按全 0、全 0 时不写），旧文件与新
+// 读端互相都吃得下，因此版本号不动 —— 升版本号只留给真正不兼容的结构变化。
 inline constexpr int kSchemaVersion = 1;
 
 inline nlohmann::json to_json(const Store& s) {
@@ -188,6 +197,20 @@ inline nlohmann::json to_json(const Store& s) {
     item["x2Clicks"] = d.x2_clicks;
     item["scrolls"] = d.scrolls;
     item["mousePx"] = d.mouse_px;
+    // 分小时计数只有今天有意义（历史天不累计小时），全 0 时不写这个键：一天 24 个数，攒一年
+    // 历史就是上万个数，白占文件。缺键读回来就是全 0，今日档照样画 24 个 0 点。
+    bool any_hour = false;
+    for (const std::uint32_t h : d.hourly) {
+      if (h != 0) {
+        any_hour = true;
+        break;
+      }
+    }
+    if (any_hour) {
+      nlohmann::json hs = nlohmann::json::array();
+      for (const std::uint32_t h : d.hourly) hs.push_back(h);
+      item["hourly"] = hs;
+    }
     // 只有今天的 VK 分布写盘：历史天的分布没人看，留着只会让文件一直长。
     if (d.day == s.today_keymap_day) {
       nlohmann::json km = nlohmann::json::object();
@@ -254,6 +277,14 @@ inline Store from_json(const nlohmann::json& j) {
     d.x2_clicks = json_u64(item, "x2Clicks");
     d.scrolls = json_u64(item, "scrolls");
     d.mouse_px = json_double(item, "mousePx");
+    // 分小时计数（3.43.x）：缺键 / 不是数组一律按全 0（老文件照样读得进来）；数组短于 24 只填
+    // 前几个、坏元素按 0 —— 与其它字段同一套「坏值容忍、绝不抛异常」风格。
+    if (item.contains("hourly") && item.at("hourly").is_array()) {
+      const auto& hs = item.at("hourly");
+      for (std::size_t h = 0; h < d.hourly.size() && h < hs.size(); ++h) {
+        d.hourly[h] = static_cast<std::uint32_t>(json_any_u64(hs.at(h)));
+      }
+    }
     upsert(s, d);
 
     if (item.contains("keyMap") && item.at("keyMap").is_object()) {
@@ -287,12 +318,15 @@ inline Range range_from_index(int index) {
   return Range::Week;  // 1 与越界都退近 7 天（默认档）；
 }
 
-// 图表上的一点。日粒度一天一点；月粒度（本年档）一个月一点。
+// 图表上的一点。日粒度一天一点；月粒度（本年档）一个月一点；小时粒度（今日档）一小时一点。
 struct Point {
-  int day = 0;             // 日粒度 = 该天；月粒度 = 该月 1 日
-  std::string label;       // 轴标签（"01/02" / "1/2" / "3月"）
+  int day = 0;             // 日粒度 = 该天；月粒度 = 该月 1 日；小时粒度 = 今天
+  std::string label;       // 轴标签（"01/02" / "1/2" / "3月" / "9时"）
   std::uint64_t keys = 0;
   int days_span = 1;       // 该点覆盖的自然天数（月粒度 = 该月已过天数）
+  // 小时粒度（今日档）时 = 0..23，日 / 月粒度 = -1。summarize 靠它决定「日均的分母是 1 天」：
+  // 24 个小时点不是 24 天，按点数累加会把今天的平均值除成 1/24。
+  int hour = -1;
 };
 
 inline std::string two_digits(int v) {
@@ -310,14 +344,22 @@ inline std::vector<Point> build_series(const Store& s, Range range, int today) {
   const int d = day_of_month(today);
 
   if (range == Range::Today) {
-    // 今日档：单点序列，图上只有今天一个点（日均/峰值与总计同值）。
-    Point pt;
-    pt.day = today;
-    pt.label = two_digits(m) + "/" + two_digits(d);
+    // 今日档：按小时的 24 点序列（3.43.x）。原先只有一个点，看不出当天什么时候在打字。
+    // 未来小时天然是 0（计数还没发生），照样画出来 —— 恒 24 点让 X 轴宽度不随时间跳动。
+    // 标签用「0」..「23」而不是「0时」..「23时」：x_tick_indices 会保留倒数第二个刻度（22），
+    // 它与被右缘钳制的 23 只隔约 31px，「N时」两个字宽正好撞上去（实测 800px 绘图区下糊成
+    // 「22时时」），两位纯数字放得下。
+    // 语义差异见 summarize：这里的「峰值」是**最忙的那个小时**，不是最多的一天。
     const DayStat* st = find(s, today);
-    pt.keys = st ? st->keys : 0;
-    pt.days_span = 1;
-    pts.push_back(pt);
+    for (int h = 0; h < keyboard_heat::kHourCount; ++h) {
+      Point pt;
+      pt.day = today;
+      pt.hour = h;
+      pt.label = std::to_string(h);
+      pt.keys = st ? st->hourly[static_cast<std::size_t>(h)] : 0;
+      pt.days_span = 1;
+      pts.push_back(pt);
+    }
     return pts;
   }
 
@@ -372,9 +414,17 @@ struct Summary {
   std::string peak_label;
 };
 
+// 汇总（区间总计 / 日均 / 峰值）。两处语义差异必须记牢，否则今日档的 KPI 会看起来自相矛盾：
+//   · 日均的分母是**区间覆盖的自然天数**：日 / 月粒度按点的 days_span 累加（月粒度点带已过
+//     天数），而**小时粒度的今日档整条序列只覆盖今天 1 天**（24 个小时点不是 24 天）——
+//     于是今日档的日均恒等于区间总计，与近 7 天 / 本月 / 本年不同；
+//   · 峰值是「最大的那个点」：日粒度 = 最多的一天，月粒度 = 最多的一个月，
+//     **今日档 = 最忙的那个小时**（字段名仍是 peak_keys / peak_label，含义随粒度变）。
 inline Summary summarize(const std::vector<Point>& pts) {
   Summary out;
   if (pts.empty()) return out;
+  // 一条序列的粒度是统一的（build_series 按档位生成），取第一个点判定即可。
+  const bool hourly = pts.front().hour >= 0;
   std::uint64_t total = 0;
   std::int64_t total_days = 0;
   out.peak_label = pts.front().label;
@@ -386,6 +436,7 @@ inline Summary summarize(const std::vector<Point>& pts) {
       out.peak_label = pt.label;
     }
   }
+  if (hourly) total_days = 1;  // 小时粒度：整条序列只覆盖今天这一天
   out.total_keys = total;
   out.daily_avg = total_days > 0
                       ? (total + static_cast<std::uint64_t>(total_days) / 2) /

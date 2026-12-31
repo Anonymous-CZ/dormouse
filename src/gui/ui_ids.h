@@ -1140,26 +1140,32 @@ inline int toolbar_slot_of(int id) { return (id - kToolbarCmdBase) % kToolbarCmd
 // ───────────────────────── 数据页命令段（3.43.0）─────────────────────────
 //
 // 分两段（都落在 22000 附近，其余段最大到 35000 的工具栏、20000/21000 的显示行段，不重叠）：
-//   · kDataPageCmdBase 起 9 个固定槽位：三档布局、三档区间、刷新、重置今日、
+//   · kDataPageCmdBase 起 11 个固定槽位：四档布局、四档区间、刷新、重置今日、
 //     「今日鼠标点击」KPI 卡片（悬浮细分浮卡的锚点，点击不做任何事）；
 //   · kDataKeyCmdBase 起 128 个槽位：**每个键帽一个命中目标**（悬浮提示用，点击不做任何事）。
 //     键帽必须进命中表，否则「鼠标停在键帽上」无从判定 —— 页面拿不到光标坐标（绘制帧不做
 //     系统调用），hover 只能来自命中表。
 // 键帽槽位注册后点上去会派发命令，因此 on_data_command 必须认下这一整段（什么都不做），
 // 否则会落到计划中心的兜底分支。
+//
+// 布局槽位（0..3）与 keyboard_heat::Layout 的**落盘下标同序**：104 = 0、87 = 1、60 = 2、
+// 65% = 3（新增档追加在末尾，0/1/2 的含义不可重排 —— 用户 config.toml 里已经存着档位）。
+// 分段选择器里四格的**显示顺序**是 104 / 87 / 65% / 60（按大小递减），与槽位号不同序，
+// 页面按下标数组显式传槽位（见 page_keyboard.cpp）。
 constexpr int kDataPageCmdBase = 22000;
 constexpr int kDataPageSlotLayout104 = 0;
 constexpr int kDataPageSlotLayout87 = 1;
 constexpr int kDataPageSlotLayout60 = 2;
-constexpr int kDataPageSlotRangeToday = 3;
-constexpr int kDataPageSlotRangeWeek = 4;
-constexpr int kDataPageSlotRangeMonth = 5;
-constexpr int kDataPageSlotRangeYear = 6;
-constexpr int kDataPageSlotRefresh = 7;
-constexpr int kDataPageSlotResetToday = 8;
+constexpr int kDataPageSlotLayout65 = 3;
+constexpr int kDataPageSlotRangeToday = 4;
+constexpr int kDataPageSlotRangeWeek = 5;
+constexpr int kDataPageSlotRangeMonth = 6;
+constexpr int kDataPageSlotRangeYear = 7;
+constexpr int kDataPageSlotRefresh = 8;
+constexpr int kDataPageSlotResetToday = 9;
 // 「今日鼠标点击」KPI 卡：只用于悬浮细分浮卡（各按键名 + 次数），点击无动作。
-constexpr int kDataPageSlotClicksCard = 9;
-constexpr int kDataPageSlotCount = 10;
+constexpr int kDataPageSlotClicksCard = 10;
+constexpr int kDataPageSlotCount = 11;
 
 constexpr int kDataKeyCmdBase = 22100;
 // 104 键布局最多 104 个键帽（含 gap 占位不注册），留到 128 足够。

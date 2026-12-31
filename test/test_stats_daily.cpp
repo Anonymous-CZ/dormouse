@@ -11,6 +11,11 @@
 //      会让同一个轨迹在不同显示器上得到不同米数）；点击总数只含五个按键、滚轮不进总数。
 //   5) JSON 往返：字段不丢、缺字段按 0、乱码 / 非法日期不抛异常（恢复路径抛异常 = 程序
 //      起不来，代价远大于丢一天历史）。
+//   6) 今日档的小时序列（3.43.x）：恒 24 个点（0 时..23 时，未来小时是 0 点而不是缺点）、
+//      日均分母是 1 天（24 个小时点不是 24 天）、峰值取最大小时。点数或分母算错的表现是
+//      「今日档的日均只有真实值的 1/24」「X 轴宽度随时间跳」—— 只在今日档才看得见。
+//   7) 分小时计数的落盘（hourly）：旧文件缺这个键按全 0（今日档画平的 0 线，不是崩掉或
+//      丢点），数组坏值 / 短数组 / 非数组一律容忍。
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -117,23 +122,51 @@ void test_series_today() {
   DayStat st;
   st.day = 20250307;
   st.keys = 208;
+  st.hourly[9] = 120;   // 上午的一波
+  st.hourly[14] = 88;   // 下午的一波
   upsert(s, st);
 
   const std::vector<Point> pts = build_series(s, Range::Today, 20250307);
-  CHECK(pts.size() == 1, "今日档只有今天一个点");
-  CHECK(pts[0].day == 20250307, "今日档点的日期就是今天");
-  CHECK(pts[0].keys == 208, "今日档点的按键数取当日记录");
-  CHECK(pts[0].days_span == 1, "今日档覆盖 1 天");
-  CHECK(pts[0].label == "03/07", "今日档标签与日粒度格式一致");
+  CHECK(pts.size() == 24, "今日档恒为 24 个点（0 时..23 时）");
+  CHECK(pts.front().hour == 0 && pts.back().hour == 23, "点的 hour 依次是 0..23");
+  CHECK(pts[9].keys == 120 && pts[14].keys == 88, "各小时点取对应小时计数");
+  CHECK(pts[0].keys == 0 && pts[23].keys == 0, "没按键的小时（含未来小时）是 0 点");
+  // 标签用纯数字（「N时」在 800px 绘图区下，倒数第二个刻度会与右缘钳制的 23 撞在一起）。
+  CHECK(pts[9].label == "9", "小时标签是纯数字");
+  CHECK(pts[0].label == "0" && pts[23].label == "23", "首尾小时标签");
+  CHECK(pts[9].day == 20250307, "小时点的日期仍是今天");
+  CHECK(pts[9].days_span == 1, "小时点也标 1 天（日均分母另按小时粒度整体算 1 天）");
 
+  // 汇总语义（与日粒度不同）：总计 = 全天合计、日均 = 合计（只覆盖 1 天）、峰值 = 最大小时。
   const Summary sum = summarize(pts);
-  CHECK(sum.total_keys == 208, "今日档区间总计 = 当日按键数");
-  CHECK(sum.daily_avg == 208, "今日档日均与总计同值（只覆盖 1 天）");
-  CHECK(sum.peak_keys == 208, "今日档峰值与总计同值");
+  CHECK(sum.total_keys == 208, "今日档区间总计 = 全天合计");
+  CHECK(sum.daily_avg == 208, "今日档日均 = 合计（24 个小时点只覆盖 1 天）");
+  CHECK(sum.peak_keys == 120, "今日档峰值 = 最大小时（不是最大天）");
+  CHECK(sum.peak_label == "9", "峰值标签跟着峰值小时走");
 
-  // 无当日记录：画一个 0 点，不崩也不缺轴。
+  // 跨小时的数据要能分开落在各自的小时上（两个小时的合计 = 当日总数）。
+  CHECK(pts[9].keys + pts[14].keys == st.keys, "跨小时数据合计与当日总数一致");
+
+  // 无当日记录：仍画 24 个 0 点（X 轴宽度恒定，不随时间跳）。
   const std::vector<Point> empty = build_series(s, Range::Today, 20250308);
-  CHECK(empty.size() == 1 && empty[0].keys == 0, "今日无记录时画 0 点");
+  CHECK(empty.size() == 24, "今日无记录时也画 24 个点");
+  bool all_zero = true;
+  for (const auto& pt : empty) {
+    if (pt.keys != 0) all_zero = false;
+  }
+  CHECK(all_zero, "今日无记录时 24 点全 0");
+
+  // 旧文件（今天那条没有 hourly）：小时序列回退全 0，点数照旧 24 个。
+  Store legacy;
+  DayStat only_keys;
+  only_keys.day = 20250307;
+  only_keys.keys = 300;  // 总数有，分布没有
+  upsert(legacy, only_keys);
+  const std::vector<Point> no_hour = build_series(legacy, Range::Today, 20250307);
+  CHECK(no_hour.size() == 24, "缺 hourly 时仍画 24 个点");
+  std::uint64_t sum_hours = 0;
+  for (const auto& pt : no_hour) sum_hours += pt.keys;
+  CHECK(sum_hours == 0, "缺 hourly 时小时序列全 0（不拿当日总数编分布）");
 }
 
 void test_summarize() {
@@ -218,6 +251,9 @@ void test_json_roundtrip() {
   d.x2_clicks = 3;
   d.scrolls = 7;
   d.mouse_px = 4200.5;
+  d.hourly[0] = 5;
+  d.hourly[9] = 120;
+  d.hourly[23] = 7;
   upsert(s, d);
   s.today_keymap_day = 20250307;
   s.today_keymap[65] = 9;  // 'A'
@@ -231,6 +267,10 @@ void test_json_roundtrip() {
   CHECK(back.days[0].x1_clicks == 1 && back.days[0].x2_clicks == 3, "两个侧键往返不变");
   CHECK(back.days[0].scrolls == 7, "滚轮往返不变");
   CHECK(std::abs(back.days[0].mouse_px - 4200.5) < 1e-9, "轨迹像素往返不变");
+  CHECK(back.days[0].hourly[0] == 5 && back.days[0].hourly[9] == 120 &&
+            back.days[0].hourly[23] == 7,
+        "分小时计数往返不变（含首尾小时）");
+  CHECK(back.days[0].hourly[12] == 0, "没数据的小时往返仍是 0");
   CHECK(back.today_keymap_day == 20250307 && back.today_keymap[65] == 9, "今日 VK 分布往返不变");
   CHECK(total_keys(back) == 1234, "历史总按键数往返不变");
 
@@ -241,6 +281,13 @@ void test_json_roundtrip() {
   CHECK(old.days.size() == 1, "老文件照样读得进来");
   CHECK(old.days[0].middle_clicks == 0 && old.days[0].x2_clicks == 0, "缺字段按 0");
   CHECK(old.days[0].clicks() == 5, "老文件的点击总数不变");
+  // 缺 hourly（3.43.0 及更早的文件）：按全 0，绝不整条丢掉或抛异常。
+  bool hours_zero = true;
+  for (const std::uint32_t h : old.days[0].hourly) {
+    if (h != 0) hours_zero = false;
+  }
+  CHECK(hours_zero, "老文件缺 hourly → 24 个槽全 0");
+  CHECK(old.days[0].keys == 5, "老文件的按键总数不受 hourly 缺失影响");
 }
 
 void test_json_bad_input() {
@@ -256,6 +303,26 @@ void test_json_bad_input() {
   CHECK(bad_day.days.size() == 1, "非法日期整条跳过，坏字段按 0");
   CHECK(bad_day.days[0].day == 20250101, "留下的是那条合法日期");
   CHECK(bad_day.days[0].left_clicks == 0, "类型不符的字段按 0");
+
+  // hourly 的坏值容忍：不是数组 → 全 0；短数组只填前面；非数字元素按 0。都不抛异常。
+  const Store hourly_not_array = from_json(nlohmann::json::parse(
+      R"({"days":[{"day":20250101,"keys":2,"hourly":"oops"}]})"));
+  CHECK(hourly_not_array.days.size() == 1, "hourly 不是数组时当天条目仍保留");
+  CHECK(hourly_not_array.days[0].hourly[0] == 0, "hourly 不是数组 → 全 0");
+
+  const Store hourly_short = from_json(nlohmann::json::parse(
+      R"({"days":[{"day":20250101,"keys":2,"hourly":[3,4]}]})"));
+  CHECK(hourly_short.days[0].hourly[0] == 3 && hourly_short.days[0].hourly[1] == 4,
+        "短数组按位填入已有的小时");
+  CHECK(hourly_short.days[0].hourly[2] == 0 && hourly_short.days[0].hourly[23] == 0,
+        "短数组没覆盖到的小时按 0");
+
+  const Store hourly_bad_elem = from_json(nlohmann::json::parse(
+      R"({"days":[{"day":20250101,"keys":2,"hourly":[1,"x",-5,2.9]}]})"));
+  CHECK(hourly_bad_elem.days[0].hourly[0] == 1, "正常元素照常读入");
+  CHECK(hourly_bad_elem.days[0].hourly[1] == 0, "非数字元素按 0");
+  CHECK(hourly_bad_elem.days[0].hourly[2] == 0, "负数按 0（不做负计数）");
+  CHECK(hourly_bad_elem.days[0].hourly[3] == 2, "浮点按整数部分读入");
 }
 
 void test_upsert_and_helpers() {

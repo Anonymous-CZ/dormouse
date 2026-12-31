@@ -9,9 +9,13 @@
 //   3) 最高频键：遍历全键盘所有键位取最大合并计数（并列取先出现的，与移植源的严格大于语义一致）。
 //     只统计「当前布局里有的键」而不是原始 vk 桶，否则会出现「最高频键名字是空的」。
 //   4) 跨天清零判定：记录数据所属的本地日期（YYYYMMDD），与当前日期不同即应清零；首次（0）不清。
-//   5) 布局档位裁剪：104 / 87（TKL）/ 60 三档决定画不画小键盘簇与编辑方向键簇，以及可用键宽单位。
-//      写死「22 个单位」会让 87/60 布局在右侧留下大片空白；档位与标题文案不同源则会出现
-//      「标题写着 87 键 TKL、画面还是 104」。
+//      小时槽下标（hour_slot）也在这里：分小时计数的越界值必须夹到 0..23，否则会写坏数组。
+//   5) 布局档位裁剪：104 / 87（TKL）/ 65% / 60 四档决定画不画 F 行、编辑方向键簇、小键盘簇，
+//      以及可用键宽单位。写死「22 个单位」会让 87/65/60 布局在右侧留下大片空白；档位与标题
+//      文案不同源则会出现「标题写着 87 键 TKL、画面还是 104」。
+//      落盘下标（0/1/2/3）与段控显示顺序（104 → 87 → 65% → 60）**不同序**，两套换算都收在
+//      第 5 节：落盘下标不可重排（旧 config.toml 的 "104"/"87"/"60" 必须原样有效），段控按
+//      键盘大小递减排列。
 //   6) 键帽悬浮卡片落位：默认在键帽下方，下方放不下才翻上去，顶部行必须保持向下（否则卡片
 //      越过键盘卡片顶边压住上方的图表区）。这类越界只有鼠标停在特定键上才看得出，必须单测。
 //
@@ -24,6 +28,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <iterator>
 #include <string>
 
 namespace keyboard_heat {
@@ -314,46 +319,91 @@ inline bool should_clear_for_new_day(int stored_day, int current_day) {
   return stored_day != 0 && stored_day != current_day;
 }
 
-// ───────────────────────── 5. 布局档位（104 / 87 / 60）─────────────────────────
+// 一天的小时槽数（今日档折线的 24 个点，下标 = 本地小时 0..23）。
+constexpr int kHourCount = 24;
+
+// 小时槽下标：把「本地小时」夹到 0..23。GetLocalTime 的 wHour 本来就在范围内，
+// 但恢复 / 解析路径上的值可能是手改坏值，越界必须落到合法槽位而不是写坏数组。
+inline int hour_slot(int hour) {
+  if (hour < 0) return 0;
+  if (hour >= kHourCount) return kHourCount - 1;
+  return hour;
+}
+
+// ───────────────────────── 5. 布局档位（104 / 87 / 65% / 60）─────────────────────────
 //
 // 与 Tools3000/ui/src/components/KeyboardHeatmap.tsx 的 layoutMode 同义（那里是
 // `layoutMode !== '60'` 才画编辑/方向键簇、`layoutMode === '104'` 才画小键盘簇）。
 // 裁剪只影响**画什么**，不影响计数与最高频键：键盘钩子收的是 VK 桶，与布局无关。
-enum class Layout { Full104 = 0, Tkl87 = 1, Compact60 = 2 };
+//
+// 枚举值就是**落盘下标 / 命令槽位下标**：0/1/2 的含义不可重排（用户 config.toml 里已经存着
+// "104"/"87"/"60"，档位选择必须原样有效），新增档一律追加在末尾 —— 65% 是 3。
+// 分段选择器的**显示顺序**按键盘大小递减（104 → 87 → 65% → 60），与落盘下标不同序：
+// 两套换算都收在本节（layout_index / layout_segment_index），页面与命令分发共用同一份。
+enum class Layout { Full104 = 0, Tkl87 = 1, Compact60 = 2, Compact65 = 3 };
 
+// F 行（Esc + F1..F12）：65% 配列没有 F 行，主键区最上面一行就是数字行。
+inline bool shows_f_row(Layout l) { return l != Layout::Compact65; }
 // 小键盘簇（4 单位宽）只在 104 档出现。
 inline bool shows_numpad(Layout l) { return l == Layout::Full104; }
-// 编辑 / 方向键簇（3 单位宽）在 104 与 87 档都出现，60 档去掉。
-inline bool shows_nav(Layout l) { return l != Layout::Compact60; }
+// 编辑 / 方向键整簇（3 单位宽：PrtScr 行 + Ins/Home/PgUp + Del/End/PgDn + 倒 T 方向键）
+// 在 104 与 87 档出现；65% 与 60 档都没有编辑行（65% 只留方向键，见 shows_arrows）。
+inline bool shows_nav(Layout l) { return l == Layout::Full104 || l == Layout::Tkl87; }
+// 倒 T 方向键：104/87 画在编辑簇里，65% 画成独立的 3u 簇，60 档没有。
+inline bool shows_arrows(Layout l) { return l != Layout::Compact60; }
 
-// 该档一共多少「标准键宽单位」（主键区 15 + 编辑/方向 3 + 小键盘 4）。
-// 页面按它分摊可用宽度：写死 22 会让 87/60 布局右侧留下大片空白。
-inline int layout_units(Layout l) {
-  return 15 + (shows_nav(l) ? 3 : 0) + (shows_numpad(l) ? 4 : 0);
+// 主键区行数（含 F 行）：104/87/60 是 F 行 + 5 行字母区，65% 只有 5 行（数字行起）。
+inline int main_rows(Layout l) { return shows_f_row(l) ? 6 : 5; }
+
+// 65% 的方向键簇几何：簇顶与主键区**底部两行**对齐，即簇内只有方向键那两行的高度。
+// 返回簇顶相对主键区顶行的行步进数；其它档的方向键在编辑簇里，没有独立簇，返回 -1。
+//
+// 取舍（不做真实 65% 的 1u 挤压箭头）：真 65% 配列把 ↑↓←→ 挤在主键区最右一列 1u 宽里（与
+// Shift / Enter 同一行），要照搬就得给主键区做不等宽行。这里复用现有的 3u 方向键行数据、
+// 只把它贴到底部两行 —— 1u 宽的箭头键帽在 800px 宽度下标签会糊成一团，「方向键在哪」这个
+// 信息反而不如现在的对齐方式清楚。
+inline int arrow_cluster_top_row(Layout l) {
+  if (l != Layout::Compact65) return -1;
+  return main_rows(l) - 2;
 }
 
-// 档位下标（0/1/2）↔ 枚举。分段选择器与命令槽位都按下标算，越界一律夹到合法档。
+// 该档一共多少「标准键宽单位」：主键区 15 + 右侧 3 单位簇（编辑簇或 65% 的方向键簇）+ 小键盘 4。
+// 页面按它分摊可用宽度：写死 22 会让 87/65/60 布局右侧留下大片空白。
+inline int layout_units(Layout l) {
+  return 15 + (shows_arrows(l) ? 3 : 0) + (shows_numpad(l) ? 4 : 0);
+}
+
+// 横向簇数（页面按它分摊簇间距）：104 = 3，87 = 2，65% = 2（主键区 + 方向键簇），60 = 1。
+inline int layout_clusters(Layout l) {
+  return 1 + (shows_arrows(l) ? 1 : 0) + (shows_numpad(l) ? 1 : 0);
+}
+
+// 档位下标（0/1/2/3）↔ 枚举。**这是落盘与命令槽位的下标空间**，越界一律夹到 104。
 inline int layout_index(Layout l) { return static_cast<int>(l); }
 inline Layout layout_from_index(int index) {
   if (index == static_cast<int>(Layout::Tkl87)) return Layout::Tkl87;
   if (index == static_cast<int>(Layout::Compact60)) return Layout::Compact60;
+  if (index == static_cast<int>(Layout::Compact65)) return Layout::Compact65;
   return Layout::Full104;
 }
 
-// 落盘用的键（config.toml 的 keyboardLayout）。
+// 落盘用的键（config.toml 的 keyboardLayout）：沿用设备名，65% 写 "65"。
 inline const char* layout_key(Layout l) {
   switch (l) {
     case Layout::Tkl87: return "87";
     case Layout::Compact60: return "60";
+    case Layout::Compact65: return "65";
     default: return "104";
   }
 }
 
 // 读盘：认不出的值（手改坏值 / 缺键）一律退 104 —— 默认档与首次启动一致，
-// 绝不因一个坏字符串让整块键盘消失。
+// 绝不因一个坏字符串让整块键盘消失。65% 同时认 "65"（与其它档同一套设备名）与 "3"
+// （与落盘下标一致，方便手改）。
 inline Layout layout_from_key(const std::string& key) {
   if (key == "87") return Layout::Tkl87;
   if (key == "60") return Layout::Compact60;
+  if (key == "65" || key == "3") return Layout::Compact65;
   return Layout::Full104;
 }
 
@@ -362,8 +412,29 @@ inline const char* layout_title(Layout l) {
   switch (l) {
     case Layout::Tkl87: return "87 键 TKL";
     case Layout::Compact60: return "60 键主键区";
+    case Layout::Compact65: return "65% 布局";
     default: return "104 全键盘";
   }
+}
+
+// 分段选择器的显示顺序：按键盘大小递减 104 → 87 → 65% → 60（65% 插在 87 与 60 之间）。
+// 页面按它取档名与槽位，因此「段控里第几格」与「落盘下标」不会各自为政。
+inline constexpr Layout kLayoutSegments[] = {Layout::Full104, Layout::Tkl87, Layout::Compact65,
+                                             Layout::Compact60};
+inline constexpr int kLayoutSegmentCount = static_cast<int>(std::size(kLayoutSegments));
+
+// 档位 → 段控格位（0 起）。越界 / 认不出的档退回 0（第一格 104）。
+inline int layout_segment_index(Layout l) {
+  for (int i = 0; i < kLayoutSegmentCount; ++i) {
+    if (kLayoutSegments[i] == l) return i;
+  }
+  return 0;
+}
+
+// 段控格位 → 档位。越界退 104（与 layout_from_index 的兜底一致）。
+inline Layout layout_from_segment_index(int index) {
+  if (index < 0 || index >= kLayoutSegmentCount) return Layout::Full104;
+  return kLayoutSegments[index];
 }
 
 // ───────────────────────── 6. 键帽悬浮卡片落位 ─────────────────────────

@@ -2402,8 +2402,10 @@ void on_data_command(Cmd id, UiState& st) {
   switch (slot) {
     case kDataPageSlotLayout104:
     case kDataPageSlotLayout87:
-    case kDataPageSlotLayout60: {
-      // 三档布局：0/1/2 与 keyboard_heat::Layout 一一对应，只影响「画什么」（键簇裁剪）。
+    case kDataPageSlotLayout60:
+    case kDataPageSlotLayout65: {
+      // 四档布局：槽位 0/1/2/3 与 keyboard_heat::Layout 的落盘下标一一对应
+      // （104 / 87 / 60 / 65%，65% 追加在末尾），只影响「画什么」（键簇裁剪）。
       const keyboard_heat::Layout next = keyboard_heat::layout_from_index(
           slot - kDataPageSlotLayout104);
       if (st.keyboard.layout == next) break;  // 点当前档不落盘（避免无意义的配置写入）

@@ -236,7 +236,7 @@ void handle_hotkey_status(UiState& st);
 void on_toolbar_command(Cmd id, UiState& st);
 
 // ── 数据页命令（3.43.0）──
-// 槽位编码见 ui_ids.h 的 kDataPageSlot*（三档布局 / 三档区间 / 刷新 / 重置今日）。
+// 槽位编码见 ui_ids.h 的 kDataPageSlot*（四档布局 / 四档区间 / 刷新 / 重置今日）。
 // 键帽命中段（data_key_cmd）也走这里：只用于悬浮提示，点击不做任何事 —— 但必须认下这一段，
 // 否则会落到计划中心的兜底分支（与性能监控 / 全局热键同一条注意事项）。
 void on_data_command(Cmd id, UiState& st);
