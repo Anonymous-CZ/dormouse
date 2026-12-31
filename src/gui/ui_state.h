@@ -807,6 +807,14 @@ struct UiState {
   // 模态对话框打开时由 window.cpp 屏蔽为 CMD_NONE。
   Cmd hover_id = CMD_NONE;
 
+  // 光标在客户区里的逻辑坐标（-1 = 未知 / 鼠标已离开窗口）。只在 window.cpp 的
+  // WM_MOUSEMOVE 里写，绘制帧只读。
+  // 为什么 hover_id 不够：命中表只回答「光标在哪个目标上」，不回答「在这个目标里的哪个
+  // 位置」。数据页折线图要按光标横向位置选最近的数据点（stats_daily::nearest_point_index），
+  // 而绘制帧不做系统调用（拿不到 GetCursorPos），只能由消息处理顺手记下来。
+  float hover_x = -1.0f;
+  float hover_y = -1.0f;
+
   // ── 悬浮功能提示（tooltip）──
   // 全部由 window.cpp 在鼠标事件 / WM_TIMER 里维护，绘制层（overlays::draw_tooltip）只读。
   // 拆成四个字段而不是「一个字符串 + 一个 bool」的原因：

@@ -19,6 +19,10 @@
 //   5) JSON 往返：字段缺失 / 类型不符 / 乱码一律回退默认值，**绝不抛异常**（恢复路径抛异常
 //      等于程序起不来，代价远大于丢一天的历史）。今日档依赖的分小时计数（hourly）也走同一套
 //      规则：旧文件缺这个键就按全 0（今日档画一条平的 0 线，点数仍是 24 个）。
+//   6) 折线图悬浮提示的换算（3.43.x）：光标横向相对位置 → 最近点下标、浮卡的落位与翻转
+//      （chart_tip_place）、占比分母（point_share_pct）。下标算错的表现是「浮卡显示的点与
+//      光标下的点差一格」，落位算错则是「浮卡越出卡片被裁掉一半」—— 都只在悬停时才看得见，
+//      而离屏截图连悬停都截不到，只能靠这里的单测兜住。
 #pragma once
 
 #include <algorithm>
@@ -464,6 +468,74 @@ inline std::vector<int> x_tick_indices(int count, int max_labels) {
   if (!out.empty() && (count - 1 - out.back()) < std::max(1, step / 2)) out.pop_back();
   out.push_back(count - 1);
   return out;
+}
+
+// ───────────────────────── 悬浮提示（3.43.x）─────────────────────────
+//
+// 鼠标在绘图区里横向移动 → 定位最近的数据点 → 浮卡显示该点的标签与按键数。
+// 这套换算收在这里（纯函数、有单测），页面只负责画：算错下标的表现是「浮卡显示的点
+// 与光标下的点差一格」，而这种错在离屏截图里根本看不出来。
+
+// 最近点下标：rel_x 是光标在绘图区里的横向相对位置（0 = 左边界、1 = 右边界）。
+// 点沿 X 轴**等距**分布（与 build_series / draw_activity_chart 的 x_at 同一套：0 号贴左边、
+// n-1 号贴右边），因此最近点 = 四舍五入后的等距下标。
+// 返回 -1 只表示「没有可悬停的点」（空序列）——越界的 rel_x 一律钳到首 / 末点，
+// 而不是返回 -1：光标刚滑出绘图区边缘一点点时，用户期待浮卡还停在首 / 末点上，
+// 突然消失看起来像悬停坏了。
+// 正中间（等距的 tie）取**靠左**那个点，与 Tools3000 KeyStatsPage 的 hoverIndex 扫描
+// （严格小于才替换 → 先遇到的下标留下）同一口径。
+inline int nearest_point_index(int count, double rel_x) {
+  if (count <= 0) return -1;
+  if (count == 1) return 0;  // 单点序列没有「最近」，恒命中它自己（浮卡不能因为点少就不弹）
+  const double pos = rel_x * static_cast<double>(count - 1);
+  if (!(pos > 0.0)) return 0;  // 含 NaN 与负值：一律退首点
+  if (pos >= static_cast<double>(count - 1)) return count - 1;
+  int idx = static_cast<int>(std::floor(pos));
+  if (pos - static_cast<double>(idx) > 0.5) ++idx;
+  return idx;
+}
+
+inline int nearest_point_index(const std::vector<Point>& pts, double rel_x) {
+  return nearest_point_index(static_cast<int>(pts.size()), rel_x);
+}
+
+// 图表浮卡落位：默认挂在数据点**上方**居中，顶部放不下就向下翻转；最后再做一次钳制，
+// 保证整张浮卡落在安全区内（绝不越出卡片 → 也就不会被内容裁剪区切掉）。
+// 与 keyboard_heat::keycap_tip_place 同一套语义，只是翻转方向相反：图表点在绘图区里
+// 越高的点越贴近卡片顶边，而浮卡放上面才不会盖住折线与 X 轴标签。
+// safe_* 是安全区的四条内边界（调用方传「绘图区内边界 ∩ 内容可视区」）。
+inline keyboard_heat::TipPoint chart_tip_place(float point_x, float point_y, float tip_w,
+                                               float tip_h, float safe_left, float safe_top,
+                                               float safe_right, float safe_bottom,
+                                               float gap = 8.0f) {
+  keyboard_heat::TipPoint pt;
+  pt.x = point_x - tip_w * 0.5f;  // 水平以数据点为中心
+  const float above = point_y - gap - tip_h;
+  const float below = point_y + gap;
+  pt.y = above;
+  // 上方越界（点贴着安全区顶边）才向下翻转；上下都放不下时保持向上、由下面的钳制兜底，
+  // 宁可盖住数据点本身，也不越出安全区（与键帽浮卡「顶部行保持向下」同一条取舍）。
+  if (above < safe_top && below + tip_h <= safe_bottom) pt.y = below;
+
+  const float max_x = safe_right - tip_w;
+  if (pt.x > max_x) pt.x = max_x;
+  if (pt.x < safe_left) pt.x = safe_left;
+  const float max_y = safe_bottom - tip_h;
+  if (pt.y > max_y) pt.y = max_y;
+  if (pt.y < safe_top) pt.y = safe_top;
+  return pt;
+}
+
+// 悬浮浮卡里「该点占区间总计的百分比」（0..100）。
+// 分母恒为 summarize 的 total_keys —— **今日档也显示占比**，分母就是 24 个小时点之和
+// （= 今天一天的按键数）。选它而不是「今日档隐藏占比」：小时点回答的是「这个小时占今天
+// 的多少」，与日粒度「这一天占区间的多少」是同一个问题的两种粒度，同一口径即可，不必特判。
+// （注意与 summarize 的日均口径区分：那里的分母是自然天数，24 个小时点不是 24 天，才需要
+// 特判成 1 天；占比的分子分母同为按键数，没有这层陷阱。）
+// total == 0 时返回 0：页面据此不画占比行（一整条 0 线上显示「占 0.0%」比不显示更怪）。
+inline double point_share_pct(std::uint64_t keys, std::uint64_t total) {
+  if (total == 0) return 0.0;
+  return 100.0 * static_cast<double>(keys) / static_cast<double>(total);
 }
 
 // ───────────────────────── 换算与格式化 ─────────────────────────

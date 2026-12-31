@@ -1140,8 +1140,9 @@ inline int toolbar_slot_of(int id) { return (id - kToolbarCmdBase) % kToolbarCmd
 // ───────────────────────── 数据页命令段（3.43.0）─────────────────────────
 //
 // 分两段（都落在 22000 附近，其余段最大到 35000 的工具栏、20000/21000 的显示行段，不重叠）：
-//   · kDataPageCmdBase 起 11 个固定槽位：四档布局、四档区间、刷新、重置今日、
-//     「今日鼠标点击」KPI 卡片（悬浮细分浮卡的锚点，点击不做任何事）；
+//   · kDataPageCmdBase 起 12 个固定槽位：四档布局、四档区间、刷新、重置今日、
+//     「今日鼠标点击」KPI 卡片（悬浮细分浮卡的锚点，点击不做任何事）、
+//     近期活动折线图的绘图区（悬浮数据点浮卡的锚点，点击不做任何事）；
 //   · kDataKeyCmdBase 起 128 个槽位：**每个键帽一个命中目标**（悬浮提示用，点击不做任何事）。
 //     键帽必须进命中表，否则「鼠标停在键帽上」无从判定 —— 页面拿不到光标坐标（绘制帧不做
 //     系统调用），hover 只能来自命中表。
@@ -1165,7 +1166,11 @@ constexpr int kDataPageSlotRefresh = 8;
 constexpr int kDataPageSlotResetToday = 9;
 // 「今日鼠标点击」KPI 卡：只用于悬浮细分浮卡（各按键名 + 次数），点击无动作。
 constexpr int kDataPageSlotClicksCard = 10;
-constexpr int kDataPageSlotCount = 11;
+// 近期活动折线图的绘图区：只用于悬浮数据点浮卡（时间标签 + 按键数），点击无动作。
+// 整块绘图区一个槽位就够 —— 命中表只回答「在不在绘图区里」，「最近的那个数据点」由
+// stats_daily::nearest_point_index 按光标横向相对位置算（点沿 X 轴等距，见那里的注释）。
+constexpr int kDataPageSlotChart = 11;
+constexpr int kDataPageSlotCount = 12;
 
 constexpr int kDataKeyCmdBase = 22100;
 // 104 键布局最多 104 个键帽（含 gap 占位不注册），留到 128 足够。

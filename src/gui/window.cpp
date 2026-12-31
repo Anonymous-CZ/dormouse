@@ -2289,6 +2289,14 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       break;
     }
     case WM_MOUSEMOVE: {
+      // 光标逻辑坐标（客户区坐标系，与命中表同一套）：数据页折线图要靠它算「离光标最近的
+      // 数据点」——命中表只回答「在不在绘图区里」，不回答「在绘图区里的哪个位置」，而绘制帧
+      // 不做系统调用（拿不到 GetCursorPos）。放在最前面写：无论后面走哪条分支（顶栏 / 拖拽 /
+      // 页面 hover），UiState 里的位置都不会停留在上一个已知值上。
+      const float cursor_x = dpi::to_logical(static_cast<int>(GET_X_LPARAM(lParam)));
+      const float cursor_y = dpi::to_logical(static_cast<int>(GET_Y_LPARAM(lParam)));
+      g_ui.hover_x = cursor_x;
+      g_ui.hover_y = cursor_y;
       // 顶栏三个系统按钮按客户区控件处理：先更新它们的 hover；命中按钮（或正在按下
       // 某个按钮）时不再走页面 hover 逻辑，避免和页面命中互相干扰。
       {
@@ -2327,10 +2335,8 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         TRACKMOUSEEVENT t = {sizeof(t), TME_LEAVE, hwnd, 0};
         if (TrackMouseEvent(&t)) g_mouse_tracked = true;
       }
-      // 鼠标坐标为物理像素，命中表在逻辑坐标系，先 ÷scale 还原
-      const HitTarget* target = g_hits.hit_target(
-          dpi::to_logical(static_cast<int>(GET_X_LPARAM(lParam))),
-          dpi::to_logical(static_cast<int>(GET_Y_LPARAM(lParam))));
+      // 命中表在逻辑坐标系：光标已在上面换算成逻辑坐标，直接查表
+      const HitTarget* target = g_hits.hit_target(cursor_x, cursor_y);
       Cmd hover = target ? target->id : CMD_NONE;
       // 模态：对话框打开时屏蔽底层命中（原先点击遮罩外会误触页面按钮）
       if (g_ui.dialog.is_open() && !passes_dialog_modal(hover)) {
@@ -2340,6 +2346,11 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (hover != g_ui.hover_id) {
         g_ui.hover_id = hover;
         set_hover_target(g_ui, target);
+        runtime::invalidate();
+      } else if (hover == data_page_cmd(kDataPageSlotChart)) {
+        // 折线图悬浮浮卡要跟着光标走：同一个命中目标（整块绘图区）内移动时 hover_id 不变，
+        // 不重绘的话浮卡会停在「上一次换目标时」那个点上 —— 看起来像横向移动毫无反应。
+        // 只对这一个槽位重绘：其余目标的悬停态不随位置变化，没必要为每次移动重画整窗。
         runtime::invalidate();
       }
       return 0;
@@ -2361,6 +2372,9 @@ LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_MOUSELEAVE:
       if (g_titlebar_hover != HTNOWHERE) g_titlebar_hover = HTNOWHERE;
       g_ui.hover_id = CMD_NONE;
+      // 光标已离开窗口：位置一并作废（折线图浮卡按它选点，留着旧值会画在上一处）。
+      g_ui.hover_x = -1.0f;
+      g_ui.hover_y = -1.0f;
       clear_hover_tooltip(g_ui);
       g_mouse_tracked = false;  // 复位：下次 MOUSEMOVE 重新注册追踪
       runtime::invalidate();

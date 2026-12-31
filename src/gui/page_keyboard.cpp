@@ -11,6 +11,9 @@
 //      跨帧保存的矩形会与画面错位）。
 //   2) 悬浮卡片只画在键盘卡片内边界之内（keyboard_heat_math::keycap_tip_place）：顶部两行
 //      保持向下翻转，绝不越过卡片顶边压住上方的图表区，也不越出内容裁剪区被切掉。
+//      折线图浮卡同理，走 stats_daily::chart_tip_place，安全区是「绘图区内边界 ∩ 内容可视区」。
+//      折线图的最近点由光标横向相对位置算（stats_daily::nearest_point_index），光标坐标读
+//      UiState::hover_x —— window.cpp 在 WM_MOUSEMOVE 里记的（绘制帧不做系统调用）。
 //   3) 布局档位（104/87/68%/60）只影响**画什么**：键宽单位按 keyboard_heat::layout_units 分摊，
 //      写死 22 会让 87/68/60 布局右侧留下大片空白；标题文案与档位同源（layout_title）。
 //      68% 档（用户那把 SKYLOONG GK68HE）没有 F 行、没有编辑簇、没有小键盘：主键区每行 15u，
@@ -234,10 +237,21 @@ void draw_float_card(void* gfx, const Palette& p, const RectF& tip) {
   draw_rounded_stroke(gfx, tip, p.stroke_strong, 6.0f);
 }
 
+// 悬停点的本帧几何（浮卡锚点）：draw_activity_chart 填、draw_chart_tip 取用。
+// 与 g_keycaps 同一条约定 —— **只在同一帧内有效**：命中表每帧重建，跨帧保存的坐标会与
+// 画面错位（浮卡飘在上一帧那个点上）。
+struct ChartHoverAnchor {
+  float point_x = 0.0f;
+  float point_y = 0.0f;
+};
+
 // ── 近期活动折线图 ──
 // 只用 GDI+ 直线 + 圆点 + 坐标轴刻度（本工程自绘无 CSS 渐变 / 动画），配色对齐页面深色主题。
+// hover 是被悬停的数据点下标（-1 = 没悬停，由 stats_daily::nearest_point_index 选出）：
+// 该点加大加亮、并在它的 X 处画一条淡竖线作参考线，锚点坐标回填给 out（浮卡取用）。
 void draw_activity_chart(void* gfx, const Palette& p, const RectF& plot,
-                         const std::vector<stats_daily::Point>& pts) {
+                         const std::vector<stats_daily::Point>& pts, int hover,
+                         ChartHoverAnchor* out) {
   constexpr int kGridCount = 5;  // 4 等分 → 5 条网格线
   double raw_max = 0.0;
   for (const auto& pt : pts) raw_max = std::max(raw_max, static_cast<double>(pt.keys));
@@ -268,6 +282,13 @@ void draw_activity_chart(void* gfx, const Palette& p, const RectF& plot,
     return plot.y + plot.h - static_cast<float>(std::min(1.0, std::max(0.0, ratio))) * plot.h;
   };
 
+  // 参考线：悬停点的 X 处一条淡竖线（画在折线与圆点之下，别喧宾夺主）。
+  if (hover >= 0 && hover < n) {
+    const float hx = x_at(hover);
+    draw_polyline(gfx, {PolyPoint{hx, plot.y}, PolyPoint{hx, plot.y + plot.h}}, p.stroke_control,
+                  1.0f);
+  }
+
   std::uint64_t peak = 0;
   for (const auto& pt : pts) peak = std::max(peak, pt.keys);
 
@@ -281,7 +302,15 @@ void draw_activity_chart(void* gfx, const Palette& p, const RectF& plot,
     const auto& pt = pts[static_cast<std::size_t>(i)];
     const float px = x_at(i);
     const float py = y_at(pt.keys);
-    if (pt.keys > 0 && pt.keys == peak) {
+    if (i == hover) {
+      // 悬停点：比峰值点再大一圈（淡底 + 实心点），并把它当浮卡锚点回填。
+      draw_dot(gfx, px, py, 6.5f, p.accent_subtle);
+      draw_dot(gfx, px, py, 4.0f, p.accent);
+      if (out != nullptr) {
+        out->point_x = px;
+        out->point_y = py;
+      }
+    } else if (pt.keys > 0 && pt.keys == peak) {
       // 峰值点加一圈淡底 + 更大的实心点：一眼能看出哪天最多。
       draw_dot(gfx, px, py, 5.0f, p.accent_subtle);
       draw_dot(gfx, px, py, 3.0f, p.accent);
@@ -404,6 +433,54 @@ void draw_clicks_tip(FrameContext& fc, const RectF& anchor, const stats_daily::D
   }
 }
 
+// 折线图悬浮浮卡：时间标签（日粒度「12/30」/ 今日档小时点「14」）+ 该点按键数
+// （「2,827 次」）+ 该点占区间总计的百分比。观感与键帽浮卡 / 点击细分浮卡同一套
+// （draw_float_card 的底 + 同一组字号），只是内容只有三行。
+//
+// 占比的分母恒为「区间总计」（summarize 的 total_keys）：**今日档也显示占比**，分母就是
+// 24 个小时点之和（= 今天一天的按键数）。不选「今日档隐藏占比」是因为小时点回答的正是
+// 「这个小时占今天的多少」，与日粒度「这一天占区间的多少」同一口径即可（见
+// stats_daily::point_share_pct 的注释）。区间总计为 0 时不画这一行（一整条 0 线上显示
+// 「占 0.0%」比不显示更怪）。
+//
+// 落位走 stats_daily::chart_tip_place（默认在数据点上方居中、贴顶向下翻转），安全区取
+// 「绘图区内边界 ∩ 内容可视区」：页面滚动后绘图区可能有一部分被滚出视口，交集里放不下
+// 整张浮卡就不画 —— 绝不画出一张被内容裁剪区切掉一半的浮卡。
+void draw_chart_tip(FrameContext& fc, const RectF& plot, const stats_daily::Point& pt,
+                    std::uint64_t range_total, const ChartHoverAnchor& anchor) {
+  void* gfx = fc.gfx();
+  const Palette& p = fc.palette();
+
+  const std::string count = stats_daily::format_count(pt.keys) + " 次";
+  const bool show_pct = range_total > 0;
+  char pct_buf[64] = {0};
+  if (show_pct) {
+    // 今日档的小时点说「占今日」，其余粒度说「占区间总计」—— 同一个分母，只是措辞随粒度变。
+    std::snprintf(pct_buf, sizeof(pct_buf), pt.hour >= 0 ? "占今日 %.1f%%" : "占区间总计 %.1f%%",
+                  stats_daily::point_share_pct(pt.keys, range_total));
+  }
+
+  const float text_w = std::max({measure_text(pt.label, 0), measure_text(count, 5),
+                                 show_pct ? measure_text(pct_buf, 5) : 0.0f});
+  const float tip_w = std::max(112.0f, text_w + 24.0f);
+  const float tip_h = show_pct ? 62.0f : 46.0f;  // 与键帽浮卡同高（三行 / 两行）
+
+  const RectF& clip = fc.content_clip();
+  const float safe_left = std::max(plot.x + 4.0f, clip.x + 4.0f);
+  const float safe_top = std::max(plot.y + 4.0f, clip.y + 4.0f);
+  const float safe_right = std::min(plot.x + plot.w - 4.0f, clip.x + clip.w - 4.0f);
+  const float safe_bottom = std::min(plot.y + plot.h - 4.0f, clip.y + clip.h - 4.0f);
+  if (safe_right - safe_left < tip_w || safe_bottom - safe_top < tip_h) return;
+
+  const keyboard_heat::TipPoint at = stats_daily::chart_tip_place(
+      anchor.point_x, anchor.point_y, tip_w, tip_h, safe_left, safe_top, safe_right, safe_bottom);
+  const RectF tip(at.x, at.y, tip_w, tip_h);
+  draw_float_card(gfx, p, tip);
+  draw_text(gfx, pt.label, tip.x + 12, tip.y + 8, 0, p.text_primary);
+  draw_text(gfx, count, tip.x + 12, tip.y + 28, 5, p.text_secondary);
+  if (show_pct) draw_text(gfx, pct_buf, tip.x + 12, tip.y + 44, 5, p.text_tertiary);
+}
+
 }  // namespace
 
 float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
@@ -455,6 +532,12 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
   }
 
   // ── 近期活动图表卡 ──
+  // 悬停浮卡的材料提到块外：卡片画完才画浮卡（盖在键帽与卡片之上，与另两张浮卡同批）。
+  RectF chart_plot;
+  std::vector<stats_daily::Point> chart_pts;
+  int chart_hover = -1;
+  std::uint64_t chart_total = 0;
+  ChartHoverAnchor chart_anchor;
   {
     constexpr float kCardH = 236.0f;
     constexpr float kPad = 16.0f;
@@ -462,9 +545,11 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
     draw_card(gfx, card);
 
     const stats_daily::Range range = fc.state().keyboard.range;
-    const std::vector<stats_daily::Point> pts = stats_daily::build_series(
+    chart_pts = stats_daily::build_series(
         store, range, kbd.day != 0 ? static_cast<int>(kbd.day) : stats_host::today_day());
+    const std::vector<stats_daily::Point>& pts = chart_pts;
     const stats_daily::Summary sum = stats_daily::summarize(pts);
+    chart_total = sum.total_keys;
 
     // 区间总计 / 日均 / 峰值（三组标签 + 数值，与 Tools3000 的 summary 行同义）。
     struct SummaryItem {
@@ -511,8 +596,16 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
     }
 
     // 绘图区：左侧留给 Y 轴刻度，底部留给 X 轴标签。
-    const RectF plot(card.x + 56, card.y + 56, card.w - 56 - 18, card.h - 56 - 44);
-    draw_activity_chart(gfx, p, plot, pts);
+    chart_plot = RectF(card.x + 56, card.y + 56, card.w - 56 - 18, card.h - 56 - 44);
+    // 整块绘图区进命中表（hover 只能来自命中表 —— 绘制帧不做系统调用）：一个槽位就够，
+    // 「最近的那个数据点」由光标横向相对位置算出（见 stats_daily::nearest_point_index）。
+    fc.register_hit(chart_plot, data_page_cmd(kDataPageSlotChart));
+    if (fc.hover_id() == data_page_cmd(kDataPageSlotChart) && chart_plot.w > 0.0f &&
+        fc.state().hover_x >= 0.0f) {
+      const float rel = (fc.state().hover_x - chart_plot.x) / chart_plot.w;
+      chart_hover = stats_daily::nearest_point_index(chart_pts, static_cast<double>(rel));
+    }
+    draw_activity_chart(gfx, p, chart_plot, chart_pts, chart_hover, &chart_anchor);
     y += kCardH + 16;
   }
 
@@ -699,6 +792,12 @@ float draw_page_keyboard(FrameContext& fc, const Layout& page_layout) {
     const Layout& base = fc.layout();
     const RectF safe(base.x, base.y, base.w, base.h);
     draw_clicks_tip(fc, clicks_card, today_stat != nullptr ? *today_stat : empty, safe);
+  }
+  if (chart_hover >= 0 && chart_hover < static_cast<int>(chart_pts.size())) {
+    // 折线图的数据点浮卡：锚点是本帧画出来的那个悬停点（chart_anchor），
+    // 内容取该点的标签与按键数（+ 占区间总计的百分比）。
+    draw_chart_tip(fc, chart_plot, chart_pts[static_cast<std::size_t>(chart_hover)], chart_total,
+                   chart_anchor);
   }
 
   return y;

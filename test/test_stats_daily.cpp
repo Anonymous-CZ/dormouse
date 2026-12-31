@@ -16,6 +16,10 @@
 //      「今日档的日均只有真实值的 1/24」「X 轴宽度随时间跳」—— 只在今日档才看得见。
 //   7) 分小时计数的落盘（hourly）：旧文件缺这个键按全 0（今日档画平的 0 线，不是崩掉或
 //      丢点），数组坏值 / 短数组 / 非数组一律容忍。
+//   8) 折线图悬浮提示的换算（3.43.x）：最近点下标（空 / 单点 / 边界 / 两点正中取靠左）、
+//      浮卡落位与翻转（顶部向下翻转、四周钳制在安全区内）、占比分母（四档统一用区间总计，
+//      今日档的 24 点合计就是一天）。这三条错了都只在悬停时才看得见 —— 离屏截图连悬停
+//      都截不到，只能靠这里的断言兜住。
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -383,6 +387,133 @@ void test_range_index() {
   CHECK(range_index(Range::Year) == 3, "range_index 与分段槽位同序");
 }
 
+// 悬浮提示的最近点选择（3.43.x）。
+// 算错的表现只有悬停时才看得见：浮卡显示的是「光标旁边那一格」而不是光标下的点，
+// 离屏截图连悬停都截不到，因此边界（空 / 单点 / 0 / 1 / 正中间）必须在这里钉死。
+void test_nearest_point_index() {
+  // 空序列：没有可悬停的点（页面据此不画浮卡，而不是去索引 pts[-1]）。
+  CHECK(nearest_point_index(0, 0.5) == -1, "空序列返回 -1");
+  CHECK(nearest_point_index(std::vector<Point>{}, 0.5) == -1, "空序列（vector 重载）返回 -1");
+
+  // 单点：恒命中它自己（点少也不能让浮卡不弹）。
+  CHECK(nearest_point_index(1, 0.0) == 0, "单点序列在左边界仍命中 0");
+  CHECK(nearest_point_index(1, 0.5) == 0, "单点序列在中点命中 0");
+  CHECK(nearest_point_index(1, 1.0) == 0, "单点序列在右边界命中 0");
+
+  // 七点（近 7 天档的真实点数）：0 号贴左边界、6 号贴右边界，中间等距。
+  CHECK(nearest_point_index(7, 0.0) == 0, "左边界命中首点");
+  CHECK(nearest_point_index(7, 1.0) == 6, "右边界命中末点");
+  CHECK(nearest_point_index(7, 0.5) == 3, "正中间命中中间点");
+  CHECK(nearest_point_index(7, 0.2) == 1, "0.2 → 第 1 个点（每格 1/6）");
+  CHECK(nearest_point_index(7, 0.8) == 5, "0.8 → 第 5 个点");
+  // 相邻两点的正中（tie）取靠左那个：与 Tools3000 hoverIndex 的「严格小于才替换」
+  // （先遇到的下标留下）同一口径。0.25 落在 1 号（1/6）与 2 号（2/6）的正中。
+  CHECK(nearest_point_index(7, 0.25) == 1, "两点正中取靠左的点");
+  CHECK(nearest_point_index(7, 0.75) == 4, "两点正中取靠左的点（右半段）");
+
+  // 越界的相对位置：钳到首 / 末点，而不是返回 -1（浮卡不该在边缘突然消失）。
+  CHECK(nearest_point_index(7, -0.4) == 0, "左越界钳到首点");
+  CHECK(nearest_point_index(7, 1.4) == 6, "右越界钳到末点");
+  CHECK(nearest_point_index(7, -1e9) == 0, "极端负值仍钳到首点");
+
+  // 24 点（今日档）：一小时一格，逐个点扫一遍确认单调且不越界。
+  bool monotonic = true;
+  int prev = -1;
+  for (int i = 0; i < 24; ++i) {
+    const double rel = static_cast<double>(i) / 23.0;
+    const int idx = nearest_point_index(24, rel);
+    if (idx != i) monotonic = false;
+    if (idx < prev) monotonic = false;
+    prev = idx;
+  }
+  CHECK(monotonic, "24 点序列：每个点的自身相对位置都命中它自己");
+
+  // 与 build_series 的序列配合：下标落在合法范围内（页面据此取 pts[idx]）。
+  Store s;
+  DayStat st;
+  st.day = 20250307;
+  st.keys = 100;
+  st.hourly[14] = 100;
+  upsert(s, st);
+  const std::vector<Point> pts = build_series(s, Range::Today, 20250307);
+  const int idx = nearest_point_index(pts, 14.0 / 23.0);
+  CHECK(idx == 14 && pts[static_cast<std::size_t>(idx)].label == "14",
+        "今日档 14 时的相对位置定位到标签「14」的点");
+  CHECK(pts[static_cast<std::size_t>(idx)].keys == 100, "定位到的点带着该小时的按键数");
+}
+
+// 图表浮卡的落位与翻转（3.43.x）。算错的表现是「浮卡越出卡片被裁掉一半」或
+// 「盖住卡片顶部的区间按钮」—— 同样只有悬停时才看得见。
+void test_chart_tip_place() {
+  // 安全区：绘图区内边界 (0,0)-(400,136)（= 真实绘图区的高度量级），浮卡 120×62。
+  const float sl = 0.0f, st = 0.0f, sr = 400.0f, sb = 136.0f;
+  const float tw = 120.0f, th = 62.0f;
+
+  // 1) 绘图区中部的点：默认挂在数据点**上方** 8px、水平以点为中心。
+  {
+    const keyboard_heat::TipPoint pt = chart_tip_place(200.0f, 100.0f, tw, th, sl, st, sr, sb);
+    CHECK(pt.y == 100.0f - 8.0f - th, "默认落在数据点上方 8px");
+    CHECK(pt.x == 200.0f - tw * 0.5f, "水平以数据点为中心");
+  }
+
+  // 2) 靠顶的点：上方放不下 → 向下翻转到数据点下方（不越过安全区顶边）。
+  {
+    const keyboard_heat::TipPoint pt = chart_tip_place(200.0f, 20.0f, tw, th, sl, st, sr, sb);
+    CHECK(pt.y == 20.0f + 8.0f, "顶部放不下时翻到数据点下方");
+    CHECK(pt.y >= st && pt.y + th <= sb, "翻转后仍完整落在安全区内");
+  }
+
+  // 3) 最左 / 最右的点：水平钳制在安全区内（浮卡不越出卡片被裁掉）。
+  {
+    const keyboard_heat::TipPoint left = chart_tip_place(0.0f, 100.0f, tw, th, sl, st, sr, sb);
+    CHECK(left.x >= sl, "最左侧点的浮卡不越左边界");
+    const keyboard_heat::TipPoint right = chart_tip_place(400.0f, 100.0f, tw, th, sl, st, sr, sb);
+    CHECK(right.x + tw <= sr, "最右侧点的浮卡不越右边界");
+  }
+
+  // 4) 上下都放不下（安全区比浮卡还矮）：仍被钳回安全区内，不跑到负坐标或越下边界。
+  {
+    const keyboard_heat::TipPoint pt = chart_tip_place(200.0f, 10.0f, tw, 200.0f, sl, st, sr, sb);
+    CHECK(pt.y == st, "浮卡过高时贴顶而不是跑到负坐标");
+  }
+
+  // 5) 全盘扫描：任意位置、任意点（含贴着四边）浮卡都不越界。
+  bool inside = true;
+  for (float py = 0.0f; py <= 136.0f; py += 8.0f) {
+    for (float px = 0.0f; px <= 400.0f; px += 25.0f) {
+      const keyboard_heat::TipPoint pt = chart_tip_place(px, py, tw, th, sl, st, sr, sb);
+      if (pt.x < sl || pt.x + tw > sr || pt.y < st || pt.y + th > sb) inside = false;
+    }
+  }
+  CHECK(inside, "全盘扫描：浮卡恒落在安全区内");
+}
+
+// 占比分母（3.43.x）：四档统一用区间总计；今日档的 24 个小时点之和就是今天一天的按键数，
+// 因此不特判、也不隐藏占比。分母为 0 时返回 0（页面据此不画占比行）。
+void test_point_share_pct() {
+  CHECK(std::fabs(point_share_pct(50, 200) - 25.0) < 1e-9, "占比 = 部分 / 总计");
+  CHECK(point_share_pct(0, 200) == 0.0, "0 次占 0%");
+  CHECK(point_share_pct(200, 200) == 100.0, "全部命中即 100%");
+  CHECK(point_share_pct(50, 0) == 0.0, "总计为 0 时返回 0（不产生 NaN / inf）");
+  CHECK(point_share_pct(0, 0) == 0.0, "0 / 0 也返回 0");
+
+  // 今日档：分母是 24 个小时点之和（= 区间总计），小时占比之和应回到 100%。
+  Store s;
+  DayStat st;
+  st.day = 20250307;
+  st.hourly[9] = 120;
+  st.hourly[14] = 88;
+  st.keys = 208;
+  upsert(s, st);
+  const std::vector<Point> pts = build_series(s, Range::Today, 20250307);
+  const Summary sum = summarize(pts);
+  double total_pct = 0.0;
+  for (const auto& pt : pts) total_pct += point_share_pct(pt.keys, sum.total_keys);
+  CHECK(std::fabs(total_pct - 100.0) < 1e-9, "今日档各小时占比之和为 100%（分母 = 24 点合计）");
+  CHECK(std::fabs(point_share_pct(pts[9].keys, sum.total_keys) - 120.0 * 100.0 / 208.0) < 1e-9,
+        "今日档小时占比按全天合计算");
+}
+
 }  // namespace
 
 int main() {
@@ -399,6 +530,9 @@ int main() {
   test_axis_and_format();
   test_range_index();
   test_series_today();
+  test_nearest_point_index();
+  test_chart_tip_place();
+  test_point_share_pct();
   if (g_fail == 0) {
     std::printf("\nALL PASS\n");
     return 0;
