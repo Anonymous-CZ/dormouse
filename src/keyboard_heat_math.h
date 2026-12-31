@@ -10,10 +10,10 @@
 //     只统计「当前布局里有的键」而不是原始 vk 桶，否则会出现「最高频键名字是空的」。
 //   4) 跨天清零判定：记录数据所属的本地日期（YYYYMMDD），与当前日期不同即应清零；首次（0）不清。
 //      小时槽下标（hour_slot）也在这里：分小时计数的越界值必须夹到 0..23，否则会写坏数组。
-//   5) 布局档位裁剪：104 / 87（TKL）/ 65% / 60 四档决定画不画 F 行、编辑方向键簇、小键盘簇，
-//      以及可用键宽单位。写死「22 个单位」会让 87/65/60 布局在右侧留下大片空白；档位与标题
+//   5) 布局档位裁剪：104 / 87（TKL）/ 68% / 60 四档决定画不画 F 行、编辑方向键簇、小键盘簇，
+//      以及可用键宽单位。写死「22 个单位」会让 87/68/60 布局在右侧留下大片空白；档位与标题
 //      文案不同源则会出现「标题写着 87 键 TKL、画面还是 104」。
-//      落盘下标（0/1/2/3）与段控显示顺序（104 → 87 → 65% → 60）**不同序**，两套换算都收在
+//      落盘下标（0/1/2/3）与段控显示顺序（104 → 87 → 68% → 60）**不同序**，两套换算都收在
 //      第 5 节：落盘下标不可重排（旧 config.toml 的 "104"/"87"/"60" 必须原样有效），段控按
 //      键盘大小递减排列。
 //   6) 键帽悬浮卡片落位：默认在键帽下方，下方放不下才翻上去，顶部行必须保持向下（否则卡片
@@ -137,6 +137,85 @@ inline constexpr KeyDef kBottomRow[] = {
     {"Win", "Right Windows", {0x5C, -1}, 1.25f},
     {"Menu", "Context Menu", {0x5D, -1}, 1.25f},
     {"Ctrl", "Right Control", {0xA3, -1}, 1.25f},
+};
+
+// ── 2b. 68% 配列（3.43.x，SKYLOONG GK68HE 一类 68 配列）──
+//
+// 与上面 104 的行数据**不共用**：同一枚键在两个配列里宽度不同（backspace 2u / 右 Shift 1.75u /
+// 回车 2.25u / 空格 6.25u），右列与方向键的位置也不一样，硬套 104 的行只会画出「104 少两簇」。
+// 每行 flex 总和必须对齐（不齐行尾就会参差，只有盯着截图才看得出来）：第 1 行 15u（esc 起、
+// backspace 2u 收尾），第 2~5 行 16u = 主键区 15u + 行尾 1u 右列（del / pg up / pg dn，底行与
+// 第 4 行行尾是方向键）。第 1 行行尾那 1u 是两颗**旋钮**：不是按键、没有 VK、不参与计数，
+// 页面只画成无计数装饰，所以这里不给它留 flex。
+//
+// 三处刻意的取舍（照用户的 68 配列图定的，别按 65% 的老印象改回去）：
+//   · 无 F 行：F1..F12 在 Fn 层（F1 = Fn+1，依次类推），主视图最上面一行就是数字行，
+//     也不为 Fn 层另开绘制。
+//   · esc 键帽坐的是 `~ 的物理键位：默认层发 Esc（0x1B）、Fn 层才是 `~（0xC0），因此这枚键帽
+//     合并**两枚 VK**（0x1B + 0xC0）。只挂 0xC0 会让用户天天按的 Esc 在这页上永远是冷色；
+//     只挂 0x1B 则丢掉 Fn 层 `~ 的计数。
+//   · Fn 键在硬件层就被吃掉，到不了 Windows，没有 VK 可挂 —— vk 写 -1，恒为 0 次，只画键帽。
+//
+// 这些行只用于**绘制**：top_key 仍扫 104 的规范行（68 的每一枚 VK 在上面都已有归属，
+// 再扫一遍只会让「最高频键」在两套键帽名之间随缘挑一个）。
+inline constexpr KeyDef k68Row1[] = {
+    {"Esc", "Escape", {0x1B, 0xC0}, 1.0f},
+    {"1", nullptr, {0x31, -1}, 1.0f}, {"2", nullptr, {0x32, -1}, 1.0f},
+    {"3", nullptr, {0x33, -1}, 1.0f}, {"4", nullptr, {0x34, -1}, 1.0f},
+    {"5", nullptr, {0x35, -1}, 1.0f}, {"6", nullptr, {0x36, -1}, 1.0f},
+    {"7", nullptr, {0x37, -1}, 1.0f}, {"8", nullptr, {0x38, -1}, 1.0f},
+    {"9", nullptr, {0x39, -1}, 1.0f}, {"0", nullptr, {0x30, -1}, 1.0f},
+    {"-", "Minus", {0xBD, -1}, 1.0f}, {"=", "Equals", {0xBB, -1}, 1.0f},
+    {"Bksp", "Backspace", {0x08, -1}, 2.0f},
+};
+inline constexpr KeyDef k68Row2[] = {
+    {"Tab", "Tab", {0x09, -1}, 1.5f},
+    {"Q", nullptr, {0x51, -1}, 1.0f}, {"W", nullptr, {0x57, -1}, 1.0f},
+    {"E", nullptr, {0x45, -1}, 1.0f}, {"R", nullptr, {0x52, -1}, 1.0f},
+    {"T", nullptr, {0x54, -1}, 1.0f}, {"Y", nullptr, {0x59, -1}, 1.0f},
+    {"U", nullptr, {0x55, -1}, 1.0f}, {"I", nullptr, {0x49, -1}, 1.0f},
+    {"O", nullptr, {0x4F, -1}, 1.0f}, {"P", nullptr, {0x50, -1}, 1.0f},
+    {"[", "Left Bracket", {0xDB, -1}, 1.0f}, {"]", "Right Bracket", {0xDD, -1}, 1.0f},
+    {"\\", "Backslash", {0xDC, -1}, 1.5f},
+    // 行尾 1u 右列（第 2 行）：del。
+    {"Del", "Delete", {0x2E, -1}, 1.0f},
+};
+inline constexpr KeyDef k68Row3[] = {
+    {"Caps", "Caps Lock", {0x14, -1}, 1.75f},
+    {"A", nullptr, {0x41, -1}, 1.0f}, {"S", nullptr, {0x53, -1}, 1.0f},
+    {"D", nullptr, {0x44, -1}, 1.0f}, {"F", nullptr, {0x46, -1}, 1.0f},
+    {"G", nullptr, {0x47, -1}, 1.0f}, {"H", nullptr, {0x48, -1}, 1.0f},
+    {"J", nullptr, {0x4A, -1}, 1.0f}, {"K", nullptr, {0x4B, -1}, 1.0f},
+    {"L", nullptr, {0x4C, -1}, 1.0f}, {";", "Semicolon", {0xBA, -1}, 1.0f},
+    {"'", "Quote", {0xDE, -1}, 1.0f}, {"Enter", "Enter", {0x0D, -1}, 2.25f},
+    // 行尾 1u 右列（第 3 行）：pg up。
+    {"PgUp", "Page Up", {0x21, -1}, 1.0f},
+};
+inline constexpr KeyDef k68Row4[] = {
+    {"Shift", "Left Shift", {0xA0, 0x10}, 2.25f},
+    {"Z", nullptr, {0x5A, -1}, 1.0f}, {"X", nullptr, {0x58, -1}, 1.0f},
+    {"C", nullptr, {0x43, -1}, 1.0f}, {"V", nullptr, {0x56, -1}, 1.0f},
+    {"B", nullptr, {0x42, -1}, 1.0f}, {"N", nullptr, {0x4E, -1}, 1.0f},
+    {"M", nullptr, {0x4D, -1}, 1.0f}, {",", "Comma", {0xBC, -1}, 1.0f},
+    {".", "Period", {0xBE, -1}, 1.0f}, {"/", "Slash", {0xBF, -1}, 1.0f},
+    {"Shift", "Right Shift", {0xA1, -1}, 1.75f},
+    // 第 4 行行尾：↑（正压在底行 ↓ 的上方），再往右才是右列的 pg dn。
+    {"↑", "Up Arrow", {0x26, -1}, 1.0f},
+    {"PgDn", "Page Down", {0x22, -1}, 1.0f},
+};
+inline constexpr KeyDef k68Row5[] = {
+    {"Ctrl", "Left Control", {0xA2, 0x11}, 1.25f},
+    {"Win", "Windows Key", {0x5B, -1}, 1.25f},
+    {"Alt", "Left Alt", {0xA4, 0x12}, 1.25f},
+    {"Space", "Spacebar", {0x20, -1}, 6.25f},
+    {"Alt", "Right Alt", {0xA5, -1}, 1.0f},
+    // Fn 没有 VK（硬件层就吃掉了），只画键帽、恒 0 次。
+    {"Fn", "Function", {-1, -1}, 1.0f},
+    {"Ctrl", "Right Control", {0xA3, -1}, 1.0f},
+    // 底行行尾方向键（← ↓ →），占了右列那一格，所以底行也是 16u。
+    {"←", "Left Arrow", {0x25, -1}, 1.0f},
+    {"↓", "Down Arrow", {0x28, -1}, 1.0f},
+    {"→", "Right Arrow", {0x27, -1}, 1.0f},
 };
 
 // ── 3. 编辑与方向键区 ──
@@ -330,52 +409,44 @@ inline int hour_slot(int hour) {
   return hour;
 }
 
-// ───────────────────────── 5. 布局档位（104 / 87 / 65% / 60）─────────────────────────
+// ───────────────────────── 5. 布局档位（104 / 87 / 68% / 60）─────────────────────────
 //
 // 与 Tools3000/ui/src/components/KeyboardHeatmap.tsx 的 layoutMode 同义（那里是
 // `layoutMode !== '60'` 才画编辑/方向键簇、`layoutMode === '104'` 才画小键盘簇）。
 // 裁剪只影响**画什么**，不影响计数与最高频键：键盘钩子收的是 VK 桶，与布局无关。
 //
 // 枚举值就是**落盘下标 / 命令槽位下标**：0/1/2 的含义不可重排（用户 config.toml 里已经存着
-// "104"/"87"/"60"，档位选择必须原样有效），新增档一律追加在末尾 —— 65% 是 3。
-// 分段选择器的**显示顺序**按键盘大小递减（104 → 87 → 65% → 60），与落盘下标不同序：
+// "104"/"87"/"60"，档位选择必须原样有效），新增档一律追加在末尾 —— 68% 是 3。
+// 分段选择器的**显示顺序**按键盘大小递减（104 → 87 → 68% → 60），与落盘下标不同序：
 // 两套换算都收在本节（layout_index / layout_segment_index），页面与命令分发共用同一份。
-enum class Layout { Full104 = 0, Tkl87 = 1, Compact60 = 2, Compact65 = 3 };
+enum class Layout { Full104 = 0, Tkl87 = 1, Compact60 = 2, Compact68 = 3 };
 
-// F 行（Esc + F1..F12）：65% 配列没有 F 行，主键区最上面一行就是数字行。
-inline bool shows_f_row(Layout l) { return l != Layout::Compact65; }
+// F 行（Esc + F1..F12）：68% 配列没有 F 行（F1..F12 在 Fn 层），主键区最上面一行就是数字行。
+inline bool shows_f_row(Layout l) { return l != Layout::Compact68; }
 // 小键盘簇（4 单位宽）只在 104 档出现。
 inline bool shows_numpad(Layout l) { return l == Layout::Full104; }
 // 编辑 / 方向键整簇（3 单位宽：PrtScr 行 + Ins/Home/PgUp + Del/End/PgDn + 倒 T 方向键）
-// 在 104 与 87 档出现；65% 与 60 档都没有编辑行（65% 只留方向键，见 shows_arrows）。
+// 在 104 与 87 档出现；68% 与 60 档都没有这个簇。
 inline bool shows_nav(Layout l) { return l == Layout::Full104 || l == Layout::Tkl87; }
-// 倒 T 方向键：104/87 画在编辑簇里，65% 画成独立的 3u 簇，60 档没有。
-inline bool shows_arrows(Layout l) { return l != Layout::Compact60; }
+// 68% 配列：主键区每行 15u，行尾另有 1u 右列（del / pg up / pg dn），底行与第 4 行行尾自带
+// 方向键 —— 整档 16u、**只有 1 个簇**，不用 3u 倒 T 方向键簇（那是 104/87 编辑簇里的画法）。
+// 页面据它切换到 k68Row1..k68Row5 五行（见 page_keyboard.cpp）。
+inline bool is_compact68(Layout l) { return l == Layout::Compact68; }
 
-// 主键区行数（含 F 行）：104/87/60 是 F 行 + 5 行字母区，65% 只有 5 行（数字行起）。
+// 主键区行数（含 F 行）：104/87/60 是 F 行 + 5 行字母区，68% 只有 5 行（数字行起）。
 inline int main_rows(Layout l) { return shows_f_row(l) ? 6 : 5; }
 
-// 65% 的方向键簇几何：簇顶与主键区**底部两行**对齐，即簇内只有方向键那两行的高度。
-// 返回簇顶相对主键区顶行的行步进数；其它档的方向键在编辑簇里，没有独立簇，返回 -1。
-//
-// 取舍（不做真实 65% 的 1u 挤压箭头）：真 65% 配列把 ↑↓←→ 挤在主键区最右一列 1u 宽里（与
-// Shift / Enter 同一行），要照搬就得给主键区做不等宽行。这里复用现有的 3u 方向键行数据、
-// 只把它贴到底部两行 —— 1u 宽的箭头键帽在 800px 宽度下标签会糊成一团，「方向键在哪」这个
-// 信息反而不如现在的对齐方式清楚。
-inline int arrow_cluster_top_row(Layout l) {
-  if (l != Layout::Compact65) return -1;
-  return main_rows(l) - 2;
-}
-
-// 该档一共多少「标准键宽单位」：主键区 15 + 右侧 3 单位簇（编辑簇或 65% 的方向键簇）+ 小键盘 4。
-// 页面按它分摊可用宽度：写死 22 会让 87/65/60 布局右侧留下大片空白。
+// 该档一共多少「标准键宽单位」：主键区 15 + 右侧 3 单位编辑簇 + 小键盘 4；68% 是主键区 15
+// 加行尾 1u 右列（= 16u，底行行尾的方向键就落在这 16u 里）。
+// 页面按它分摊可用宽度：写死 22 会让 87/68/60 布局右侧留下大片空白。
 inline int layout_units(Layout l) {
-  return 15 + (shows_arrows(l) ? 3 : 0) + (shows_numpad(l) ? 4 : 0);
+  return 15 + (shows_nav(l) ? 3 : 0) + (shows_numpad(l) ? 4 : 0) + (is_compact68(l) ? 1 : 0);
 }
 
-// 横向簇数（页面按它分摊簇间距）：104 = 3，87 = 2，65% = 2（主键区 + 方向键簇），60 = 1。
+// 横向簇数（页面按它分摊簇间距）：104 = 3，87 = 2，68% 与 60 = 1
+// （68% 的右列与方向键都在行内、与主键区同一条网格，不另起簇也不留簇间距）。
 inline int layout_clusters(Layout l) {
-  return 1 + (shows_arrows(l) ? 1 : 0) + (shows_numpad(l) ? 1 : 0);
+  return 1 + (shows_nav(l) ? 1 : 0) + (shows_numpad(l) ? 1 : 0);
 }
 
 // 档位下标（0/1/2/3）↔ 枚举。**这是落盘与命令槽位的下标空间**，越界一律夹到 104。
@@ -383,27 +454,28 @@ inline int layout_index(Layout l) { return static_cast<int>(l); }
 inline Layout layout_from_index(int index) {
   if (index == static_cast<int>(Layout::Tkl87)) return Layout::Tkl87;
   if (index == static_cast<int>(Layout::Compact60)) return Layout::Compact60;
-  if (index == static_cast<int>(Layout::Compact65)) return Layout::Compact65;
+  if (index == static_cast<int>(Layout::Compact68)) return Layout::Compact68;
   return Layout::Full104;
 }
 
-// 落盘用的键（config.toml 的 keyboardLayout）：沿用设备名，65% 写 "65"。
+// 落盘用的键（config.toml 的 keyboardLayout）：沿用设备名，68% 写 "68"。
 inline const char* layout_key(Layout l) {
   switch (l) {
     case Layout::Tkl87: return "87";
     case Layout::Compact60: return "60";
-    case Layout::Compact65: return "65";
+    case Layout::Compact68: return "68";
     default: return "104";
   }
 }
 
 // 读盘：认不出的值（手改坏值 / 缺键）一律退 104 —— 默认档与首次启动一致，
-// 绝不因一个坏字符串让整块键盘消失。65% 同时认 "65"（与其它档同一套设备名）与 "3"
-// （与落盘下标一致，方便手改）。
+// 绝不因一个坏字符串让整块键盘消失。68% 同时认 "68"（与其它档同一套设备名）、"65"
+// （3.43.1 曾把这一档当 65% 落盘，用户机器上的存量配置必须原样有效）与 "3"
+// （与落盘下标一致，方便手改）—— 三个写法都指同一个下标 3，不是两档。
 inline Layout layout_from_key(const std::string& key) {
   if (key == "87") return Layout::Tkl87;
   if (key == "60") return Layout::Compact60;
-  if (key == "65" || key == "3") return Layout::Compact65;
+  if (key == "68" || key == "65" || key == "3") return Layout::Compact68;
   return Layout::Full104;
 }
 
@@ -412,14 +484,14 @@ inline const char* layout_title(Layout l) {
   switch (l) {
     case Layout::Tkl87: return "87 键 TKL";
     case Layout::Compact60: return "60 键主键区";
-    case Layout::Compact65: return "65% 布局";
+    case Layout::Compact68: return "68% 布局";
     default: return "104 全键盘";
   }
 }
 
-// 分段选择器的显示顺序：按键盘大小递减 104 → 87 → 65% → 60（65% 插在 87 与 60 之间）。
+// 分段选择器的显示顺序：按键盘大小递减 104 → 87 → 68% → 60（68% 插在 87 与 60 之间）。
 // 页面按它取档名与槽位，因此「段控里第几格」与「落盘下标」不会各自为政。
-inline constexpr Layout kLayoutSegments[] = {Layout::Full104, Layout::Tkl87, Layout::Compact65,
+inline constexpr Layout kLayoutSegments[] = {Layout::Full104, Layout::Tkl87, Layout::Compact68,
                                              Layout::Compact60};
 inline constexpr int kLayoutSegmentCount = static_cast<int>(std::size(kLayoutSegments));
 

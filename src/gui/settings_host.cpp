@@ -159,7 +159,8 @@ void load(UiState& st) {
   keyboard_count::set_enabled(st.keyboard.enabled);
   // 鼠标统计与键盘统计共用同一个开关（需求：关闭时两个钩子都卸载）。
   mouse_count::set_enabled(st.keyboard.enabled);
-  // 键盘布局档位（104 / 87 / 60）：缺键与手改坏值都退 104（默认档），由 layout_from_key 归一。
+  // 键盘布局档位（104 / 87 / 68% / 60）：缺键与手改坏值都退 104（默认档），由 layout_from_key 归一。
+  // 3.43.1 曾把 68% 档当 65% 落盘成 "65"，那个值同样认成 68%（见 layout_from_key）。
   st.keyboard.layout =
       keyboard_heat::layout_from_key(s.value("keyboardLayout", std::string("104")));
   st.metrics.trust_acpi_cpu = s.value("thermalTrustAcpiCpu", false);

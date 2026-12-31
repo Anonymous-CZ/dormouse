@@ -1149,14 +1149,14 @@ inline int toolbar_slot_of(int id) { return (id - kToolbarCmdBase) % kToolbarCmd
 // 否则会落到计划中心的兜底分支。
 //
 // 布局槽位（0..3）与 keyboard_heat::Layout 的**落盘下标同序**：104 = 0、87 = 1、60 = 2、
-// 65% = 3（新增档追加在末尾，0/1/2 的含义不可重排 —— 用户 config.toml 里已经存着档位）。
-// 分段选择器里四格的**显示顺序**是 104 / 87 / 65% / 60（按大小递减），与槽位号不同序，
+// 68% = 3（新增档追加在末尾，0/1/2 的含义不可重排 —— 用户 config.toml 里已经存着档位）。
+// 分段选择器里四格的**显示顺序**是 104 / 87 / 68% / 60（按大小递减），与槽位号不同序，
 // 页面按下标数组显式传槽位（见 page_keyboard.cpp）。
 constexpr int kDataPageCmdBase = 22000;
 constexpr int kDataPageSlotLayout104 = 0;
 constexpr int kDataPageSlotLayout87 = 1;
 constexpr int kDataPageSlotLayout60 = 2;
-constexpr int kDataPageSlotLayout65 = 3;
+constexpr int kDataPageSlotLayout68 = 3;
 constexpr int kDataPageSlotRangeToday = 4;
 constexpr int kDataPageSlotRangeWeek = 5;
 constexpr int kDataPageSlotRangeMonth = 6;

@@ -790,7 +790,7 @@ inline int display_brightness_row_shown(const DisplayPageState& dp,
 // 这里再存一份必然与它们不同步。
 //   · enabled：config.toml 的 keyboardEnabled，默认**开**（新页面首装即可见）。关掉时既隐藏
 //     侧栏入口、又同时卸载键盘与鼠标两个钩子（不再统计），重新打开后同一天的已计数据继续累加。
-//   · layout：config.toml 的 keyboardLayout（"104" / "87" / "65" / "60"），默认 104 全键盘。
+//   · layout：config.toml 的 keyboardLayout（"104" / "87" / "68" / "60"，旧值 "65" 也认），默认 104 全键盘。
 //     持久化是需求要求（重启保留用户选的档位）。
 //   · range：图表区间（今日 / 近 7 天 / 本月 / 本年），**不落盘**：属于一次会话的浏览状态，
 //     每次打开都从近 7 天看起（与 Tools3000 的默认一致）。
