@@ -162,6 +162,16 @@ tag 推送触发 `release.yml`：先复用 `ci.yml` 验证 Debug/Release，再�
 1. paired 产物必须含 Supabase 端点/密钥字面量 + 升级仓库字面量 `DORMOUSE_UPDATE_REPO`。
 2. **离线产物里绝不能出现升级仓库字面量**——否则离线构建会获得升级模块，把纯离线用户悄悄换成带远控的 paired 构建。
 
+## 发布正文（Release notes）要写清楚变更
+
+**每次发版都必须给 Release 正文写清楚的变更说明，不能只留 GitHub 自动生成的「Full Changelog」链接。** `release.yml` 只跑 `gh release create --generate-notes`，正文里除了 compare 链接没有任何用户可读内容；发布前后要用 `gh release edit <tag> --notes-file <file>` 把正文补全。
+
+格式参考往期正式版（`v3.43.0` / `v3.42.5`）：
+
+- 首行 `## <三段版本号>`；下一行 `相对上个正式版 v<上一版本> 的全部变更：`。「上一版本」是上一个**正式发布**的 Release（以用户能看到的上一条为准；被删掉的版本要跳过，按实际用户可见的增量写）。
+- 按主题用 `### 分组标题` 分块，每块下用 `- ` 逐条列出**用户可见**的变化（新增 / 修复 / 行为调整），一句一条、写清影响，不要只抄一行 commit 标题。
+- 正文末尾附 `**Full Changelog**: https://github.com/<owner>/<name>/compare/v<上一版本>...v<本版本>`。
+
 ## 自动升级（3.29.0 起直连 GitHub Releases）
 
 - 客户端直接查 `https://api.github.com/repos/<owner>/<name>/releases/latest`（匿名，配额 60 次/小时/IP），从 `assets` 里**按文件名精确挑** `DORMOUSE_UPDATE_ASSET`（默认 `dormouse-paired.exe`），用 `browser_download_url` 下载，再用 `size` 与 `digest`（sha256）校验。匹配不到就报错，不会退化成挑别的 EXE。
