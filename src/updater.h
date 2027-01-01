@@ -95,6 +95,19 @@ inline CacheOutcome absorb_response(ReleaseCache& cache, bool not_modified,
   return CacheOutcome::UseFresh;
 }
 
+// ---- 发布记录缓存落盘（纯序列化，test_updater 覆盖）----
+//
+// 为什么要把 ETag 与记录落盘：GitHub 匿名配额只有 60 次/小时/IP，而**命中 304 不消耗
+// 配额**。缓存只在内存里时，程序每重启一次，8 秒后那次自动检查就是一次全新 200，白烧
+// 一个配额；反复重启（开发调试）再叠加共享出口 IP，很快就把 60 次耗光。落盘后重启首次
+// 检查带 If-None-Match，命中 304 即免费。
+//
+// serialize_cache：has_record 为假时返回空串（没有可缓存的记录）。否则输出 JSON 文本。
+// deserialize_cache：解析失败 / 记录不自洽（版本空、直链非 https）时清空 out 并返回
+// false —— 宁可重新拉一次（烧一个配额），也不能拿一条坏记录冒充「云端最新」。
+std::string serialize_cache(const ReleaseCache& cache);
+bool deserialize_cache(const std::string& text, ReleaseCache& out);
+
 // ---- 期望值与实际下载物的版本对齐（纯逻辑）----
 //
 // 体积 / 哈希这类期望值只有和「文件实际出自哪条记录」对上才有意义。同名资产
@@ -136,7 +149,9 @@ bool enabled();
 // ---- 工作线程 ----
 
 // 启动（幂等）。msg_hwnd/msg_ready/msg_done 由 window.cpp 传入。
-void start_worker(HWND msg_hwnd, UINT msg_ready, UINT msg_done);
+// cache_path：发布记录缓存（ETag + 记录）落盘位置，通常
+// config_store::data_file_path(L"update_cache.json")。传空则不落盘（退化为纯内存缓存）。
+void start_worker(HWND msg_hwnd, UINT msg_ready, UINT msg_done, const std::wstring& cache_path);
 
 // 停止并 join（幂等）。窗口销毁、消息循环结束前调用；下载在块间检查 stop_token。
 void stop_worker();

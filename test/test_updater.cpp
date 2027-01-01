@@ -296,6 +296,53 @@ void test_align_versions() {
   CHECK(updater::align_versions("latest", "3.37.0") == VersionAlign::Unknown, "非法版本号");
 }
 
+// ── 发布记录缓存的落盘序列化 ──
+//
+// 防的症状：ETag 缓存只存在内存里 → 每次重启首查都是一次全新 200，白耗 GitHub 匿名
+// 配额（60/小时/IP）。落盘后重启首查带 If-None-Match 命中 304 免费。这里钉死「写得出去、
+// 读得回来」，以及「坏记录必须被拒绝，不能冒充云端最新」。
+
+void test_cache_serialization() {
+  updater::ReleaseCache cache;
+  cache.has_record = true;
+  cache.etag = "W/\"abc123\"";
+  cache.record.version = "v3.43.1";
+  cache.record.notes = "更新说明";
+  cache.record.url = "https://github.com/o/r/releases/download/v3.43.1/dormouse-paired.exe";
+  cache.record.size = 2023936;
+  cache.record.sha256 = "d5fefcbe4c3bffb221c60d0e42cf310e246d00c06c11e6f5a09205ff6bc2bf78";
+
+  const std::string text = updater::serialize_cache(cache);
+  CHECK(!text.empty(), "有记录 -> 序列化非空");
+
+  updater::ReleaseCache back;
+  CHECK(updater::deserialize_cache(text, back), "序列化后可反序列化");
+  CHECK(back.has_record, "反序列化后 has_record 为真");
+  CHECK(back.etag == "W/\"abc123\"", "ETag 原样往返（含引号）");
+  CHECK(back.record.version == "v3.43.1", "版本往返");
+  CHECK(back.record.url == cache.record.url, "直链往返");
+  CHECK(back.record.size == 2023936, "体积往返");
+  CHECK(back.record.sha256 == cache.record.sha256, "哈希往返");
+  CHECK(back.record.notes == "更新说明", "说明往返");
+
+  // 空缓存（没有记录）不落盘：返回空串，读取侧拿到空串返回 false。
+  updater::ReleaseCache empty_cache;
+  CHECK(updater::serialize_cache(empty_cache).empty(), "无记录 -> 序列化空串");
+  updater::ReleaseCache tmp;
+  CHECK(!updater::deserialize_cache("", tmp), "空串反序列化返回 false");
+
+  // 损坏 / 不自洽的记录必须拒绝，宁可重新拉一次也不能冒充云端最新。
+  CHECK(!updater::deserialize_cache("not json at all", tmp), "非法 JSON 拒绝");
+  CHECK(!updater::deserialize_cache("[]", tmp), "数组形态拒绝");
+  CHECK(!updater::deserialize_cache(R"json({"etag":"x"})json", tmp), "缺 record 拒绝");
+  CHECK(!updater::deserialize_cache(
+            R"json({"record":{"version":"","url":"https://x.invalid/a.exe"}})json", tmp),
+        "版本为空拒绝");
+  CHECK(!updater::deserialize_cache(
+            R"json({"record":{"version":"3.43.1","url":"http://x.invalid/a.exe"}})json", tmp),
+        "直链非 https 拒绝");
+}
+
 }  // namespace
 
 int main() {
@@ -308,6 +355,7 @@ int main() {
   test_resolve_download_url();
   test_cache_etag_advances_with_record();
   test_align_versions();
+  test_cache_serialization();
   if (g_fail == 0) {
     std::printf("\n全部升级推送测试通过\n");
     return 0;

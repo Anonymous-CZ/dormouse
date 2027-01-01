@@ -3028,7 +3028,8 @@ int run(GuiContext ctx) {
 
   // 升级推送工作线程：启动后延迟数秒首查，此后每 24h 一次；手动检查另走队列。
   // 与云端链路一样，结果经 PostMessage 回到 UI 线程消费，工作线程不碰 UiState。
-  updater::start_worker(hwnd, kMsgUpdateReady, kMsgUpdateDone);
+  updater::start_worker(hwnd, kMsgUpdateReady, kMsgUpdateDone,
+                        config_store::data_file_path(L"update_cache.json"));
 
   // 显示与音量页后台执行器：亮度 DDC/CI、powercfg 诊断、息屏广播都在这里执行，
   // UI 线程绝不直接调用（见 display_host.h 的线程模型）。

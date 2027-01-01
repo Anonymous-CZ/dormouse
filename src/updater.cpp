@@ -178,6 +178,53 @@ std::string resolve_download_url(const std::string& download_url, const std::str
   return base + download_url;
 }
 
+std::string serialize_cache(const ReleaseCache& cache) {
+  if (!cache.has_record) return std::string();
+  nlohmann::json j;
+  j["etag"] = cache.etag;
+  j["record"]["version"] = cache.record.version;
+  j["record"]["notes"] = cache.record.notes;
+  j["record"]["url"] = cache.record.url;
+  j["record"]["size"] = cache.record.size;
+  j["record"]["sha256"] = cache.record.sha256;
+  return j.dump();
+}
+
+bool deserialize_cache(const std::string& text, ReleaseCache& out) {
+  out = ReleaseCache{};
+  if (text.empty()) return false;
+  const nlohmann::json j = nlohmann::json::parse(text, nullptr, false);
+  if (j.is_discarded() || !j.is_object()) return false;
+  if (!j.contains("record") || !j.at("record").is_object()) return false;
+  const auto& r = j.at("record");
+  if (!r.contains("version") || !r.at("version").is_string()) return false;
+  ReleaseInfo info;
+  info.version = r.at("version").get<std::string>();
+  if (r.contains("notes") && r.at("notes").is_string()) {
+    info.notes = r.at("notes").get<std::string>();
+  }
+  if (!r.contains("url") || !r.at("url").is_string()) return false;
+  info.url = r.at("url").get<std::string>();
+  if (r.contains("size") && r.at("size").is_number()) {
+    const double sz = r.at("size").get<double>();
+    info.size = sz > 0 ? static_cast<uint64_t>(sz) : 0;
+  }
+  if (r.contains("sha256") && r.at("sha256").is_string()) {
+    info.sha256 = r.at("sha256").get<std::string>();
+  }
+  // 记录必须自洽：版本非空、直链是 https。否则当损坏处理，宁可不带缓存重拉。
+  if (info.version.empty() || resolve_download_url(info.url, "").empty()) {
+    out = ReleaseCache{};
+    return false;
+  }
+  out.record = info;
+  out.has_record = true;
+  if (j.contains("etag") && j.at("etag").is_string()) {
+    out.etag = j.at("etag").get<std::string>();
+  }
+  return true;
+}
+
 // 读 PE 版本资源里的文件版本（如 "3.37.0"）。
 // 为什么需要它：体积 / 哈希这类期望值只有和「文件实际出自哪条发布记录」对上才有
 // 意义。同名资产（dormouse-paired.exe）在每个版本里都叫这个名字，一旦某个地址上
@@ -272,6 +319,53 @@ std::atomic<uint64_t> g_progress_total{0};
 // 记账规则见 updater.h 的 absorb_response。
 ReleaseCache g_cache;
 
+// 缓存落盘位置（start_worker 时由 window.cpp 传入；空 = 不落盘）。仅工作线程读写。
+std::wstring g_cache_path;
+
+// 「检查」在途/排队标志：用于合并连点（见 request_check 的说明）。工作线程在每次
+// 检查开始前置真、结束置假；request_check 若发现已为真则直接丢弃这次请求。
+std::atomic<bool> g_check_in_flight{false};
+
+// 把当前 g_cache 原子落盘（先写 .tmp 再改名，写一半掉电不会留下半截文件）。
+// 失败静默：缓存只是省配额，写不进去最多下次重启烧一个配额，不影响功能。
+void write_cache_file(const std::wstring& path) {
+  if (path.empty() || !g_cache.has_record) return;
+  const std::string text = serialize_cache(g_cache);
+  if (text.empty()) return;
+  const std::wstring tmp = path + L".tmp";
+  HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return;
+  DWORD written = 0;
+  const bool ok =
+      WriteFile(f, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) &&
+      written == static_cast<DWORD>(text.size());
+  CloseHandle(f);
+  if (!ok) {
+    DeleteFileW(tmp.c_str());
+    return;
+  }
+  MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
+// 从落盘文件恢复 g_cache（损坏 / 不存在则保持空缓存）。仅工作线程启动时调用。
+void load_cache_file(const std::wstring& path) {
+  if (path.empty()) return;
+  HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                         FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (f == INVALID_HANDLE_VALUE) return;
+  std::string text;
+  char buf[65536];
+  for (;;) {
+    DWORD read = 0;
+    if (!ReadFile(f, buf, sizeof(buf), &read, nullptr) || read == 0) break;
+    text.append(buf, buf + read);
+  }
+  CloseHandle(f);
+  ReleaseCache loaded;
+  if (deserialize_cache(text, loaded)) g_cache = loaded;
+}
+
 // 升级残留清理的重试窗口：0 = 无残留/已放弃，非 0 = 截止时刻（epoch_ms 基准）。
 // 只在 UI 线程读写（updater 工作线程不碰它），见 updater.h 的 tick_cleanup 说明。
 // 为什么需要「重试」而不是删一次就算：新进程刚起来时旧进程往往还活着，而
@@ -356,6 +450,8 @@ bool fetch_latest_release(ReleaseInfo& out, std::string& error) {
     }
     return false;
   }
+  // 只有真正拿到新记录（UseFresh）才落盘：304（UseCached）无变化，Rejected 更不能写。
+  if (outcome == CacheOutcome::UseFresh) write_cache_file(g_cache_path);
   out = g_cache.record;
   return true;
 }
@@ -611,6 +707,7 @@ void perform_install(const ReleaseInfo& cached, std::stop_token stop_token) {
 }
 
 void worker_main(std::stop_token stop_token) {
+  load_cache_file(g_cache_path);  // 恢复上次的 ETag / 记录，重启后首次检查可命中 304
   int64_t next_auto_check_ms = epoch_ms() + kFirstCheckDelayMs;
   for (;;) {
     Job job;
@@ -637,10 +734,13 @@ void worker_main(std::stop_token stop_token) {
     }
 
     if (auto_check) {
+      g_check_in_flight.store(true);  // 自动检查期间手动点击应被合并掉
       perform_check();
+      g_check_in_flight.store(false);
       next_auto_check_ms = epoch_ms() + kCheckIntervalMs;
     } else if (job.type == Job::Type::Check) {
       perform_check();
+      g_check_in_flight.store(false);  // request_check 已置真，这里消费掉
     } else {
       perform_install(job.install, stop_token);
     }
@@ -649,12 +749,15 @@ void worker_main(std::stop_token stop_token) {
 
 }  // namespace
 
-void start_worker(HWND msg_hwnd, UINT msg_ready, UINT msg_done) {
+void start_worker(HWND msg_hwnd, UINT msg_ready, UINT msg_done,
+                  const std::wstring& cache_path) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_thread_started) return;
   g_msg_hwnd = msg_hwnd;
   g_msg_ready = msg_ready;
   g_msg_done = msg_done;
+  g_cache_path = cache_path;
+  g_check_in_flight.store(false);
   try {
     g_thread = std::jthread([](std::stop_token stop_token) { worker_main(stop_token); });
     g_thread_started = true;
@@ -683,17 +786,29 @@ void stop_worker() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_check_pending = false;
   g_install_pending = false;
+  g_check_in_flight.store(false);
   g_check_result = CheckOutcome{};
   g_install_result = InstallOutcome{};
 }
 
 void request_check() {
+  // 合并连点：已有一次检查在途/排队时直接忽略本次请求，避免一次连点风暴发出多次
+  // 请求白耗 GitHub 匿名配额（60 次/小时/IP）。在途那次的结果会照常回投给 UI，用户
+  // 仍能看到「正在检查更新 / 有新版 / 已是最新」。标志由工作线程在检查结束时清掉。
+  if (g_check_in_flight.exchange(true)) return;
+  bool queued = false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (!g_thread_started) return;
-    Job job;
-    job.type = Job::Type::Check;
-    g_jobs.push_back(std::move(job));
+    if (g_thread_started) {
+      Job job;
+      job.type = Job::Type::Check;
+      g_jobs.push_back(std::move(job));
+      queued = true;
+    }
+  }
+  if (!queued) {
+    g_check_in_flight.store(false);
+    return;
   }
   g_cv.notify_one();
 }

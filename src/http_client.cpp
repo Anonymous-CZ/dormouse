@@ -1,7 +1,9 @@
 // WinHTTP 实现。
 #include "http_client.h"
 
+#include <cctype>
 #include <chrono>
+#include <ctime>
 #include <string>
 #include <thread>
 #include <vector>
@@ -145,8 +147,11 @@ class WinHttpSession {
 
   // GitHub REST GET：带 Accept 与可选 If-None-Match，回读 ETag 响应头。
   // 重定向沿用 WinHTTP 默认策略（默认禁止 https→http 降级），不额外放宽。
+  // out_rate_remaining / out_rate_reset（可空）：回读 X-RateLimit-Remaining /
+  // X-RateLimit-Reset（epoch 秒），供调用方把 403 限流翻译成「约 N 分钟后再试」。
   bool get_json(const std::string& etag, unsigned long& out_status, std::string& out_body,
-                std::string& out_etag) {
+                std::string& out_etag, long long* out_rate_remaining = nullptr,
+                long long* out_rate_reset = nullptr) {
     DWORD request_flags = ep_.secure ? WINHTTP_FLAG_SECURE : 0;
     request_ = WinHttpOpenRequest(connect_, L"GET", ep_.path.c_str(), nullptr,
                                   WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
@@ -193,6 +198,30 @@ class WinHttpSession {
         out_etag = to_narrow(buf);
       }
     }
+
+    // 限流相关响应头（X-RateLimit-*）：只在调用方要的时候回读。这些是数字串，
+    // 64 个 wchar 足够；头不存在时 WinHttpQueryHeaders 返回 FALSE，直接给 -1。
+    auto read_header_ll = [&](const wchar_t* name) -> long long {
+      wchar_t buf[64] = {0};
+      DWORD len = static_cast<DWORD>(sizeof(buf));
+      if (!WinHttpQueryHeaders(request_, WINHTTP_QUERY_CUSTOM, name, buf, &len,
+                               WINHTTP_NO_HEADER_INDEX)) {
+        return -1;
+      }
+      long long value = 0;
+      bool any = false;
+      for (const wchar_t* p = buf; *p != L'\0'; ++p) {
+        if (*p >= L'0' && *p <= L'9') {
+          value = value * 10 + (*p - L'0');
+          any = true;
+        } else if (any) {
+          break;  // 数字段已读完（后面是空白/单位）
+        }
+      }
+      return any ? value : -1;
+    };
+    if (out_rate_remaining != nullptr) *out_rate_remaining = read_header_ll(L"X-RateLimit-Remaining");
+    if (out_rate_reset != nullptr) *out_rate_reset = read_header_ll(L"X-RateLimit-Reset");
 
     out_body.clear();
     DWORD avail = 0;
@@ -368,6 +397,33 @@ bool device_rpc(const std::string& name, const nlohmann::json& body, nlohmann::j
 
 // ---- 升级推送 ----
 
+namespace {
+// 把 GitHub 的限流响应（403/429 + X-RateLimit-Remaining: 0 或 body 里含 rate limit）
+// 翻译成给人看的中文提示；不是限流则返回空串。匿名配额 60 次/小时/IP，撞上时把
+// 「约 N 分钟后再试」写清楚，比把 GitHub 的原始 JSON 直接甩到界面上强得多。
+std::string rate_limit_message(unsigned long status, long long remaining, long long reset_epoch,
+                               const std::string& body) {
+  if (status != 403 && status != 429) return std::string();
+  bool limited = remaining == 0;
+  if (!limited) {
+    std::string lower = body;
+    for (char& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    limited = lower.find("rate limit") != std::string::npos;
+  }
+  if (!limited) return std::string();
+  if (reset_epoch > 0) {
+    const long long now = static_cast<long long>(std::time(nullptr));
+    const long long secs = reset_epoch - now;
+    if (secs > 0) {
+      const long long mins = (secs + 59) / 60;  // 向上取整到分钟
+      return "GitHub 接口触发限流（匿名每小时 60 次），请约 " + std::to_string(mins) +
+             " 分钟后再试";
+    }
+  }
+  return "GitHub 接口触发限流（匿名每小时 60 次），请稍后再试";
+}
+}  // namespace
+
 bool github_latest_release(const std::string& repo, const std::string& if_none_match,
                            bool& out_not_modified, std::string& out_body,
                            std::string& out_new_etag, std::string& out_error) {
@@ -391,7 +447,9 @@ bool github_latest_release(const std::string& repo, const std::string& if_none_m
     WinHttpSession session(ep);
     unsigned long status = 0;
     std::string etag;
-    if (!session.get_json(if_none_match, status, out_body, etag)) {
+    long long rate_remaining = -1;
+    long long rate_reset = -1;
+    if (!session.get_json(if_none_match, status, out_body, etag, &rate_remaining, &rate_reset)) {
       out_error = "network request failed";
       return false;
     }
@@ -402,6 +460,13 @@ bool github_latest_release(const std::string& repo, const std::string& if_none_m
       return true;
     }
     if (!is_success_http_status(status)) {
+      const std::string limited =
+          rate_limit_message(status, rate_remaining, rate_reset, out_body);
+      if (!limited.empty()) {
+        out_error = limited;  // 限流：给人看的提示，不吐原始 JSON
+        out_body.clear();
+        return false;
+      }
       out_error = "HTTP " + std::to_string(status);
       if (!out_body.empty()) out_error += ": " + out_body;
       out_body.clear();
@@ -464,12 +529,21 @@ bool github_release_by_tag(const std::string& repo, const std::string& tag,
     WinHttpSession session(ep);
     unsigned long status = 0;
     std::string etag;
+    long long rate_remaining = -1;
+    long long rate_reset = -1;
     // 不带 If-None-Match：这里要的是「这个 tag 的当前记录」，304 对我们没有意义。
-    if (!session.get_json(std::string(), status, out_body, etag)) {
+    if (!session.get_json(std::string(), status, out_body, etag, &rate_remaining, &rate_reset)) {
       out_error = "network request failed";
       return false;
     }
     if (!is_success_http_status(status)) {
+      const std::string limited =
+          rate_limit_message(status, rate_remaining, rate_reset, out_body);
+      if (!limited.empty()) {
+        out_error = limited;
+        out_body.clear();
+        return false;
+      }
       out_error = "HTTP " + std::to_string(status);
       if (!out_body.empty()) out_error += ": " + out_body;
       out_body.clear();
